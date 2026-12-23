@@ -17,6 +17,94 @@ let friendCount = 248;
 // ストーリーモードへの入り口をホーム画面の時点で分離させて")。練習画面内の
 // タブでいつでも切り替えられる。
 let practiceViewMode = "story";
+let validationAuthenticated = false;
+let labBusy = false;
+let labRecordingPlan = null;
+let labFeedback = {};
+let labMirrorSource = "not-generated";
+let labModelSource = "not-generated";
+let labEnglishSource = "not-generated";
+
+function isLabMode() { return practiceViewMode === "lab"; }
+function labSetList() { return contrastSets.filter(set => set.labOnly); }
+function setMatchesMode(set, mode) {
+  if (!set) return false;
+  if (mode === "lab") return set.labOnly === true;
+  if (mode === "drill") return !set.stage && !set.labOnly;
+  return !!set.stage && isStageUnlocked(set.stage);
+}
+function labFeedbackVerdict(feedback) {
+  const values = [feedback?.detection, feedback?.reproduction];
+  if (feedback?.missing?.trim() || values.some(value => value && !["correct", "unsure"].includes(value))) return "miss";
+  return values.every(value => value === "correct") ? "match" : "unsure";
+}
+function renderLabControls() {
+  const lab = isLabMode();
+  if (!$("labSetup")) return;
+  const wasLab = $("practiceScreen").classList.contains("lab-mode");
+  $("practiceScreen").classList.toggle("lab-mode", lab);
+  ["labSetup","labFeedbackPanel","labJapanese","labAutoHint"].forEach(id => $(id).classList.toggle("hidden", !lab));
+  $("labAuthNotice").classList.toggle("hidden", validationAuthenticated);
+  const connectionMount = $(lab ? "labConnectionMount" : "ordinaryConnectionMount");
+  if ($("validationConnection").parentNode !== connectionMount) connectionMount.appendChild($("validationConnection"));
+  const locked = labBusy;
+  const needAuth = lab && !validationAuthenticated;
+  if (lab || wasLab) document.querySelectorAll("#practiceModeTabs button,#backToHomeButton,#contrastButtons button").forEach(el => {
+    if (el.id !== "backToHomeButton" && el.classList.contains("locked")) return;
+    el.disabled = locked;
+  });
+  ["labSetSelect","labRepeatButton","labNextButton","labCondition","labIntended"].forEach(id => {
+    $(id).disabled = locked || needAuth;
+  });
+  if (lab || wasLab) ["profileGender","profileAge","profileScene"].forEach(id => {
+    $(id).disabled = locked || (lab && !!labRecordingPlan);
+  });
+  if (lab) {
+    $("recordLocalButton").disabled = !activeRecorder && (needAuth || locked);
+    $("azureButton").disabled = locked || needAuth || !lastRecording || !!latestAttempt;
+    $("mirrorVoiceButton").disabled = locked || needAuth || !latestAssessment;
+    $("modelVoiceButton").disabled = locked || needAuth;
+    $("modelMirrorVoiceButton").disabled = locked || needAuth;
+  } else if (wasLab && !locked) {
+    ["recordLocalButton","azureButton","mirrorVoiceButton","modelVoiceButton","modelMirrorVoiceButton"].forEach(id => $(id).disabled = false);
+  }
+  $("labFeedbackFields").disabled = !lab || !latestAttempt || locked;
+  $("labReproduction").disabled = labMirrorSource !== "azure";
+  $("labReproductionHint").textContent = labMirrorSource === "browser-fallback"
+    ? "代替音声は検証対象外です。Azureミラー音声が生成できたら評価できます。"
+    : labMirrorSource !== "azure" ? "先にミラー音声を生成して聞いてください。" : "音声を聞いてから評価してください。";
+  $("labOwnVoiceButton").classList.toggle("hidden", !lab);
+  $("labOwnVoiceButton").disabled = !lastRecording || locked;
+}
+function resetLabFeedback() {
+  labFeedback = { detection:"", reproduction:"", missing:"", note:"" };
+  labMirrorSource = "not-generated";
+  labModelSource = "not-generated";
+  ["labDetection","labReproduction","labMissing","labNote"].forEach(id => { if ($(id)) $(id).value = ""; });
+  if ($("labAttemptLabel")) $("labAttemptLabel").textContent = "録音・診断後に評価できます。";
+}
+function readLabPlan() {
+  return { condition:$("labCondition").value, intended:$("labIntended").value.trim(),
+    setId:currentSet().id, focus:currentSet().label, profile:{...mirrorProfile} };
+}
+function updateLabFeedback() {
+  if (!isLabMode() || !latestAttempt?.labPlan) return;
+  labFeedback = { detection:$("labDetection").value, reproduction:$("labReproduction").value,
+    missing:$("labMissing").value.trim(), note:$("labNote").value.trim() };
+  queueValidationSave();
+}
+function setLabBusy(busy) { labBusy = busy; renderLabControls(); }
+function repeatLab(next = false) {
+  if (!isLabMode() || labBusy || !validationAuthenticated) return;
+  if (latestAttempt?.labPlan && !queueValidationSave()) return;
+  const sets = labSetList();
+  const i = sets.findIndex(set => set.id === currentSet()?.id);
+  const target = next ? sets[(i+1)%sets.length] : currentSet();
+  if (target) selectContrastSet(contrastSets.indexOf(target));
+  if (next) { $("labCondition").value = "natural"; $("labIntended").value = ""; }
+  scrollToRecordSection();
+}
+
 let mirrorProfile = {
   gender: "female",
   age: "20s",
@@ -298,6 +386,11 @@ function clearResult({ keepRecording = false } = {}) {
   resetValidationFeedback();
   latestAssessment = null;
   latestAttempt = null;
+  topQuirkEvaluations = {};
+  topQuirkNotes = {};
+  renderTopQuirks(null);
+  resetLabFeedback();
+  if (!keepRecording) { labRecordingPlan = null; if (!$("modelVoicePlayback").getAttribute("src")) labEnglishSource = "not-generated"; }
 
   if (!keepRecording) {
     lastRecording = null;
@@ -305,6 +398,7 @@ function clearResult({ keepRecording = false } = {}) {
     $("audioPlayback").removeAttribute("src");
     $("localStatus").textContent = "未録音です。";
   }
+  renderLabControls();
 }
 
 function clearModelVoice() {
@@ -383,12 +477,15 @@ function mergeValidationLogs(serverLogs) {
 function setValidationSyncStatus(message) {
   if ($("validationStatus")) $("validationStatus").textContent = message;
   if ($("validationSyncStatus")) $("validationSyncStatus").textContent = message;
+  if ($("labFeedbackSync")) $("labFeedbackSync").textContent = message;
 }
 
 async function loadServerValidationLogs() {
   const session = await fetch("/api/validation-session", { cache: "no-store" });
   if (!session.ok) throw new Error("接続状態を確認できませんでした。");
   const state = await session.json();
+  validationAuthenticated = state.authenticated === true;
+  renderLabControls();
   $("validationLoginForm")?.classList.toggle("hidden", !state.configured || state.authenticated);
   if (!state.authenticated) {
     setValidationSyncStatus(state.configured ? "検証ログの接続が必要です。入力は端末に保存されます。" : "管理キー未設定：入力は端末に保存されます。");
@@ -426,7 +523,11 @@ async function saveValidationLogToServer(log) {
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    if (response.status === 401) $("validationLoginForm")?.classList.remove("hidden");
+    if (response.status === 401) {
+      validationAuthenticated = false;
+      $("validationLoginForm")?.classList.remove("hidden");
+      renderLabControls();
+    }
     throw new Error(body.detail || body.error || "サーバーへの保存に失敗しました。");
   }
   return body;
@@ -529,7 +630,12 @@ function ratePercentToBrowserRate(rate) {
 }
 
 function selectContrastSet(index) {
+  if (labBusy || !contrastSets[index]) return;
   selectedIndex = index;
+  if (isLabMode()) {
+    labRecordingPlan = null;
+    $("labSetSelect").value = currentSet().id;
+  }
   renderContrastButtons();
   renderReference();
   clearModelVoice();
@@ -566,9 +672,19 @@ function renderPracticeModeTabs() {
 }
 
 function setPracticeViewMode(mode) {
-  practiceViewMode = mode === "drill" ? "drill" : "story";
+  if (labBusy || activeRecorder) return;
+  const nextMode = ["lab","drill"].includes(mode) ? mode : "story";
+  const changed = nextMode !== practiceViewMode;
+  if (changed && latestAttempt?.labPlan && !queueValidationSave()) return;
+  practiceViewMode = nextMode;
+  if (changed || !setMatchesMode(currentSet(), nextMode)) {
+    const index = contrastSets.findIndex(set => setMatchesMode(set, nextMode));
+    if (index >= 0) selectContrastSet(index);
+  }
   renderPracticeModeTabs();
   renderContrastButtons();
+  renderReference();
+  renderLabControls();
 }
 
 function renderContrastButtons() {
@@ -576,7 +692,16 @@ function renderContrastButtons() {
   container.innerHTML = "";
   renderPracticeModeTabs();
 
-  if (practiceViewMode === "story") {
+  if (isLabMode()) {
+    const select = $("labSetSelect");
+    select.replaceChildren();
+    labSetList().forEach(set => {
+      const option = document.createElement("option");
+      option.value = set.id; option.textContent = set.label + " — " + set.text;
+      select.appendChild(option);
+    });
+    select.value = currentSet()?.id || "";
+  } else if (practiceViewMode === "story") {
     const storySets = contrastSets.filter((set) => set.stage);
     const stageNumbers = [...new Set(storySets.map((set) => set.stage))].sort((a, b) => a - b);
     stageNumbers.forEach((stageNumber) => {
@@ -594,13 +719,17 @@ function renderContrastButtons() {
         .forEach((set) => appendContrastButton(container, set, contrastSets.indexOf(set)));
     });
   } else {
-    const drillSets = contrastSets.filter((set) => !set.stage);
+    const drillSets = contrastSets.filter((set) => !set.stage && !set.labOnly);
     drillSets.forEach((set) => appendContrastButton(container, set, contrastSets.indexOf(set)));
   }
 }
 
 async function playModelVoice() {
+  const lab = isLabMode();
+  if (lab && (!validationAuthenticated || labBusy)) return;
   const set = currentSet();
+  if (lab && $("modelVoicePlayback").getAttribute("src")) { await $("modelVoicePlayback").play().catch(() => {}); return; }
+  if (lab) setLabBusy(true);
   const button = $("modelVoiceButton");
   button.disabled = true;
   $("modelVoiceStatus").textContent = "Model Englishを生成中です。";
@@ -629,7 +758,9 @@ async function playModelVoice() {
     $("modelVoicePlayback").className = "audio";
     await $("modelVoicePlayback").play().catch(() => {});
     $("modelVoiceStatus").textContent = "Model Englishを再生できます。";
+    if (lab) labEnglishSource = "azure";
   } catch (error) {
+    if (lab) labEnglishSource = "browser-fallback";
     try {
       speakWithBrowserVoice({
         text: set.text,
@@ -640,15 +771,19 @@ async function playModelVoice() {
       });
       $("modelVoiceStatus").textContent = `Azure TTSエラーのため、ブラウザ内蔵音声で再生中です: ${error.message}`;
     } catch (fallbackError) {
+      if (lab) labEnglishSource = "failed";
       $("modelVoiceStatus").textContent = `Model Englishエラー: ${error.message} / 代替再生も失敗: ${fallbackError.message}`;
     }
   } finally {
     button.disabled = false;
+    if (lab) { setLabBusy(false); if (latestAttempt?.labPlan) queueValidationSave(); }
   }
 }
 
 function renderReference() {
   $("referenceText").textContent = currentSet()?.text || "";
+  $("labJapanese").textContent = currentSet()?.japanese || "";
+  $("labFocus").textContent = currentSet()?.focus || "";
 }
 
 async function loadContrastSets() {
@@ -657,8 +792,7 @@ async function loadContrastSets() {
   const body = await response.json();
   contrastSets = body.contrastSets || [];
   storyStages = body.storyStages || [];
-  renderContrastButtons();
-  renderReference();
+  setPracticeViewMode(practiceViewMode);
   renderHomeStage();
   renderSugorokuBoard();
 }
@@ -811,12 +945,12 @@ function describeRecordingError(error) {
   if (name === "NotAllowedError" || name === "SecurityError" || /permission denied/i.test(message)) {
     return [
       "録音エラー：マイク権限が拒否されています。",
-      "ブラウザのアドレスバー左側のサイト設定から、localhost:3003 のマイクを「許可」にしてください。",
+      "ブラウザのサイト設定から、このサイトのマイクを「許可」にしてください。",
       "許可後にページを再読み込みして、もう一度録音してください。"
     ].join(" ");
   }
   if (name === "NotFoundError" || /requested device not found/i.test(message)) {
-    return "録音エラー：マイクが見つかりません。Windows の入力デバイス設定を確認してください。";
+    return "録音エラー：マイクが見つかりません。端末のマイク設定を確認してください。";
   }
   if (name === "NotReadableError") {
     return "録音エラー：別のアプリがマイクを使用中の可能性があります。通話アプリや録音アプリを閉じてから試してください。";
@@ -826,6 +960,9 @@ function describeRecordingError(error) {
 
 async function localRecord() {
   const button = $("recordLocalButton");
+  const lab = isLabMode();
+  if (lab && !activeRecorder && (!validationAuthenticated || labBusy)) return;
+  if (lab && !activeRecorder && latestAttempt?.labPlan && !queueValidationSave()) return;
   if (activeRecorder) {
     const recorder = activeRecorder;
     activeRecorder = null;
@@ -843,21 +980,29 @@ async function localRecord() {
       $("rmsValue").textContent = recording.features.rmsScore ?? "--";
       $("muffledProxy").textContent = recording.features.muffledProxy ?? "--";
       $("audioFeatureMemo").textContent = `録音できました。録音時間: ${recording.durationMs}ms / 波形上の発話区間: ${recording.features.voicedSegmentCount ?? "--"} / 発声合計: ${recording.features.localVoicedMs ?? 0}ms / 無音ギャップ: ${recording.features.localPauseCount ?? "--"} / 最大ギャップ: ${recording.features.localMaxPauseMs ?? 0}ms`;
-      $("localStatus").textContent = "録音完了。再生して確認できます。次にAzure診断を押してください。";
+      $("localStatus").textContent = lab ? "録音完了。自動診断を開始します。" : "録音完了。再生して確認できます。次にAzure診断を押してください。";
       clearResult({ keepRecording: true });
       $("rmsValue").textContent = recording.features.rmsScore ?? "--";
       $("muffledProxy").textContent = recording.features.muffledProxy ?? "--";
       $("audioFeatureMemo").textContent = `録音できました。録音時間: ${recording.durationMs}ms / 波形上の発話区間: ${recording.features.voicedSegmentCount ?? "--"} / 発声合計: ${recording.features.localVoicedMs ?? 0}ms / 無音ギャップ: ${recording.features.localPauseCount ?? "--"} / 最大ギャップ: ${recording.features.localMaxPauseMs ?? 0}ms`;
     } catch (error) {
       console.error(error);
+      if (lab) { lastRecording = null; labRecordingPlan = null; }
       $("localStatus").textContent = describeRecordingError(error);
     } finally {
       button.disabled = false;
       button.textContent = "① 録音を開始する";
+      if (lab) setLabBusy(false);
     }
+    if (lab && lastRecording && labRecordingPlan) await azureDiagnose();
     return;
   }
 
+  if (lab) {
+    clearResult();
+    labRecordingPlan = readLabPlan();
+    setLabBusy(true);
+  }
   button.disabled = true;
   $("localStatus").textContent = "マイクを準備しています。";
   try {
@@ -870,8 +1015,10 @@ async function localRecord() {
     $("localStatus").textContent = describeRecordingError(error);
     activeRecorder = null;
     button.textContent = "① 録音を開始する";
+    if (lab) { labRecordingPlan = null; setLabBusy(false); }
   } finally {
     button.disabled = false;
+    if (lab) renderLabControls();
   }
 }
 
@@ -1187,8 +1334,18 @@ function makeValidationLog() {
       evaluation: item.evaluation, note: item.note
     };
   }
-  const verdict = aggregateValidationVerdict(itemFeedback);
+  const lab = attempt.labPlan;
+  if (lab) {
+    itemFeedback["lab:detection"] = {label:"英語の癖の検出",verdict:labFeedback.detection === "correct" ? "match" : !labFeedback.detection || labFeedback.detection === "unsure" ? "unsure" : "miss", evaluation:labFeedback.detection, note:labFeedback.missing || ""};
+    itemFeedback["lab:reproduction"] = {label:"日本語の再現",verdict:labFeedback.reproduction === "correct" ? "match" : !labFeedback.reproduction || labFeedback.reproduction === "unsure" ? "unsure" : "miss", evaluation:labFeedback.reproduction, note:labFeedback.note || ""};
+  }
+  const verdict = lab ? (quirkFeedback.some(q=>q.evaluation==="wrong") ? "miss" : labFeedbackVerdict(labFeedback)) : aggregateValidationVerdict(itemFeedback);
   return {
+    ...(lab ? { lab: { version:1, ...lab, ...labFeedback,
+      mirrorSource:labMirrorSource, modelMirrorSource:labModelSource, modelEnglishSource:labEnglishSource,
+      assessmentVersion:attempt.assessmentVersion || null,
+      recognizedMeaningSource:mirror.meaningSource || null },
+      wordDiagnostics:attempt.wordDiagnostics } : {}),
     id: `validation-${attempt.id}`,
     createdAt: attempt.createdAt,
     verdict,
@@ -1238,7 +1395,7 @@ function makeValidationLog() {
     flags: attempt.flags,
     recordingDurationMs: attempt.recordingDurationMs,
     recordingFeatures: attempt.recordingFeatures,
-    profile: mirrorProfile
+    profile: lab?.profile || mirrorProfile
   };
 }
 
@@ -1794,10 +1951,14 @@ function renderTopQuirks(mirror) {
     // (例: 実際は母音が全部聞こえていた、ミラー側の区切りが不自然すぎた等)を
     // 1件ごとに紐づけてスクショで送れるようにする。
     const note = topQuirkNotes[quirk.id] || "";
+    const [detectionText, ...plannedParts] = String(quirk.explanation || "").split(" そのため、");
+    const explanation = isLabMode()
+      ? `<b>検出:</b> ${escapeHtml(detectionText)}${plannedParts.length ? `<br><span class="minor">生成プラン: ${escapeHtml(plannedParts.join(" そのため、"))}</span>` : ""}`
+      : escapeHtml(quirk.explanation);
     return `<div class="quirk-item">
-      <div class="quirk-item-text"><span class="quirk-item-index">${index + 1}</span>${escapeHtml(quirk.explanation)}</div>
+      <div class="quirk-item-text"><span class="quirk-item-index">${index + 1}</span>${explanation}</div>
       <div class="quirk-eval-row">${buttons}</div>
-      <textarea class="note-box quirk-note-box" data-quirk-note-id="${escapeHtml(quirk.id)}" placeholder="実際の聞こえ方とのズレなど、具体的なメモ（任意）">${escapeHtml(note)}</textarea>
+      <textarea class="note-box quirk-note-box" data-quirk-note-id="${escapeHtml(quirk.id)}" placeholder="${isLabMode() ? "検出された英語の癖について（任意）" : "実際の聞こえ方とのズレなど、具体的なメモ（任意）"}">${escapeHtml(note)}</textarea>
     </div>`;
   }).join("");
 }
@@ -1849,12 +2010,16 @@ function renderMirror(mirror) {
 }
 
 async function playMirrorVoice() {
+  const lab = isLabMode();
+  if (lab && (!validationAuthenticated || labBusy)) return;
   if (!latestAssessment?.mirror) {
     $("mirrorVoiceStatus").textContent = "先に診断してください。";
     return;
   }
 
   const mirror = latestAssessment.mirror;
+  if (lab && $("mirrorVoicePlayback").getAttribute("src")) { await $("mirrorVoicePlayback").play().catch(() => {}); return; }
+  if (lab) setLabBusy(true);
   const button = $("mirrorVoiceButton");
   button.disabled = true;
   $("mirrorVoiceStatus").textContent = "ミラー音声を生成中です。";
@@ -1890,7 +2055,9 @@ async function playMirrorVoice() {
     $("mirrorVoicePlayback").className = "audio";
     await $("mirrorVoicePlayback").play().catch(() => {});
     $("mirrorVoiceStatus").textContent = "ミラー音声を再生できます。";
+    if (lab) labMirrorSource = "azure";
   } catch (error) {
+    if (lab) labMirrorSource = "browser-fallback";
     try {
       speakWithBrowserVoice({
         text: spokenMirrorText(mirror),
@@ -1901,14 +2068,20 @@ async function playMirrorVoice() {
       });
       $("mirrorVoiceStatus").textContent = `Azure TTSエラーのため、ブラウザ内蔵音声で再生中です: ${error.message}`;
     } catch (fallbackError) {
+      if (lab) labMirrorSource = "failed";
       $("mirrorVoiceStatus").textContent = `ミラー音声エラー: ${error.message} / 代替再生も失敗: ${fallbackError.message}`;
     }
   } finally {
     button.disabled = false;
+    if (lab) { setLabBusy(false); queueValidationSave(); }
   }
 }
 
 async function playModelMirrorVoice() {
+  const lab = isLabMode();
+  if (lab && (!validationAuthenticated || labBusy)) return;
+  if (lab && $("modelMirrorVoicePlayback").getAttribute("src")) { await $("modelMirrorVoicePlayback").play().catch(() => {}); return; }
+  if (lab) setLabBusy(true);
   const set = currentSet();
   const button = $("modelMirrorVoiceButton");
   button.disabled = true;
@@ -1919,7 +2092,7 @@ async function playModelMirrorVoice() {
   // 模範ミラーをまず一致させたい、という要望のため、録音なしでも模範ミラーだけ
   // 単独で聞けるようにする(実機フィードバック: "録音をしなくても、模範ミラー
   // 音声を聞けるようにしてほしい")。
-  let text = latestAssessment?.mirror?.meaningJapanese || latestAssessment?.mirror?.voiceText;
+  let text = lab ? set?.japanese : (latestAssessment?.mirror?.meaningJapanese || latestAssessment?.mirror?.voiceText);
 
   try {
     if (!text) {
@@ -1970,7 +2143,9 @@ async function playModelMirrorVoice() {
     $("modelMirrorVoicePlayback").className = "audio";
     await $("modelMirrorVoicePlayback").play().catch(() => {});
     $("modelMirrorVoiceStatus").textContent = "模範日本語ミラーを再生できます。";
+    if (lab) labModelSource = "azure";
   } catch (error) {
+    if (lab) labModelSource = "browser-fallback";
     try {
       speakWithBrowserVoice({
         text,
@@ -1981,10 +2156,12 @@ async function playModelMirrorVoice() {
       });
       $("modelMirrorVoiceStatus").textContent = `Azure TTSエラーのため、ブラウザ内蔵音声で再生中です: ${error.message}`;
     } catch (fallbackError) {
+      if (lab) labModelSource = "failed";
       $("modelMirrorVoiceStatus").textContent = `模範日本語ミラーエラー: ${error.message} / 代替再生も失敗: ${fallbackError.message}`;
     }
   } finally {
     button.disabled = false;
+    if (lab) { setLabBusy(false); if (latestAttempt?.labPlan) queueValidationSave(); }
   }
 }
 
@@ -2035,28 +2212,46 @@ async function analyzeMirrorPitchContour() {
 
 async function azureDiagnose() {
   const button = $("azureButton");
-  const gain = wordCountForText(currentSet()?.text);
+  const lab = isLabMode();
+  if (lab && (!validationAuthenticated || labBusy || !lastRecording || !labRecordingPlan)) return;
+  if (lab && latestAttempt) return; // retries must not overwrite an already evaluated recording
+  const gain = lab ? 0 : wordCountForText(currentSet()?.text);
+  if (lab) setLabBusy(true);
   button.disabled = true;
   $("azureStatus").textContent = "サーバー経由でAzure診断中です。";
 
   try {
-    const animationReady = showAnalyzingOverlay(gain);
+    const animationReady = lab ? Promise.resolve() : showAnalyzingOverlay(gain);
     const result = await postAssessment();
     await animationReady;
-    await animateFriendIncrease(gain);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    hideAnalyzingOverlay();
+    if (!lab) {
+      await animateFriendIncrease(gain);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      hideAnalyzingOverlay();
+    }
     renderAssessment(result);
-    latestAttempt = addAttempt(result);
+    latestAttempt = lab ? {...makeAttempt(result), labPlan:{...labRecordingPlan,profile:{...labRecordingPlan.profile}},
+      assessmentVersion:result.version} : addAttempt(result);
     $("validationNote").value = "";
     resetValidationFeedback("unsure");
     $("azureStatus").textContent = "Azure診断完了。結果を確認してください。";
+    if (lab) {
+      resetLabFeedback();
+      $("labAttemptLabel").textContent = latestAttempt.referenceText + " ／ " +
+        ({natural:"自然な発音",single:"一種類の癖",combined:"複数の癖"}[latestAttempt.labPlan.condition] || "") +
+        (latestAttempt.labPlan.intended ? " ／ " + latestAttempt.labPlan.intended : "");
+      queueValidationSave(); // record even a zero-event or not-yet-evaluated attempt
+    }
   } catch (error) {
     console.error(error);
     hideAnalyzingOverlay();
     $("azureStatus").textContent = `Azure診断エラー：${error.message}`;
   } finally {
     button.disabled = false;
+    if (lab) {
+      setLabBusy(false);
+      if (latestAttempt) $("mirrorComparisonSection").scrollIntoView({behavior:"smooth", block:"start"});
+    }
   }
 }
 
@@ -2064,6 +2259,20 @@ $("startStoryModeButton").onclick = () => {
   setPracticeViewMode("story");
   showPracticeScreen();
 };
+$("startLabModeButton").onclick = () => { setPracticeViewMode("lab"); showPracticeScreen(); };
+$("labSetSelect").onchange = () => {
+  if (latestAttempt?.labPlan && !queueValidationSave()) { $("labSetSelect").value=currentSet().id; return; }
+  selectContrastSet(contrastSets.findIndex(set => set.id === $("labSetSelect").value));
+};
+["labDetection","labReproduction","labMissing","labNote"].forEach(id => $(id).addEventListener("input", updateLabFeedback));
+$("labRepeatButton").onclick = () => repeatLab();
+$("labNextButton").onclick = () => repeatLab(true);
+$("labOwnVoiceButton").onclick = () => $("audioPlayback").play().catch(() => {});
+["audioPlayback","modelVoicePlayback","mirrorVoicePlayback","modelMirrorVoicePlayback"].forEach(id => {
+  $(id).addEventListener("play", () => {
+    ["audioPlayback","modelVoicePlayback","mirrorVoicePlayback","modelMirrorVoicePlayback"].filter(other=>other!==id).forEach(other=>$(other).pause());
+  });
+});
 $("startDrillSetButton").onclick = () => {
   setPracticeViewMode("drill");
   showPracticeScreen();
@@ -2071,7 +2280,11 @@ $("startDrillSetButton").onclick = () => {
 $("practiceModeTabs")?.querySelectorAll(".practice-mode-tab").forEach((tab) => {
   tab.onclick = () => setPracticeViewMode(tab.dataset.mode);
 });
-$("backToHomeButton").onclick = showHomeScreen;
+$("backToHomeButton").onclick = () => {
+  if (labBusy || activeRecorder) return;
+  if (isLabMode() && latestAttempt?.labPlan && !queueValidationSave()) return;
+  showHomeScreen();
+};
 $("topQuirksList")?.addEventListener("click", (event) => {
   const button = event.target.closest(".quirk-eval-button");
   if (!button) return;
@@ -2107,7 +2320,10 @@ $("clearSessionButton").onclick = () => {
   updateContrastSession();
 };
 ["profileGender", "profileAge", "profileScene"].forEach((id) => {
-  if ($(id)) $(id).onchange = saveMirrorProfile;
+  if ($(id)) $(id).onchange = () => {
+    saveMirrorProfile();
+    if (isLabMode() && !labRecordingPlan) { clearModelVoice(); $("modelMirrorVoicePlayback").removeAttribute("src"); $("modelMirrorVoicePlayback").classList.add("hidden"); labEnglishSource="not-generated"; labModelSource="not-generated"; }
+  };
 });
 loadFriendCount();
 renderFriendCount();
