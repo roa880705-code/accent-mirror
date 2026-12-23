@@ -50,6 +50,8 @@
   // 「今この端末でどのタブを見ていたか」というこの端末だけのUI状態
   // なので、あえてクラウド同期はしない(LOCAL_KEY_MAPに載せない)。
   const LAST_PAGE_KEY = "todoStopwatch:lastPage:v1";
+  // Viewport only: do not put this in the Supabase sync key map.
+  const VIEW_MEMORY_KEY = "todoStopwatch:viewMemory:v1";
   const MAX_HISTORY = 60;
   const MAX_COUNT = 40;
   const WEEKDAYS = ["日", "月", "火", "水", "木", "金", "土"];
@@ -3018,6 +3020,11 @@
   let selectedDayDetail = null; // date string whose textual summary is shown below the grid
   let selectedPlanId = null; // plan currently tapped; shows a resize handle on its block
   let calendarAutoScrollPending = true;
+  let viewMemoryReady = false;
+  let viewMemoryDay = null;
+  let viewScroll = { daily: null, weekly: null, tasklist: null, log: null };
+  let viewSaveTimer = null;
+  const pendingViewScrolls = new Map();
   // live-updating pieces, refreshed every second without a full rebuild
   let calendarLiveBlocks = []; // { el, startMs, dayStart }
   let calendarNowLineEl = null;
@@ -3158,8 +3165,15 @@
     const start = parseDateStr(weekAnchor);
     start.setDate(start.getDate() + delta * CAL_DAYS);
     weekAnchor = `${start.getFullYear()}-${pad2(start.getMonth() + 1)}-${pad2(start.getDate())}`;
+    // Keep each tab's own anchor current even when switching through the
+    // task/month/settings tabs (not just when entering another calendar).
+    const key = CAL_DAYS === 7 ? "weekly" : "daily";
+    if (key === "weekly") weeklyWeekAnchor = weekAnchor;
+    else dailyWeekAnchor = weekAnchor;
+    viewScroll[key] = null;
     calendarAutoScrollPending = true;
     renderCalendar();
+    rememberViewNavigation();
   }
 
   function closedSegmentsForDate(dateStr) {
@@ -3169,11 +3183,14 @@
   }
 
   function goToDate(dateStr) {
+    const changed = viewingDate !== dateStr;
     viewingDate = dateStr;
     dayPicker.value = viewingDate;
     applyModeUI();
     buildRows();
     render();
+    if (changed) viewScroll.log = null;
+    rememberViewNavigation();
   }
 
   function onCalendarHeaderClick(dateStr) {
@@ -9026,11 +9043,16 @@
 
     if (calendarAutoScrollPending) {
       calendarAutoScrollPending = false;
-      requestAnimationFrame(() => {
-        const now = new Date();
-        const nowMin = now.getHours() * 60 + now.getMinutes();
-        calendarWeekBody.scrollTop = Math.max(0, dayMinToPx(nowMin - 90));
-      });
+      const key = CAL_DAYS === 7 ? "weekly" : "daily";
+      // Capture the actual body/date so switching tabs before the frame
+      // executes cannot accidentally scroll the other calendar.
+      const body = calendarWeekBody;
+      const anchor = weekAnchor;
+      const saved = viewScroll[key];
+      const now = new Date();
+      const nowMin = now.getHours() * 60 + now.getMinutes();
+      const minute = saved?.anchor === anchor ? saved.minute : nowMin - 90;
+      scheduleViewScroll(key, body, dayMinToPx(minute), anchor);
     }
 
     updateDailyCalScrollbar();
@@ -9157,7 +9179,17 @@
   }
 
   function jumpDailyToDate(dateStr) {
-    dailyWeekAnchor = dateStr;
+    if (dailyWeekAnchor !== dateStr) {
+      viewScroll.daily = null;
+      dailyWeekAnchor = dateStr;
+      calendarAutoScrollPending = true;
+    }
+    if (activePage === DAILY_PAGE) {
+      weekAnchor = dateStr;
+      renderCalendar();
+      rememberViewNavigation();
+      return;
+    }
     goToPage(DAILY_PAGE);
   }
 
@@ -9393,6 +9425,7 @@
     d.setMonth(d.getMonth() + delta);
     monthAnchor = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-01`;
     renderMonthlyGrid();
+    rememberViewNavigation();
   }
 
   function initMonthlyCalendar() {
@@ -9731,7 +9764,7 @@
 
   let weeklyEverShown = false; // so ウィークリー auto-scrolls to "now" on its first visit only, like デイリー already does at boot
 
-  function setActiveTab(i) {
+  function setActiveTab(i, restoring = false) {
     if (isCalendarPage(activePage) && !isCalendarPage(i) && selectedPlanId) {
       selectedPlanId = null;
       renderCalendar();
@@ -9745,7 +9778,7 @@
     // ログは常に「開いたら今日」— 他のページから切り替えて入るたびに
     // viewingDateを今日へ戻す(ページ内の日付ピッカーで別の日に移っても、
     // 一度離れてまた開けばまた今日から)。
-    if (i === TASK_PAGE && activePage !== TASK_PAGE) {
+    if (i === TASK_PAGE && activePage !== TASK_PAGE && !restoring) {
       goToDate(state.day);
     }
     if (isCalendarPage(i)) {
@@ -9765,16 +9798,171 @@
     updateUndoBadges();
   }
 
-  function goToPage(i) {
+  function goToPage(i, restoring = false) {
+    if (!restoring) captureActiveView();
     pagesTrack.style.transform = `translateX(-${i * 100}%)`;
-    setActiveTab(i);
-    localStorage.setItem(LAST_PAGE_KEY, String(i));
+    setActiveTab(i, restoring);
+    try { localStorage.setItem(LAST_PAGE_KEY, String(i)); } catch {}
+    if (!restoring) rememberViewNavigation();
   }
 
   function loadLastPage() {
-    const raw = localStorage.getItem(LAST_PAGE_KEY);
-    const i = raw === null ? NaN : Number(raw);
-    return Number.isInteger(i) && i >= SETTINGS_PAGE && i <= TASK_PAGE ? i : DAILY_PAGE;
+    try {
+      const raw = localStorage.getItem(LAST_PAGE_KEY);
+      const i = raw === null ? NaN : Number(raw);
+      return Number.isInteger(i) && i >= SETTINGS_PAGE && i <= TASK_PAGE ? i : DAILY_PAGE;
+    } catch {
+      return DAILY_PAGE;
+    }
+  }
+
+  // ---- Device-only viewport memory ----
+  // Never store actual task data here. Invalid or yesterday's data is
+  // ignored, and localStorage restrictions must not break the app.
+  function validViewDate(value) {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const [y, m, d] = value.split("-").map(Number);
+    if (y < 1000 || y > 9999) return false;
+    const date = parseDateStr(value);
+    return date.getFullYear() === y && date.getMonth() + 1 === m && date.getDate() === d;
+  }
+
+  function validViewOffset(value, max) {
+    return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= max ? value : null;
+  }
+
+  function readViewMemory(today) {
+    try {
+      const raw = JSON.parse(localStorage.getItem(VIEW_MEMORY_KEY) || "null");
+      if (!raw || raw.version !== 1 || raw.day !== today) return null;
+      const daily = validViewDate(raw.daily) ? raw.daily : today;
+      const weekly = validViewDate(raw.weekly) ? mondayOfWeek(raw.weekly) : mondayOfWeek(today);
+      const month = validViewDate(raw.month) ? firstOfMonthStr(raw.month) : firstOfMonthStr(today);
+      const logDate = validViewDate(raw.logDate) ? raw.logDate : today;
+      const scroll = (key, anchor, max, field) => {
+        const value = raw.scroll?.[key];
+        const offset = validViewOffset(value?.[field], max);
+        return value?.anchor === anchor && offset !== null ? { anchor, [field]: offset } : null;
+      };
+      const tasklist = validViewOffset(raw.scroll?.tasklist, 10_000_000);
+      return { daily, weekly, month, logDate, scroll: {
+        daily: scroll("daily", daily, 1440, "minute"),
+        weekly: scroll("weekly", weekly, 1440, "minute"),
+        tasklist,
+        log: scroll("log", logDate, 10_000_000, "top"),
+      }};
+    } catch {
+      return null;
+    }
+  }
+
+  function restoreViewMemoryForBoot(lastPage) {
+    // After rolloverIfNeeded(), state.day already identifies today. The
+    // stored date, rather than a synced timestamp, controls fresh starts.
+    const today = todayStr();
+    const saved = readViewMemory(today);
+    viewMemoryDay = today;
+    dailyWeekAnchor = saved?.daily || today;
+    weeklyWeekAnchor = saved?.weekly || mondayOfWeek(today);
+    monthAnchor = saved?.month || firstOfMonthStr(today);
+    weekAnchor = dailyWeekAnchor; // initial calendar pointers are daily
+    viewingDate = lastPage === TASK_PAGE ? (saved?.logDate || today) : today;
+    viewScroll = saved?.scroll || { daily: null, weekly: null, tasklist: null, log: null };
+    if (lastPage !== TASK_PAGE) viewScroll.log = null;
+    calendarAutoScrollPending = true;
+    if (monthlyDisplayedMonth !== monthAnchor.slice(0, 7)) renderMonthlyGrid();
+    viewMemoryReady = true;
+  }
+
+  function writeViewMemory() {
+    if (!viewMemoryReady) return;
+    if (viewSaveTimer !== null) clearTimeout(viewSaveTimer);
+    viewSaveTimer = null;
+    try {
+      localStorage.setItem(VIEW_MEMORY_KEY, JSON.stringify({
+        version: 1, day: viewMemoryDay,
+        daily: dailyWeekAnchor, weekly: weeklyWeekAnchor, month: monthAnchor,
+        logDate: viewingDate, scroll: viewScroll,
+      }));
+    } catch { /* optional convenience only */ }
+  }
+
+  function rememberViewNavigation() {
+    if (!viewMemoryReady) return;
+    viewMemoryDay = todayStr();
+    writeViewMemory();
+  }
+
+  function rememberScroll(key, el, anchor) {
+    if (!viewMemoryReady || pendingViewScrolls.has(key) || el.clientHeight <= 0) return;
+    // Safari overscroll may briefly be negative. Store the real position
+    // clamped to the existing content instead of that transient value.
+    const top = Math.max(0, Math.min(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight)));
+    if (!Number.isFinite(top)) return;
+    if (key === "daily" || key === "weekly") {
+      // Absolute time-of-day survives display-hour-range adjustments.
+      viewScroll[key] = { anchor, minute: Math.min(1440, Math.max(0, pxToDayMin(top))) };
+    } else if (key === "log") {
+      viewScroll.log = { anchor, top };
+    } else {
+      viewScroll.tasklist = top;
+    }
+  }
+
+  function captureActiveView() {
+    if (!viewMemoryReady) return;
+    if (activePage === DAILY_PAGE) rememberScroll("daily", dailyWeekBodyEl, dailyWeekAnchor);
+    else if (activePage === WEEKLY_PAGE) rememberScroll("weekly", weeklyWeekBodyEl, weeklyWeekAnchor);
+    else if (activePage === TASKLIST_PAGE) rememberScroll("tasklist", tasklistScrollArea, null);
+    else if (activePage === TASK_PAGE) rememberScroll("log", listWrap, viewingDate);
+  }
+
+  function scheduleViewScroll(key, el, top, anchor) {
+    const ticket = {};
+    pendingViewScrolls.set(key, ticket);
+    requestAnimationFrame(() => {
+      // New navigation may have replaced this request in the same frame.
+      if (pendingViewScrolls.get(key) !== ticket) return;
+      const currentAnchor = key === "daily" ? dailyWeekAnchor : key === "weekly" ? weeklyWeekAnchor :
+        key === "log" ? viewingDate : null;
+      pendingViewScrolls.delete(key);
+      if (currentAnchor !== anchor || el.clientHeight <= 0) return;
+      const limit = Math.max(0, el.scrollHeight - el.clientHeight);
+      el.scrollTop = Math.max(0, Math.min(top, limit));
+      rememberScroll(key, el, anchor);
+      writeViewMemory();
+    });
+  }
+
+  function setupViewMemoryEvents(lastPage) {
+    const entries = [
+      ["daily", DAILY_PAGE, dailyWeekBodyEl, () => dailyWeekAnchor],
+      ["weekly", WEEKLY_PAGE, weeklyWeekBodyEl, () => weeklyWeekAnchor],
+      ["tasklist", TASKLIST_PAGE, tasklistScrollArea, () => null],
+      ["log", TASK_PAGE, listWrap, () => viewingDate],
+    ];
+    entries.forEach(([key, page, el, anchor]) => {
+      el.addEventListener("scroll", () => {
+        // Ignore layout/scroll activity of other (offscreen) tabs.
+        if (activePage !== page || document.visibilityState === "hidden" || pendingViewScrolls.has(key)) return;
+        rememberScroll(key, el, anchor());
+        viewMemoryDay = todayStr();
+        if (viewSaveTimer === null) viewSaveTimer = setTimeout(writeViewMemory, 120);
+      }, { passive: true });
+    });
+    if (viewScroll.tasklist !== null) scheduleViewScroll("tasklist", tasklistScrollArea, viewScroll.tasklist, null);
+    if (lastPage === TASK_PAGE && viewScroll.log?.anchor === viewingDate) {
+      scheduleViewScroll("log", listWrap, viewScroll.log.top, viewingDate);
+    }
+    function flushViewMemory() {
+      captureActiveView();
+      writeViewMemory();
+    }
+    window.addEventListener("pagehide", flushViewMemory);
+    window.addEventListener("beforeunload", flushViewMemory);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") flushViewMemory();
+    });
   }
 
   tabBtns.forEach((btn, i) =>
@@ -9953,13 +10141,17 @@
   migratePriorityTasksToItems();
   unlinkOrphanedPlanIds();
   rolloverIfNeeded();
+  const initialPage = loadLastPage();
+  restoreViewMemoryForBoot(initialPage);
   sortItemsByPlan(state.day);
   dayPicker.value = viewingDate;
   applyModeUI();
   buildRows();
   render();
   renderHistory();
-  goToPage(loadLastPage()); // 直近開いていたタブを復元(初回はデイリー)
+  goToPage(initialPage, true); // 直近開いていたタブと当日中の閲覧位置を復元
+  setupViewMemoryEvents(initialPage);
+  writeViewMemory();
 
   setInterval(() => {
     const rolled = rolloverIfNeeded();

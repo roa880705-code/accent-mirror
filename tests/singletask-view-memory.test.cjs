@@ -1,0 +1,178 @@
+// Device-only navigation memory; tests use fake storage, DOM and frames.
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const src=fs.readFileSync(path.join(__dirname,'..','todo-stopwatch','script.js'),'utf8');
+const sync=fs.readFileSync(path.join(__dirname,'..','todo-stopwatch','sync.js'),'utf8');
+const KEY='todoStopwatch:viewMemory:v1',TODAY='2026-12-24';
+function section(a,b) {
+  const i=src.indexOf(a),j=src.indexOf(b,i+a.length);assert(i>=0&&j>i);return src.slice(i,j);
+}
+function makeScrollEl(top=0,max=1000) {
+  return {scrollTop:top,clientHeight:200,scrollHeight:max+200,events:{},
+    addEventListener(type,fn){this.events[type]=fn;}};
+}
+function fixture(overrides={}) {
+  return { version:1,day:TODAY,daily:'2026-12-26',weekly:'2027-01-04',month:'2027-02-01',logDate:'2026-12-21',
+    scroll:{daily:{anchor:'2026-12-26',minute:600},weekly:{anchor:'2027-01-04',minute:900},tasklist:350,log:{anchor:'2026-12-21',top:240}}, ...overrides};
+}
+function harness({raw=JSON.stringify(fixture()),today=TODAY,throwStorage=false}={}) {
+  const rows=new Map([[KEY,raw],['todoStopwatch:plans:v1','["private data"]']]),writes=[],frames=[],timers=new Map();
+  const windowEvents={},docEvents={},calls=[];
+  let counter=0;
+  const sandbox={
+    todayStr:()=>today,pad2:n=>String(n).padStart(2,'0'),VIEW_MEMORY_KEY:KEY,LAST_PAGE_KEY:'todoStopwatch:lastPage:v1',
+    SETTINGS_PAGE:0,TASKLIST_PAGE:1,MONTHLY_PAGE:2,WEEKLY_PAGE:3,DAILY_PAGE:4,TASK_PAGE:5,activePage:0,
+    viewMemoryReady:false,viewMemoryDay:null,viewScroll:{daily:null,weekly:null,tasklist:null,log:null},viewSaveTimer:null,pendingViewScrolls:new Map(),
+    dailyWeekAnchor:today,weeklyWeekAnchor:today,weekAnchor:today,monthAnchor:today,viewingDate:today,monthlyDisplayedMonth:today.slice(0,7),
+    calendarAutoScrollPending:false, CAL_DAYS:1, calendarHourRange:{startMin:0,endMin:1440},CAL_HOUR_H:40,
+    dailyWeekBodyEl:makeScrollEl(),weeklyWeekBodyEl:makeScrollEl(),tasklistScrollArea:makeScrollEl(0,1500),listWrap:makeScrollEl(0,400),
+    document:{visibilityState:'visible',addEventListener:(key,fn)=>docEvents[key]=fn},
+    window:{addEventListener:(key,fn)=>windowEvents[key]=fn},
+    requestAnimationFrame:fn=>frames.push(fn),
+    setTimeout:fn=>{timers.set(++counter,fn);return counter;},clearTimeout:id=>timers.delete(id),
+    localStorage:{getItem(key){if(throwStorage)throw Error('disabled');return rows.get(key)??null;},
+      setItem(key,value){if(throwStorage)throw Error('disabled');rows.set(key,value);writes.push(key);}},
+    renderMonthlyGrid:()=>calls.push('month'),renderCalendar:()=>calls.push('calendar'),goToPage:i=>calls.push('page:'+i),
+  };
+  vm.runInNewContext([
+    section('  function minToPx(', '  // any date string within the currently-displayed window'),
+    section('  function parseDateStr(', '  function closedSegmentsForDate('),
+    section('  function firstOfMonthStr(', '  // タスクページの「予定(子タスクあり)」'),
+    section('  function loadLastPage()', '  tabBtns.forEach((btn, i) =>'),
+  ].join('\n'),sandbox);
+  const plain=x=>JSON.parse(JSON.stringify(x));
+  return {sandbox,rows,writes,frames,timers,windowEvents,docEvents,calls,plain,
+    flushFrames(){while(frames.length)frames.shift()();},stored:()=>JSON.parse(rows.get(KEY))};
+}
+test('same-day boot restores independent calendar dates and the log date when reopening the log',()=>{
+  const h=harness();h.sandbox.restoreViewMemoryForBoot(5);
+  assert.equal(h.sandbox.dailyWeekAnchor,'2026-12-26');
+  assert.equal(h.sandbox.weekAnchor,'2026-12-26');
+  assert.equal(h.sandbox.weeklyWeekAnchor,'2027-01-04');
+  assert.equal(h.sandbox.monthAnchor,'2027-02-01');
+  assert.equal(h.sandbox.viewingDate,'2026-12-21');
+  assert.deepEqual(h.plain(h.sandbox.viewScroll),fixture().scroll);
+  assert.deepEqual(h.calls,['month']);
+});
+test('a fresh launch on a new date resets date, week, month, log and offsets to today',()=>{
+  const h=harness({today:'2027-01-01'});
+  h.sandbox.restoreViewMemoryForBoot(5);
+  assert.equal(h.sandbox.dailyWeekAnchor,'2027-01-01');
+  assert.equal(h.sandbox.weeklyWeekAnchor,'2026-12-28');
+  assert.equal(h.sandbox.monthAnchor,'2027-01-01');
+  assert.equal(h.sandbox.viewingDate,'2027-01-01');
+  assert.deepEqual(h.plain(h.sandbox.viewScroll),{daily:null,weekly:null,tasklist:null,log:null});
+});
+test('invalid dates/offsets and corrupted storage fall back safely without throwing',()=>{
+  const h=harness({raw:JSON.stringify(fixture({daily:'2026-02-31',weekly:'oops',month:'2026-13-01',
+    scroll:{daily:{anchor:'2026-12-24',minute:'600'},weekly:{anchor:'2026-12-21',minute:Infinity},tasklist:-3,log:{anchor:'wrong',top:10}}}))});
+  h.sandbox.restoreViewMemoryForBoot(5);
+  assert.equal(h.sandbox.dailyWeekAnchor,TODAY);
+  assert.equal(h.sandbox.weeklyWeekAnchor,'2026-12-21');
+  assert.equal(h.sandbox.monthAnchor,'2026-12-01');
+  assert.deepEqual(h.plain(h.sandbox.viewScroll),{daily:null,weekly:null,tasklist:null,log:null});
+  assert.doesNotThrow(()=>harness({raw:'broken'}).sandbox.restoreViewMemoryForBoot(4));
+  const blocked=harness({throwStorage:true});
+  assert.equal(blocked.sandbox.loadLastPage(),4);
+  assert.doesNotThrow(()=>{blocked.sandbox.restoreViewMemoryForBoot(4);blocked.sandbox.writeViewMemory();});
+});
+test('view data is kept in its own local key, not in task data or the sync table key map',()=>{
+  const h=harness();h.sandbox.restoreViewMemoryForBoot(4);h.sandbox.writeViewMemory();
+  assert.deepEqual(h.writes,[KEY]);
+  assert.equal(h.rows.get('todoStopwatch:plans:v1'),'["private data"]');
+  assert.ok(!sync.includes(KEY));
+  assert.equal(h.stored().logDate,TODAY);
+  assert.equal(h.stored().scroll.log,null);
+});
+test('restoring a time uses the correct calendar body and clamps to the real scroll range',()=>{
+  const h=harness();const s=h.sandbox;s.restoreViewMemoryForBoot(4);
+  s.calendarHourRange.startMin=420;
+  // 15:00 relative to a 7:00 start is 320 px, even though the other tab is active.
+  s.scheduleViewScroll('weekly',s.weeklyWeekBodyEl,s.dayMinToPx(900),s.weeklyWeekAnchor);
+  s.scheduleViewScroll('daily',s.dailyWeekBodyEl,s.dayMinToPx(600),s.dailyWeekAnchor);
+  s.activePage=3;h.flushFrames();
+  assert.equal(s.weeklyWeekBodyEl.scrollTop,320);
+  assert.equal(s.dailyWeekBodyEl.scrollTop,120);
+  assert.equal(h.stored().scroll.weekly.minute,900);
+  s.dailyWeekBodyEl.scrollHeight=250;
+  s.scheduleViewScroll('daily',s.dailyWeekBodyEl,900,s.dailyWeekAnchor);h.flushFrames();
+  assert.equal(s.dailyWeekBodyEl.scrollTop,50);
+});
+test('new date/navigation supersedes delayed restoration of an older position',()=>{
+  const h=harness();const s=h.sandbox;s.restoreViewMemoryForBoot(4);
+  s.scheduleViewScroll('daily',s.dailyWeekBodyEl,100,s.dailyWeekAnchor);
+  s.dailyWeekAnchor='2026-12-27';
+  s.scheduleViewScroll('daily',s.dailyWeekBodyEl,300,s.dailyWeekAnchor);
+  h.flushFrames();
+  assert.equal(s.dailyWeekBodyEl.scrollTop,300);
+  assert.equal(s.viewScroll.daily.anchor,'2026-12-27');
+  s.scheduleViewScroll('daily',s.dailyWeekBodyEl,900,s.dailyWeekAnchor);
+  s.dailyWeekAnchor='2026-12-28';h.flushFrames();
+  assert.equal(s.dailyWeekBodyEl.scrollTop,300);
+});
+test('pagehide flushes the actual current scroll even if the throttled write or scroll event has not fired',()=>{
+  const h=harness();const s=h.sandbox;s.restoreViewMemoryForBoot(4);s.activePage=4;
+  s.setupViewMemoryEvents(4);s.dailyWeekBodyEl.scrollTop=440;
+  h.windowEvents.pagehide();
+  const stored=h.stored();
+  assert.equal(stored.scroll.daily.minute,660);
+  assert.equal(stored.daily,'2026-12-26');
+});
+test('pagehide before first restoration frame does not overwrite the previously stored position',()=>{
+  const h=harness();const s=h.sandbox;s.restoreViewMemoryForBoot(4);s.activePage=4;
+  s.setupViewMemoryEvents(4);s.scheduleViewScroll('daily',s.dailyWeekBodyEl,400,s.dailyWeekAnchor);
+  h.windowEvents.pagehide();
+  assert.equal(h.stored().scroll.daily.minute,600);
+});
+test('only active visible tab scroll is recorded; list scroll restores after layout',()=>{
+  const h=harness();const s=h.sandbox;s.restoreViewMemoryForBoot(5);s.activePage=5;
+  s.setupViewMemoryEvents(5);h.flushFrames();
+  assert.equal(s.listWrap.scrollTop,240);
+  assert.equal(s.tasklistScrollArea.scrollTop,350);
+  s.dailyWeekBodyEl.scrollTop=100;s.dailyWeekBodyEl.events.scroll();
+  assert.equal(s.viewScroll.daily.minute,600);
+  s.listWrap.scrollTop=260;s.listWrap.events.scroll();
+  assert.equal(s.viewScroll.log.top,260);
+  assert.equal(h.timers.size,1);
+  s.document.visibilityState='hidden';s.listWrap.scrollTop=280;s.listWrap.events.scroll();
+  assert.equal(s.viewScroll.log.top,260);
+  h.docEvents.visibilitychange();
+  assert.equal(h.stored().scroll.log.top,280);
+  assert.equal(h.timers.size,0);
+});
+test('day/week navigation updates the correct persistent anchor before leaving for a different tab',()=>{
+  const h=harness();const s=h.sandbox;s.restoreViewMemoryForBoot(4);
+  s.shiftCalendarWeek(1);
+  assert.equal(s.dailyWeekAnchor,'2026-12-27');
+  assert.equal(h.stored().daily,'2026-12-27');
+  assert.equal(h.stored().scroll.daily,null);
+  s.CAL_DAYS=7;s.weekAnchor=s.weeklyWeekAnchor;s.shiftCalendarWeek(1);
+  assert.equal(s.weeklyWeekAnchor,'2027-01-11');
+  assert.equal(h.stored().weekly,'2027-01-11');
+  assert.equal(h.stored().daily,'2026-12-27');
+});
+test('jumping to a date updates an already-open daily screen and persists it',()=>{
+  const h=harness();const s=h.sandbox;s.restoreViewMemoryForBoot(4);s.activePage=4;
+  s.jumpDailyToDate('2026-12-28');
+  assert.equal(s.weekAnchor,'2026-12-28');
+  assert.equal(h.stored().daily,'2026-12-28');
+  assert.equal(s.viewScroll.daily,null);
+  assert.ok(h.calls.includes('calendar'));
+});
+
+test('reopening log preserves its saved date, ordinary navigation to log still starts at today',()=>{
+  const calls=[];
+  const sandbox={SETTINGS_PAGE:0,TASKLIST_PAGE:1,MONTHLY_PAGE:2,WEEKLY_PAGE:3,DAILY_PAGE:4,TASK_PAGE:5,
+    activePage:0,selectedPlanId:null,planDetailTargetOverride:null,tasklistPlanDetailContent:{},
+    state:{day:TODAY},isCalendarPage:i=>i===3||i===4,goToDate:date=>calls.push(date),
+    tabBtns:Array.from({length:6},()=>({classList:{toggle(){}}})),updateHeaderForTab(){},updateUndoBadges(){},
+    pagesTrack:{style:{}},LAST_PAGE_KEY:'last',localStorage:{setItem(){}},captureActiveView(){},
+    rememberViewNavigation(){}};
+  vm.runInNewContext(section('  let weeklyEverShown = false;', '  function loadLastPage()'),sandbox);
+  sandbox.goToPage(5,true);
+  assert.deepEqual(calls,[]);
+  sandbox.goToPage(2);
+  sandbox.goToPage(5);
+  assert.deepEqual(calls,[TODAY]);
+});
