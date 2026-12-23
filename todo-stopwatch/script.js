@@ -2351,10 +2351,17 @@
     });
   }
 
-  let snapshotDatesLoaded = false;
+  let snapshotDatesLoading = false;
   async function loadSnapshotDates() {
-    if (snapshotDatesLoaded) return;
-    snapshotDatesLoaded = true;
+    if (snapshotDatesLoading) return;
+    // Refresh on each open so a failed request, a later sign-in, or the
+    // next day's automatic backup can be seen without reloading the app.
+    snapshotHistoryMessage.hidden = false;
+    snapshotHistoryMessage.textContent = "読み込み中…";
+    snapshotDateList.innerHTML = "";
+    activeSnapshotDate = null;
+    snapshotDetail.hidden = true;
+    snapshotDetail.innerHTML = "";
     if (!window.AppSync || !window.AppSync.isConfigured()) {
       snapshotHistoryMessage.hidden = false;
       snapshotHistoryMessage.textContent = "同期機能が設定されていません。";
@@ -2365,10 +2372,18 @@
       snapshotHistoryMessage.textContent = "サインインすると、ここでバックアップ履歴を確認できます。";
       return;
     }
-    const dates = await window.AppSync.listSnapshotDates();
+    snapshotDatesLoading = true;
+    let dates;
+    try {
+      dates = await window.AppSync.listSnapshotDates();
+    } catch (err) {
+      dates = null;
+    } finally {
+      snapshotDatesLoading = false;
+    }
     if (dates === null) {
       snapshotHistoryMessage.hidden = false;
-      snapshotHistoryMessage.textContent = "取得に失敗しました。";
+      snapshotHistoryMessage.textContent = "取得に失敗しました。通信状態を確認して、履歴を開き直してください。";
       return;
     }
     if (!dates.length) {
