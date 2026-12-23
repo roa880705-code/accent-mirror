@@ -1,7 +1,8 @@
 ﻿require("dotenv").config();
 const express = require("express");
-const fs = require("fs/promises");
 const path = require("path");
+const { createValidationAccess } = require("./src/services/validationAccess");
+const { createValidationLogStore } = require("./src/services/validationLogStore");
 const { contrastSets, getContrastSet, STORY_STAGES } = require("./src/config/contrastSets");
 const { analyzeAzureRaw } = require("./src/services/contrastAnalysisService");
 const { assessPronunciationFromWav, recognizeEnglishFromWav, assertAzureConfig } = require("./src/services/azurePronunciationService");
@@ -53,38 +54,8 @@ function parseJsonQuery(value) {
   }
 }
 
-async function appendValidationLog(entry) {
-  await fs.mkdir(LOG_DIR, { recursive: true });
-  const safeEntry = {
-    ...entry,
-    serverReceivedAt: new Date().toISOString(),
-    schemaVersion: "validation-log-v1"
-  };
-  await fs.appendFile(VALIDATION_LOG_FILE, `${JSON.stringify(safeEntry)}\n`, "utf8");
-  return safeEntry;
-}
-
-async function readRecentValidationLogs(limit = 100) {
-  try {
-    const text = await fs.readFile(VALIDATION_LOG_FILE, "utf8");
-    return text
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .slice(-Math.max(1, Math.min(500, Number(limit) || 100)))
-      .map((line) => {
-        try {
-          return JSON.parse(line);
-        } catch {
-          return null;
-        }
-      })
-      .filter(Boolean)
-      .reverse();
-  } catch (error) {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  }
-}
+const validationAccess = createValidationAccess();
+const validationStore = createValidationLogStore(VALIDATION_LOG_FILE);
 
 app.use(express.json({ limit: "1mb" }));
 app.use("/api/assess", express.raw({ type: ["audio/wav", "audio/x-wav", "application/octet-stream"], limit: "8mb" }));
@@ -104,23 +75,27 @@ app.get("/api/contrast-sets", (_req, res) => {
   res.json({ contrastSets, storyStages: STORY_STAGES });
 });
 
-app.get("/api/validation-logs", async (req, res) => {
+app.get("/api/validation-session", validationAccess.status);
+app.post("/api/validation-session", validationAccess.login);
+
+app.get("/api/validation-logs", validationAccess.requireAccess, async (req, res) => {
   try {
-    const logs = await readRecentValidationLogs(req.query.limit || 100);
+    const logs = await validationStore.recent(req.query.limit || 100);
     res.json({ ok: true, file: "logs/validation-log.jsonl", count: logs.length, logs });
   } catch (e) {
     res.status(500).json({ error: "Validation log read failed", detail: String(e.message || e) });
   }
 });
 
-app.post("/api/validation-logs", async (req, res) => {
+app.post("/api/validation-logs", validationAccess.requireAccess, async (req, res) => {
   try {
+    if (!req.is("application/json")) return res.status(415).json({ error: "JSON required" });
     const log = req.body?.log || req.body;
     if (!log || typeof log !== "object" || Array.isArray(log)) {
       return res.status(400).json({ error: "validation log object is required" });
     }
-    if (!log.verdict) return res.status(400).json({ error: "verdict is required" });
-    const saved = await appendValidationLog(log);
+    if (typeof log.id !== "string" || !log.id || log.id.length > 160 || !["match", "miss", "unsure"].includes(log.verdict)) return res.status(400).json({ error: "valid id and verdict are required" });
+    const saved = await validationStore.append(log);
     res.json({ ok: true, file: "logs/validation-log.jsonl", id: saved.id, savedAt: saved.serverReceivedAt });
   } catch (e) {
     res.status(500).json({ error: "Validation log save failed", detail: String(e.message || e) });
@@ -391,3 +366,4 @@ app.post("/api/mirror-pitch-contour", async (req, res) => {
 });
 
 app.listen(PORT, () => console.log(`Accent Mirror v0.12.0 Timeline Voice Script: http://localhost:${PORT}`));
+
