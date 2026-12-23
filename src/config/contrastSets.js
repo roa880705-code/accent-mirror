@@ -85,7 +85,7 @@ const contrastSets = [
   },
   {
     id: "drill-vowel-diphthong",
-    label: "H. 母音の長短・二重母音",
+    label: "H. 二重母音",
     text: "I'll take the train to the coast today.",
     critical: ["train", "coast"],
     intonationTarget: neutralStatementIntonation,
@@ -117,7 +117,7 @@ const contrastSets = [
     text: "My name is Sora.",
     critical: ["name"],
     intonationTarget: neutralStatementIntonation,
-    focus: "name の鼻音と My の弱化を確認する",
+    focus: "name の二重母音と語末の鼻音を確認する",
     stage: 1
   },
   {
@@ -144,7 +144,7 @@ const contrastSets = [
     text: "Let's walk together.",
     critical: ["walk", "together"],
     intonationTarget: neutralStatementIntonation,
-    focus: "walk の l と together の th を確認する",
+    focus: "walk の語末 k と together の有声thを確認する（walk の l は通常発音しない）",
     stage: 2
   },
   {
@@ -252,7 +252,7 @@ const contrastSets = [
     text: "In conclusion, this project was a success.",
     critical: ["conclusion"],
     intonationTarget: neutralStatementIntonation,
-    focus: "conclusion の sh音と語尾を確認する",
+    focus: "conclusion の有声の摩擦音(ʒ)と語尾を確認する",
     stage: 6
   },
   {
@@ -306,7 +306,7 @@ const contrastSets = [
     text: "Could you review this before the meeting?",
     critical: ["review"],
     intonationTarget: politeRequestQuestionIntonation,
-    focus: "review の v と語頭の強勢を確認する",
+    focus: "review の v と第2音節の強勢を確認する",
     stage: 8
   },
   {
@@ -373,6 +373,22 @@ const contrastSets = [
     stage: 10
   }
 ];
+
+// 検証専用。既存の意味辞書が扱える英文を使用し、一般学習の一覧には混ぜない。
+contrastSets.push(
+  { id: "lab-could", labOnly: true, label: "母音追加・カタカナ英語", text: "Could you help me?", critical: ["could", "help"], intonationTarget: politeRequestQuestionIntonation, focus: "could だけに母音を足す／help の母音を増やす。子音欠落に変換しない", japanese: "手伝ってもらえますか？" },
+  { id: "lab-help", labOnly: true, label: "子音の弱化・脱落", text: "Please help me.", critical: ["please", "help"], intonationTarget: neutralStatementIntonation, focus: "help の末尾など一箇所だけ子音を弱くする", japanese: "手伝ってください。" },
+  { id: "lab-love", labOnly: true, label: "不明瞭さ・感情", text: "I love you so much.", critical: ["love", "much"], intonationTarget: neutralStatementIntonation, focus: "もごもごした発音と自然な発音を対照にする", japanese: "あなたのことが本当に大好きです。" },
+  { id: "lab-live", labOnly: true, label: "母音の音質・長短（live）", text: "I live here.", critical: ["live"], intonationTarget: neutralStatementIntonation, focus: "live の短い母音と伸ばした母音の違いを試す", japanese: "私はここに住んでいます。" },
+  { id: "lab-leave", labOnly: true, label: "母音の音質・長短（leave）", text: "I leave here.", critical: ["leave"], intonationTarget: neutralStatementIntonation, focus: "leave の母音を短くしたときの違いを試す", japanese: "私はここを去ります。" },
+  { id: "lab-th", labOnly: true, label: "TH", text: "I think this is a great idea.", critical: ["think", "this"], intonationTarget: neutralStatementIntonation, focus: "think / this の片方だけを変える", japanese: "それはいい考えだと思います。" },
+  { id: "lab-lr", labOnly: true, label: "L・R", text: "Where did you learn to run so fast?", critical: ["learn", "run"], intonationTarget: neutralStatementIntonation, focus: "learn の l、run の r を一つずつ変える", japanese: "どこでそんなに速く走れるようになったのですか？" },
+  { id: "lab-fv", labOnly: true, label: "F・V・語末子音", text: "I found a very old photograph.", critical: ["found", "very", "photograph"], intonationTarget: neutralStatementIntonation, focus: "very の v または photograph の f のみ変える", japanese: "とても古い写真を見つけました。" },
+  { id: "lab-linking", labOnly: true, label: "連結・区切り", text: "Could you pick it up on your way home?", critical: ["pick", "up"], intonationTarget: politeRequestQuestionIntonation, focus: "pick it up の連結の有無を試す", japanese: "帰りにそれを取ってきてもらえますか？" },
+  { id: "lab-rhythm", labOnly: true, label: "文強勢・リズム", text: "I'm going to the store to get some bread.", critical: ["going", "store", "bread"], intonationTarget: neutralStatementIntonation, focus: "内容語と機能語の強弱を変える", japanese: "パンを買いにお店に行きます。" },
+  { id: "lab-pitch", labOnly: true, label: "文末の音程", text: "Could you pass me the salt?", critical: ["salt"], intonationTarget: politeRequestQuestionIntonation, focus: "salt の音程だけを高く／低くする", japanese: "塩を取ってもらえますか？" },
+  { id: "lab-partial-speed", labOnly: true, label: "部分早口・部分低速", text: "I will see you tomorrow.", critical: ["see", "tomorrow"], intonationTarget: neutralStatementIntonation, focus: "see you だけ早く／tomorrow だけゆっくり発音する", japanese: "明日会いましょう。" }
+);
 
 const STORY_STAGES = [
   { stage: 1, name: "挨拶＋一言", threshold: 248, location: "japan" },
