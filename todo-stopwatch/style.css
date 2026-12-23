@@ -3840,3 +3840,120 @@ body {
   line-height: 1.4;
   color: #333;
 }
+
+/* タスク一覧: 操作時のフォーカスを見えるようにする。追加ボタンの説明は
+   スマホで表示し、従来のPC版の＋ボタンの外観は維持する。 */
+.tasklist-unified-list button.cal-unplanned-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tasklist-add-label {
+  display: none;
+}
+
+/* 狭い画面では親→子→孫→ひ孫を縦方向の入れ子で表示する。
+   タスク名に幅を使い、長い文字列も画面からはみ出さないようにする。
+   印刷レイアウト、他タブの横方向のタスクトレイには適用しない。 */
+@media screen and (max-width: 600px) {
+  .tabs {
+    gap: 4px;
+  }
+
+  .tab-btn {
+    min-width: 0;
+    min-height: 44px;
+    font-size: 0.75rem;
+  }
+
+  .tasklist-unified-list {
+    gap: 12px;
+  }
+
+  .tasklist-list {
+    gap: 10px;
+    padding-right: 6px;
+  }
+
+  .tasklist-family-tree-compact {
+    display: block;
+    padding: 2px 6px 2px 0;
+  }
+
+  .tasklist-family-tree-compact ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+  }
+
+  .tasklist-family-tree-compact li {
+    position: relative;
+    min-width: 0;
+  }
+
+  .tasklist-family-tree-compact li > ul {
+    margin: 6px 0 0 12px;
+    padding-left: 12px;
+    border-left: 1px solid var(--panel-line);
+  }
+
+  .tasklist-family-tree-compact li + li {
+    margin-top: 6px;
+  }
+
+  .tasklist-family-tree-compact li > ul > li::before {
+    content: "";
+    position: absolute;
+    left: -12px;
+    top: 22px;
+    width: 12px;
+    border-top: 1px solid var(--panel-line);
+    pointer-events: none;
+  }
+
+  .tasklist-unified-list button.cal-unplanned-chip {
+    min-height: 44px;
+    padding: 8px 12px;
+    font-size: 0.875rem;
+    line-height: 1.45;
+    touch-action: pan-y;
+  }
+
+  .tasklist-unified-list .cal-unplanned-chip-label {
+    overflow-wrap: anywhere;
+  }
+
+  /* 並べ替え用ラッパーで子タスクのネイティブ縦スクロールを妨げない。
+     長押しドラッグを持つ親チップだけ既存JSのジェスチャ判定を維持。 */
+  .tasklist-list .tasklist-family-block {
+    touch-action: auto;
+  }
+
+  .tasklist-unified-list button.tasklist-reorder-handle {
+    touch-action: none;
+  }
+
+  .tasklist-unified-list .calendar-someday-add {
+    width: 100%;
+    min-height: 44px;
+    height: auto;
+    gap: 6px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 0.875rem;
+  }
+
+  .tasklist-add-label {
+    display: inline;
+  }
+
+  .modal-actions .btn {
+    min-height: 44px;
+    font-size: 0.875rem;
+  }
+
+  .modal-box:not(.modal-box-wide):not(.cal-plan-detail-modal-box) {
+    max-height: calc(100dvh - 40px);
+    overflow-y: auto;
+  }
+}

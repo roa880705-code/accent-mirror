@@ -6278,6 +6278,7 @@
   // 横トレイのtrayDragCtxの"scroll"フェーズと同じ考え方で、ここでも
   // listEl(実質.tasklist-page)のscrollTopをJS側で直接動かす。
   let tasklistScrollMomentumCancel = null;
+  let tasklistLayoutRefreshPending = false;
 
   function startTasklistChipDrag(e, chip, listEl, onTapLikeRelease, onReorderCommit) {
     if (e.button !== undefined && e.button !== 0) return;
@@ -6401,6 +6402,11 @@
     document.removeEventListener("pointercancel", onTasklistChipDragEnd);
     if (ctx.longPressTimer) clearTimeout(ctx.longPressTimer);
     tasklistReorderCtx = null;
+    const refreshLayout = tasklistLayoutRefreshPending;
+    tasklistLayoutRefreshPending = false;
+    if (refreshLayout && ctx.phase !== "reorder") {
+      requestAnimationFrame(renderTasklistUnifiedList);
+    }
 
     if (ctx.phase === "pending") {
       ctx.chip.classList.remove("armed");
@@ -6463,6 +6469,17 @@
   // ごと動かすことで子孫が置き去りにならないようにする。子孫行自身も
   // cal-unplanned-chipクラスを持つが、listElの直接の子ではなくwrapperの
   // 子なので、並べ替えの対象(listEl.children)には数えられない。
+  function bindTasklistReorderChip(chip, wrapper, list, onTap, onReorder) {
+    chip.addEventListener("pointerdown", (e) =>
+      startTasklistChipDrag(e, wrapper, list, onTap, onReorder)
+    );
+    // キーボードや支援技術からのclickはpointerdownを通らない。
+    chip.addEventListener("click", (e) => {
+      if (e.detail === 0) onTap();
+    });
+    chip.classList.add("tasklist-reorder-handle");
+  }
+
   function createTasklistFamilyWrapper() {
     const wrapper = document.createElement("div");
     wrapper.className = "cal-unplanned-chip tasklist-family-block";
@@ -6502,6 +6519,10 @@
     btn.className = "calendar-someday-add";
     btn.setAttribute("aria-label", ariaLabel);
     btn.textContent = "＋";
+    const label = document.createElement("span");
+    label.className = "tasklist-add-label";
+    label.textContent = ariaLabel;
+    btn.appendChild(label);
     btn.addEventListener("click", onAdd);
     list.appendChild(btn);
   }
@@ -6523,17 +6544,15 @@
         PLAN_CHILD_MAX_DEPTH,
         () => {
           const chip = createTasklistRowChip(labelOf(item, fallbackLabel), 0);
-          chip.addEventListener("pointerdown", (e) =>
-            startTasklistChipDrag(e, wrapper, list, () => promptRegularTaskEdit(dateStr, item), () => {
-              captureUndoSnapshot();
-              const newOrder = Array.from(list.children)
-                .filter((c) => c.classList.contains("cal-unplanned-chip"))
-                .map((c) => c.trayItem);
-              applyReorderedSubset(itemsArrayForDate(dateStr), newOrder);
-              persistItemsForDate(dateStr);
-              renderCalendar();
-            })
-          );
+          bindTasklistReorderChip(chip, wrapper, list, () => promptRegularTaskEdit(dateStr, item), () => {
+            captureUndoSnapshot();
+            const newOrder = Array.from(list.children)
+              .filter((c) => c.classList.contains("cal-unplanned-chip"))
+              .map((c) => c.trayItem);
+            applyReorderedSubset(itemsArrayForDate(dateStr), newOrder);
+            persistItemsForDate(dateStr);
+            renderCalendar();
+          });
           return chip;
         },
         () => TASKLIST_TREE_ROOT_ID
@@ -6564,8 +6583,41 @@
   //     場合だけ呼び出し側が合成idを返すカスタム版を渡す)
   // 親/子/孫/ひ孫の列見出し(deviceの深さと対応、常にこの4つの並び)。
   const TASKLIST_TREE_DEPTH_LABELS = ["親", "子", "孫", "ひ孫"];
+  // スマホなど狭い画面では4分割せず、親→子孫の順に縦並びで表示する。
+  // データ・タップ処理・並べ替え単位はPCの樹形図と共有する。
+  const tasklistCompactLayout = window.matchMedia("(max-width: 600px)");
+
+  function buildTasklistCompactTree(rootTask, getChildren, maxDepth, createChipFn, getId) {
+    const tree = document.createElement("div");
+    tree.className = "tasklist-family-tree tasklist-family-tree-compact";
+
+    function appendBranch(list, task, depth) {
+      const item = document.createElement("li");
+      const chip = createChipFn(task, depth);
+      chip.dataset.somedayId = getId(task);
+      item.appendChild(chip);
+      list.appendChild(item);
+
+      const children = depth < maxDepth ? getChildren(task) : [];
+      if (children.length) {
+        const branch = document.createElement("ul");
+        branch.setAttribute("role", "list");
+        item.appendChild(branch);
+        children.forEach((child) => appendBranch(branch, child, depth + 1));
+      }
+    }
+
+    const root = document.createElement("ul");
+    root.setAttribute("role", "list");
+    tree.appendChild(root);
+    appendBranch(root, rootTask, 0);
+    return tree;
+  }
 
   function buildTasklistTreeGrid(rootTask, getChildren, maxDepth, createChipFn, getId = (t) => t.id) {
+    if (tasklistCompactLayout.matches) {
+      return buildTasklistCompactTree(rootTask, getChildren, maxDepth, createChipFn, getId);
+    }
     const levels = [[rootTask], [], [], []];
     function walk(task, depth) {
       if (depth >= maxDepth) return;
@@ -6678,17 +6730,15 @@
       if (depth === 0) {
         const rootChip = createTasklistRowChip(labelOf(item, "今週中タスク"), 0, { hasChildren: directChildCount > 0 });
         if (directChildCount > 0) appendTasklistChildCountBadge(rootChip, directChildCount);
-        rootChip.addEventListener("pointerdown", (e) =>
-          startTasklistChipDrag(e, wrapper, listEl, () => promptWeeklyTaskEdit(weekStart, item), () => {
-            captureUndoSnapshot();
-            const newOrder = Array.from(listEl.children)
-              .filter((c) => c.classList.contains("cal-unplanned-chip"))
-              .map((c) => c.trayItem);
-            applyReorderedSubset(itemsArrayForWeek(weekStart), newOrder);
-            persistItemsForWeek(weekStart);
-            renderCalendar();
-          })
-        );
+        bindTasklistReorderChip(rootChip, wrapper, listEl, () => promptWeeklyTaskEdit(weekStart, item), () => {
+          captureUndoSnapshot();
+          const newOrder = Array.from(listEl.children)
+            .filter((c) => c.classList.contains("cal-unplanned-chip"))
+            .map((c) => c.trayItem);
+          applyReorderedSubset(itemsArrayForWeek(weekStart), newOrder);
+          persistItemsForWeek(weekStart);
+          renderCalendar();
+        });
         return rootChip;
       }
       return createTasklistThisWeekDescendantChip(weekStart, item, task, depth);
@@ -6748,17 +6798,15 @@
         }
         const childCount = childrenOf(t.id).length;
         if (childCount > 0) appendTasklistChildCountBadge(rootChip, childCount);
-        rootChip.addEventListener("pointerdown", (e) =>
-          startTasklistChipDrag(e, wrapper, listEl, () => handleSomedayChipTap(t, true), () => {
-            captureUndoSnapshot();
-            const newOrder = Array.from(listEl.children)
-              .filter((c) => c.classList.contains("cal-unplanned-chip"))
-              .map((c) => c.trayItem);
-            applyReorderedSubset(someday, newOrder);
-            saveSomeday();
-            renderCalendar();
-          })
-        );
+        bindTasklistReorderChip(rootChip, wrapper, listEl, () => handleSomedayChipTap(t, true), () => {
+          captureUndoSnapshot();
+          const newOrder = Array.from(listEl.children)
+            .filter((c) => c.classList.contains("cal-unplanned-chip"))
+            .map((c) => c.trayItem);
+          applyReorderedSubset(someday, newOrder);
+          saveSomeday();
+          renderCalendar();
+        });
         return rootChip;
       }
       return createTasklistSomedayDescendantChip(t, depth);
@@ -6846,6 +6894,14 @@
   }
   tasklistScrollArea.addEventListener("scroll", updateTasklistScrollbar, { passive: true });
   window.addEventListener("resize", updateTasklistScrollbar);
+  tasklistCompactLayout.addEventListener("change", () => {
+    // 幅の切り替え時にだけ再描画。ドラッグ中は指を離すまで待つ。
+    if (tasklistReorderCtx) {
+      tasklistLayoutRefreshPending = true;
+    } else {
+      renderTasklistUnifiedList();
+    }
+  });
 
   // つまみ自体を直接ドラッグしてスクロールする — チップの長押し判定
   // (タップ/並べ替え/スクロールの3択)を経由しない独立した操作なので、
