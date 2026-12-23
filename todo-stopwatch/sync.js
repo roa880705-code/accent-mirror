@@ -789,21 +789,38 @@
     // 選ばれた日付ごとに取りに行く(一覧表示のたびに全件は読まない)。
     async listSnapshotDates() {
       if (!configured || !client || !session) return null;
+      const userId = session.user.id;
       try {
-        const { data, error } = await client
-          .from("app_data_snapshots")
-          .select("snapshot_date")
-          .eq("user_id", session.user.id)
-          .order("snapshot_date", { ascending: false });
-        if (error) throw error;
         const seen = new Set();
         const dates = [];
-        (data || []).forEach((row) => {
-          if (seen.has(row.snapshot_date)) return;
-          seen.add(row.snapshot_date);
-          dates.push(row.snapshot_date);
-        });
-        return dates;
+        let before = null;
+        // A day's backup contains multiple rows. Page by the oldest date,
+        // not by row offset, so the API row limit cannot hide older days.
+        while (true) {
+          let query = client
+            .from("app_data_snapshots")
+            .select("snapshot_date")
+            .eq("user_id", userId)
+            .order("snapshot_date", { ascending: false })
+            .limit(500);
+          if (before !== null) query = query.lt("snapshot_date", before);
+          const { data, error } = await query;
+          if (error) throw error;
+          if (!session || session.user.id !== userId) return null;
+          if (!Array.isArray(data)) throw new Error("Invalid backup history response");
+          if (data.length === 0) return dates;
+          for (const row of data) {
+            if (!seen.has(row.snapshot_date)) {
+              seen.add(row.snapshot_date);
+              dates.push(row.snapshot_date);
+            }
+          }
+          const oldest = data[data.length - 1].snapshot_date;
+          if (!oldest || (before !== null && oldest >= before)) {
+            throw new Error("Backup history pagination did not advance");
+          }
+          before = oldest;
+        }
       } catch (err) {
         log("snapshot dates fetch failed", err);
         return null;
