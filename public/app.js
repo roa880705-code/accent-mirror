@@ -4,6 +4,8 @@ let selectedIndex = 0;
 let lastRecording = null;
 let sessionAttempts = [];
 let validationLogs = [];
+let validationSyncTimer = null;
+let validationSyncRunning = false;
 let latestAssessment = null;
 let latestAttempt = null;
 let activeRecorder = null;
@@ -330,35 +332,90 @@ function loadValidationLogs() {
   renderValidationLogs();
   loadServerValidationLogs().catch((error) => {
     console.warn("Server validation logs unavailable", error);
+    setValidationSyncStatus("接続できませんでした。端末の入力は保持されます。");
   });
 }
 
 function saveSessionAttempts() {
-  localStorage.setItem("accentMirrorSessionAttempts", JSON.stringify(sessionAttempts));
+  try { localStorage.setItem("accentMirrorSessionAttempts", JSON.stringify(sessionAttempts)); }
+  catch (error) { console.warn("Session history could not be cached", error); }
 }
 
 function saveValidationLogs() {
-  localStorage.setItem("accentMirrorValidationLogs", JSON.stringify(validationLogs));
+  // On a full phone cache, retain all unsynced entries. Only entries already present
+  // on the server can safely be omitted from the local cache.
+  const cache = [...validationLogs];
+  while (true) {
+    try {
+      localStorage.setItem("accentMirrorValidationLogs", JSON.stringify(cache));
+      return;
+    } catch (error) {
+      if (error.name !== "QuotaExceededError") throw error;
+      let index = cache.length - 1;
+      while (index >= 0 && (cache[index].syncPending || !cache[index].serverReceivedAt)) index--;
+      if (index < 0) throw error;
+      cache.splice(index, 1);
+    }
+  }
+}
+
+function validationRevision(log) {
+  return String(log.updatedAt || log.createdAt || log.serverReceivedAt || "");
 }
 
 function mergeValidationLogs(serverLogs) {
   const merged = new Map();
   [...validationLogs, ...(serverLogs || [])].forEach((log) => {
     if (!log?.id) return;
-    merged.set(log.id, { ...merged.get(log.id), ...log });
+    const current = merged.get(log.id);
+    if (!current || validationRevision(log) > validationRevision(current) ||
+        (validationRevision(log) === validationRevision(current) && !log.syncPending)) {
+      merged.set(log.id, log);
+    }
   });
-  validationLogs = [...merged.values()]
-    .sort((a, b) => String(b.createdAt || b.serverReceivedAt || "").localeCompare(String(a.createdAt || a.serverReceivedAt || "")))
-    .slice(0, 100);
+  const sorted = [...merged.values()].sort((a,b) => validationRevision(b).localeCompare(validationRevision(a)));
+  // Never evict unsent feedback merely because the history limit was reached.
+  validationLogs = sorted.filter((log,index) => log.syncPending || index < 50);
   saveValidationLogs();
   renderValidationLogs();
 }
 
+function setValidationSyncStatus(message) {
+  if ($("validationStatus")) $("validationStatus").textContent = message;
+  if ($("validationSyncStatus")) $("validationSyncStatus").textContent = message;
+}
+
 async function loadServerValidationLogs() {
-  const response = await fetch("/api/validation-logs?limit=100");
-  if (!response.ok) return;
+  const session = await fetch("/api/validation-session", { cache: "no-store" });
+  if (!session.ok) throw new Error("接続状態を確認できませんでした。");
+  const state = await session.json();
+  $("validationLoginForm")?.classList.toggle("hidden", !state.configured || state.authenticated);
+  if (!state.authenticated) {
+    setValidationSyncStatus(state.configured ? "検証ログの接続が必要です。入力は端末に保存されます。" : "管理キー未設定：入力は端末に保存されます。");
+    return false;
+  }
+  const response = await fetch("/api/validation-logs?limit=100", { cache: "no-store" });
+  if (!response.ok) throw new Error("サーバーの検証ログを取得できませんでした。");
   const body = await response.json();
   mergeValidationLogs(body.logs || []);
+  setValidationSyncStatus("検証ログ接続済み");
+  await syncPendingValidationLogs();
+  return true;
+}
+
+async function loginValidation(event) {
+  event.preventDefault();
+  const input = $("validationAccessKey");
+  const key = input.value;
+  input.value = "";
+  try {
+    const response = await fetch("/api/validation-session", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key })
+    });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error || "接続できませんでした。");
+    await loadServerValidationLogs();
+  } catch(error) { setValidationSyncStatus(error.message); }
 }
 
 async function saveValidationLogToServer(log) {
@@ -368,8 +425,52 @@ async function saveValidationLogToServer(log) {
     body: JSON.stringify({ log })
   });
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.detail || body.error || "server log save failed");
+  if (!response.ok) {
+    if (response.status === 401) $("validationLoginForm")?.classList.remove("hidden");
+    throw new Error(body.detail || body.error || "サーバーへの保存に失敗しました。");
+  }
   return body;
+}
+
+async function syncPendingValidationLogs() {
+  if (validationSyncRunning) return;
+  validationSyncRunning = true;
+  try {
+    while (true) {
+      const log = validationLogs.find(item => item.syncPending);
+      if (!log) break;
+      const result = await saveValidationLogToServer(log);
+      const current = validationLogs.find(item => item.id === log.id);
+      if (current && validationRevision(current) === validationRevision(log)) {
+        delete current.syncPending;
+        current.serverReceivedAt = result.savedAt;
+        saveValidationLogs();
+      }
+    }
+    setValidationSyncStatus("検証ログをサーバーに保存済み");
+  } catch (error) {
+    setValidationSyncStatus("サーバー未同期（端末に保存済み）： " + error.message);
+  } finally {
+    validationSyncRunning = false;
+  }
+}
+
+function queueValidationSave() {
+  if (!latestAttempt) return false;
+  try {
+    const log = makeValidationLog();
+    const old = validationLogs.find(item => item.id === log.id);
+    log.updatedAt = new Date(Math.max(Date.now(), Date.parse(old?.updatedAt || "") + 1 || 0)).toISOString();
+    log.syncPending = true;
+    mergeValidationLogs([log]);
+    setValidationSyncStatus("端末に保存済み。サーバーに同期中…");
+    clearTimeout(validationSyncTimer);
+    validationSyncTimer = setTimeout(syncPendingValidationLogs, 1200);
+    return true;
+  } catch (error) {
+    setValidationSyncStatus("保存できませんでした。画面を閉じずにメモを控えてください：" + error.message);
+    return false;
+  }
 }
 
 function loadMirrorProfile() {
@@ -805,7 +906,7 @@ async function postAssessment() {
 
 function makeAttempt(result) {
   return {
-    id: `attempt-${Date.now()}`,
+    id: `attempt-${globalThis.crypto?.randomUUID?.() || (Date.now() + "-" + Math.random().toString(36).slice(2))}`,
     label: `${sessionAttempts.length + 1}. ${result.contrastSet?.label || result.referenceText}`,
     createdAt: new Date().toISOString(),
     referenceText: result.referenceText,
@@ -875,7 +976,7 @@ function setValidationItemVerdict(key, verdict) {
     verdict
   };
   renderValidationItemFeedback();
-  $("validationStatus").textContent = `${allValidationItems().find((item) => item.key === key)?.label || "項目"}: ${verdictLabel(verdict)}。下の保存ボタンで記録できます。`;
+  queueValidationSave();
 }
 
 function updateValidationItemNote(key, note) {
@@ -883,6 +984,7 @@ function updateValidationItemNote(key, note) {
     ...(validationItemFeedback[key] || { verdict: "unsure" }),
     note
   };
+  queueValidationSave();
 }
 
 function renderValidationItemFeedback() {
@@ -907,7 +1009,7 @@ function renderValidationItemFeedback() {
         <span class="minor">${item.hint}</span>
       </div>
       <div class="validation-buttons">${buttons}</div>
-      <textarea class="note-box validation-item-note" data-validation-note="${item.key}" placeholder="${item.label}のメモ">${value.note || ""}</textarea>
+      <textarea class="note-box validation-item-note" data-validation-note="${item.key}" placeholder="${item.label}のメモ">${escapeHtml(value.note || "")}</textarea>
     `;
 
     const target = $(item.targetId);
@@ -1074,12 +1176,24 @@ function makeValidationLog() {
   if (!attempt) throw new Error("先に診断してください。");
   const mirror = attempt.mirror || {};
   const itemFeedback = collectValidationItems();
+  const quirkFeedback = (mirror.topQuirks || []).map(quirk => ({
+    id: quirk.id, explanation: quirk.explanation,
+    evaluation: topQuirkEvaluations[quirk.id] || "unsure",
+    note: (topQuirkNotes[quirk.id] || "").trim()
+  })).filter(item => item.evaluation !== "unsure" || item.note);
+  for (const item of quirkFeedback) {
+    itemFeedback["quirk:" + item.id] = {
+      label: item.explanation, verdict: { correct: "match", wrong: "miss", partial: "unsure" }[item.evaluation] || "unsure",
+      evaluation: item.evaluation, note: item.note
+    };
+  }
   const verdict = aggregateValidationVerdict(itemFeedback);
   return {
-    id: `validation-${Date.now()}`,
-    createdAt: new Date().toISOString(),
+    id: `validation-${attempt.id}`,
+    createdAt: attempt.createdAt,
     verdict,
     itemFeedback,
+    quirkFeedback,
     note: $("validationNote").value.trim(),
     attemptId: attempt.id,
     referenceText: attempt.referenceText,
@@ -1111,7 +1225,7 @@ function makeValidationLog() {
         voiceMirrorLevel: mirror.speechFeatures.voiceMirrorLevel,
         intonationStatus: mirror.speechFeatures.intonationStatus,
         intonationLabel: mirror.speechFeatures.intonationLabel,
-        intonationFeatures: mirror.speechFeatures.intonationFeatures,
+        intonationFeatures: mirror.speechFeatures.intonationFeatures ? { ...mirror.speechFeatures.intonationFeatures, userTrack: undefined } : null,
         pitchContour: mirror.speechFeatures.pitchContour,
         rhythmHints: mirror.speechFeatures.rhythmHints
       } : null,
@@ -1129,20 +1243,13 @@ function makeValidationLog() {
 }
 
 async function saveCurrentValidationLog() {
-  try {
-    const log = makeValidationLog();
-    validationLogs.unshift(log);
-    validationLogs = validationLogs.slice(0, 50);
-    saveValidationLogs();
-    renderValidationLogs();
-    $("validationStatus").textContent = "ブラウザに保存しました。サーバーへ保存中です。";
-    const serverResult = await saveValidationLogToServer(log);
-    $("validationStatus").textContent = `保存しました: ${verdictLabel(log.verdict)} / サーバー: ${serverResult.file}`;
-    $("validationNote").value = "";
-    resetValidationFeedback("unsure");
-  } catch (error) {
-    $("validationStatus").textContent = `保存に注意: ${error.message}`;
+  if (!latestAttempt) {
+    setValidationSyncStatus("先に診断してください。");
+    return;
   }
+  if (!queueValidationSave()) return;
+  clearTimeout(validationSyncTimer);
+  await syncPendingValidationLogs();
 }
 
 function renderValidationLogs() {
@@ -1178,10 +1285,10 @@ function exportValidationLogs() {
 }
 
 function clearValidationLogs() {
-  validationLogs = [];
+  validationLogs = validationLogs.filter(log => log.syncPending);
   saveValidationLogs();
   renderValidationLogs();
-  $("validationStatus").textContent = "検証ログをクリアしました。";
+  setValidationSyncStatus("端末の同期済み履歴のみクリアしました。未同期の記録とサーバー履歴は残っています。");
 }
 
 async function updateContrastSession() {
@@ -1941,6 +2048,7 @@ async function azureDiagnose() {
     hideAnalyzingOverlay();
     renderAssessment(result);
     latestAttempt = addAttempt(result);
+    $("validationNote").value = "";
     resetValidationFeedback("unsure");
     $("azureStatus").textContent = "Azure診断完了。結果を確認してください。";
   } catch (error) {
@@ -1969,6 +2077,7 @@ $("topQuirksList")?.addEventListener("click", (event) => {
   if (!button) return;
   topQuirkEvaluations[button.dataset.quirkId] = button.dataset.eval;
   renderTopQuirks(latestAssessment?.mirror || null);
+  queueValidationSave();
 });
 $("topQuirksList")?.addEventListener("input", (event) => {
   const textarea = event.target.closest(".quirk-note-box");
@@ -1976,7 +2085,12 @@ $("topQuirksList")?.addEventListener("input", (event) => {
   // 再描画するとテキストエリアの入力中のカーソル位置が失われるため、
   // ボタンのクリック時(renderTopQuirksを呼ぶ)とは違い、ここでは状態だけ更新する。
   topQuirkNotes[textarea.dataset.quirkNoteId] = textarea.value;
+  queueValidationSave();
 });
+$("validationNote")?.addEventListener("input", queueValidationSave);
+$("validationLoginForm")?.addEventListener("submit", loginValidation);
+$("validationRetryButton")?.addEventListener("click", () => loadServerValidationLogs().catch(error => setValidationSyncStatus(error.message)));
+window.addEventListener("online", () => loadServerValidationLogs().catch(error => setValidationSyncStatus(error.message)));
 $("recordLocalButton").onclick = localRecord;
 $("modelVoiceButton").onclick = playModelVoice;
 $("azureButton").onclick = azureDiagnose;
@@ -2007,3 +2121,4 @@ saveMirrorProfile();
 loadSessionAttempts();
 loadValidationLogs();
 resetValidationFeedback("unsure");
+
