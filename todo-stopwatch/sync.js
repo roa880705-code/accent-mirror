@@ -68,6 +68,10 @@
   // trailing-edge (the latest value always wins), with a forced flush when
   // the tab is hidden/closed so nothing sits unsynced for long.
   const PUSH_THROTTLE_MS = 8000;
+  const PUSH_RETRY_MS = 30000;
+  // script.js renders its local copy after 4s even if sync is still loading.
+  // Never replace that copy from a late initial pull; retry via a fresh boot.
+  const BOOT_APPLY_DEADLINE = Date.now() + 3500;
 
   // Tracks, per key, the local time of the last edit (editedAt) versus the
   // last time we know this device's copy matched the server (syncedAt) —
@@ -118,6 +122,9 @@
   const configured = !!(SUPABASE_URL && SUPABASE_ANON_KEY && window.supabase);
   let client = null;
   let session = null;
+  let authChecking = true;
+  let syncError = false;
+  let initialSyncNeeded = false;
   const pending = {}; // syncKey -> latest value waiting to be pushed
   const timers = {}; // syncKey -> pending setTimeout id
   // markDirty(syncKey, value)へ最後に渡した値のJSON文字列 — 中身が前回と
@@ -130,12 +137,33 @@
   // 参照)。
   const inFlightPushes = {};
 
+  function renderSyncStatus() {
+    const label = document.getElementById("syncStatus");
+    if (!label) return;
+    label.hidden = !configured;
+    if (!configured) return;
+    if (syncError) {
+      label.textContent = "クラウド同期に接続できません。端末内のデータは保持されます。再接続・同期をお待ちください。";
+    } else if (authChecking) {
+      label.textContent = "クラウドへの接続を確認中…";
+    } else if (!session) {
+      label.textContent = "未ログイン（このブラウザに保存）";
+    } else if (initialSyncNeeded) {
+      label.textContent = "クラウドとの同期を準備中…";
+    } else if (Object.keys(pending).length || Object.keys(inFlightPushes).length) {
+      label.textContent = "未送信の変更があります（端末内に保存済み）";
+    } else {
+      label.textContent = "クラウド同期の接続を確認済み";
+    }
+  }
+
   function log(...args) {
     console.log("[AppSync]", ...args);
   }
 
   async function upsertKey(syncKey, value, editedAtSnapshot) {
-    if (!client || !session || value === undefined) return;
+    if (!client || !session || value === undefined) return false;
+    const userId = session.user.id;
     try {
       const isMergeable = MERGEABLE_TEXT_KEYS.includes(syncKey);
       // pushする前に、サーバー側に既にこのpush(editedAtSnapshot時点の
@@ -150,6 +178,14 @@
       // pushするので、この「古いので諦める」判定自体が不要(マージが
       // 既に安全な統合結果を作る)。
       const existing = editedAtSnapshot != null || isMergeable ? (await fetchAllRows())[syncKey] : null;
+      if (!session || session.user.id !== userId) return false;
+      // An edit can arrive while the read is in flight. Never overwrite its
+      // local value with a merge or a remote value for an older edit.
+      if (editedAtSnapshot != null &&
+          ((loadMeta()[syncKey] || {}).editedAt > editedAtSnapshot ||
+           Object.prototype.hasOwnProperty.call(pending, syncKey))) {
+        return true; // the queued, newer value will be sent next
+      }
       if (isMergeable && existing && value && typeof value === "object") {
         // 複数端末がほぼ同時にメモ欄へ書き込んだ場合、後からpushした方が
         // サーバー側を丸ごと上書きして先に書いた方の内容が跡形もなく
@@ -175,44 +211,70 @@
           localStorage.setItem(localKey, json);
           lastMarkedJson[syncKey] = json;
         }
-        markSynced(syncKey, Date.now());
+        markSynced(syncKey, editedAtSnapshot);
         log("push superseded by newer server value for", syncKey, "— adopted server value");
         location.reload();
-        return;
+        return true;
       }
       // supabase-js resolves this even on a server-side rejection (e.g. an
       // RLS policy violation) rather than throwing — the failure only shows
       // up in the returned `error`, never as a caught exception.
       const { error } = await client.from("app_data").upsert({
-        user_id: session.user.id,
+        user_id: userId,
         key: syncKey,
         value,
         updated_at: new Date().toISOString(),
       });
       if (error) throw error;
+      if (!session || session.user.id !== userId) return false;
       markSynced(syncKey, editedAtSnapshot);
+      return true;
     } catch (err) {
       log("push failed for", syncKey, err);
+      syncError = true;
+      renderSyncStatus();
+      return false;
     }
   }
 
   async function pushKey(syncKey) {
+    if (timers[syncKey]) clearTimeout(timers[syncKey]);
+    delete timers[syncKey];
+    if (!session || initialSyncNeeded ||
+        !Object.prototype.hasOwnProperty.call(pending, syncKey)) return;
+    if (inFlightPushes[syncKey]) {
+      schedulePush(syncKey);
+      return inFlightPushes[syncKey];
+    }
+    const userId = session.user.id;
     const value = pending[syncKey];
     const editedAtSnapshot = (loadMeta()[syncKey] || {}).editedAt;
     delete pending[syncKey];
-    delete timers[syncKey];
     const promise = upsertKey(syncKey, value, editedAtSnapshot);
     inFlightPushes[syncKey] = promise;
+    renderSyncStatus();
+    let ok = false;
     try {
-      await promise;
+      ok = await promise;
+      // Do not lose a failed send; keep the newest value queued. The
+      // local edit metadata also survives a page close or refresh.
+      if (!ok && session && session.user.id === userId &&
+          !Object.prototype.hasOwnProperty.call(pending, syncKey)) {
+        pending[syncKey] = value;
+      }
     } finally {
       if (inFlightPushes[syncKey] === promise) delete inFlightPushes[syncKey];
+      if (Object.prototype.hasOwnProperty.call(pending, syncKey)) {
+        schedulePush(syncKey, ok ? PUSH_THROTTLE_MS : PUSH_RETRY_MS);
+      }
+      if (ok && !Object.keys(pending).length && !Object.keys(inFlightPushes).length) syncError = false;
+      renderSyncStatus();
     }
   }
 
-  function schedulePush(syncKey) {
-    if (timers[syncKey]) return; // a push is already queued; it'll pick up the latest pending[syncKey] when it fires
-    timers[syncKey] = setTimeout(() => pushKey(syncKey), PUSH_THROTTLE_MS);
+  function schedulePush(syncKey, delay = PUSH_THROTTLE_MS) {
+    if (initialSyncNeeded || !session || timers[syncKey]) return;
+    timers[syncKey] = setTimeout(() => pushKey(syncKey), delay);
   }
 
   function flushAll() {
@@ -266,17 +328,14 @@
 
   async function pullAll() {
     if (!client || !session) return {};
-    try {
-      const rows = await fetchAllRows();
-      const out = {};
-      Object.entries(rows).forEach(([key, row]) => {
-        out[key] = row.value;
-      });
-      return out;
-    } catch (err) {
-      log("pull failed", err);
-      return {};
-    }
+    // A failed read is NOT an empty account. The caller must stop on
+    // failure instead of seeding potentially stale local values.
+    const rows = await fetchAllRows();
+    const out = {};
+    Object.entries(rows).forEach(([key, row]) => {
+      out[key] = row.value;
+    });
+    return out;
   }
 
   // On sign-in, the cloud copy (if any) wins over whatever happens to be
@@ -306,8 +365,16 @@
 
   async function initialSync() {
     if (syncInFlight) return syncInFlight;
+    if (!session) return false;
+    const userId = session.user.id;
+    initialSyncNeeded = true;
+    renderSyncStatus();
     syncInFlight = (async () => {
       const remote = await pullAll();
+      if (!session || session.user.id !== userId) return false;
+      // After the main app has begun rendering, it owns the in-memory copy.
+      // Wait for a safe reload rather than changing localStorage underneath it.
+      if (Date.now() >= BOOT_APPLY_DEADLINE) return false;
       const pushes = [];
       Object.entries(LOCAL_KEY_MAP).forEach(([syncKey, localKey]) => {
         const remoteHasKey = Object.prototype.hasOwnProperty.call(remote, syncKey);
@@ -362,12 +429,25 @@
           }
         }
       });
-      await Promise.all(pushes);
+      const results = await Promise.all(pushes);
+      if (!results.every(Boolean)) return false;
+      return true;
     })();
     try {
-      await syncInFlight;
+      const ok = await syncInFlight;
+      initialSyncNeeded = !ok;
+      if (ok) {
+        syncError = false;
+        Object.keys(pending).forEach((key) => schedulePush(key));
+      }
+      return ok;
+    } catch (err) {
+      syncError = true;
+      log("initial sync failed; local data retained", err);
+      return false;
     } finally {
       syncInFlight = null;
+      renderSyncStatus();
     }
   }
 
@@ -489,8 +569,18 @@
     if (syncInFlight || backgroundCheckInFlight) return;
     backgroundCheckInFlight = true;
     try {
+      if (initialSyncNeeded) {
+        // Confirm that the backend is reachable before attempting a fresh
+        // boot. A failed pull must not trigger uploads or a reload loop.
+        await pullAll();
+        if (!isUserTyping()) location.reload();
+        return;
+      }
       await awaitPendingPushes();
-      if (!(await remoteDiffersFromLocal())) return;
+      const differs = await remoteDiffersFromLocal();
+      if (!Object.keys(pending).length && !Object.keys(inFlightPushes).length) syncError = false;
+      renderSyncStatus();
+      if (!differs) return;
       // ここで一度差分ありと出ても即リロードしない: 直前のawaitPendingPushes
       // でこのタブのpushは確実に完了させているとはいえ、pull自体が読み取り
       // 用の別リクエストである以上、サーバー側の反映タイミング次第で
@@ -508,8 +598,12 @@
       // (AppSyncReady → initialSync())で改めて最新値を取り込むので、
       // ここでは即座にreloadするだけでよい。
       location.reload();
+    } catch (err) {
+      syncError = true;
+      log("background sync check failed", err);
     } finally {
       backgroundCheckInFlight = false;
+      renderSyncStatus();
     }
   }
 
@@ -523,37 +617,96 @@
   // 塞がないようにする。
   const SESSION_FETCH_TIMEOUT_MS = 6000;
   async function getSessionWithTimeout() {
-    return Promise.race([
-      client.auth.getSession(),
-      new Promise((resolve) => setTimeout(() => resolve({ data: { session: null } }), SESSION_FETCH_TIMEOUT_MS)),
-    ]);
+    let timeout;
+    try {
+      const result = await Promise.race([
+        client.auth.getSession(),
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error("Session check timed out")), SESSION_FETCH_TIMEOUT_MS);
+        }),
+      ]);
+      if (result.error) throw result.error;
+      return result.data.session;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  function retrySessionCheck() {
+    if (session || authChecking || !syncError || !client) return;
+    authChecking = true;
+    renderSyncStatus();
+    getSessionWithTimeout().then((newSession) => {
+      if (session) return; // a newer auth event already handled this
+      session = newSession;
+      syncError = false;
+      if (session) {
+        initialSyncNeeded = true;
+        checkForRemoteUpdates();
+      }
+    }).catch((err) => {
+      log("session retry failed", err);
+    }).finally(() => {
+      authChecking = false;
+      renderSyncStatus();
+    });
   }
 
   async function init() {
     if (!configured) return;
     client = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    renderSyncStatus();
     logVisitIfNewDay();
     setInterval(logVisitIfNewDay, VISIT_RECHECK_MS);
-    const { data } = await getSessionWithTimeout();
-    session = data.session;
-    if (session) await initialSync();
-    setInterval(checkForRemoteUpdates, BACKGROUND_SYNC_CHECK_MS);
-
-    client.auth.onAuthStateChange(async (_event, newSession) => {
-      const wasSignedIn = !!session;
-      const isSignedIn = !!newSession;
-      session = newSession;
-      if (!wasSignedIn && isSignedIn) {
-        // just signed in (fresh sign-in, or a redirect back from Google) —
-        // pull first, then reload so every module re-reads the merged
-        // localStorage from a clean boot instead of drifting mid-session
-        await initialSync();
-        location.reload();
+    let bootAuthEvent;
+    let bootAuthEventSeen = false;
+    let bootAuthPending = true;
+    // Do not await Supabase calls inside onAuthStateChange: the callback
+    // holds an auth lock in supabase-js. Schedule database work afterward.
+    client.auth.onAuthStateChange((_event, newSession) => {
+      if (bootAuthPending) {
+        bootAuthEvent = newSession;
+        bootAuthEventSeen = true;
+        return;
       }
+      const previousUser = session && session.user.id;
+      const nextUser = newSession && newSession.user.id;
+      session = newSession;
+      if (nextUser && nextUser !== previousUser) {
+        initialSyncNeeded = true;
+        syncError = false;
+        setTimeout(() => checkForRemoteUpdates(), 0);
+      } else if (!nextUser) {
+        initialSyncNeeded = false;
+      }
+      renderSyncStatus();
     });
+    setInterval(() => {
+      if (session) checkForRemoteUpdates();
+      else retrySessionCheck();
+    }, BACKGROUND_SYNC_CHECK_MS);
+    try {
+      const newSession = await getSessionWithTimeout();
+      session = bootAuthEventSeen ? bootAuthEvent : newSession;
+      syncError = false;
+    } catch (err) {
+      log("session check failed", err);
+      syncError = true;
+      if (bootAuthEventSeen && bootAuthEvent) session = bootAuthEvent;
+    } finally {
+      bootAuthPending = false;
+      authChecking = false;
+      renderSyncStatus();
+    }
+    if (session) await initialSync();
   }
 
-  const ready = init().catch((err) => log("init failed", err));
+  const ready = init().catch((err) => {
+    authChecking = false;
+    syncError = true;
+    log("init failed", err);
+    renderSyncStatus();
+  });
 
   window.AppSyncReady = ready;
   window.AppSync = {
@@ -586,6 +739,7 @@
       markEdited(syncKey);
       pending[syncKey] = value;
       schedulePush(syncKey);
+      renderSyncStatus();
     },
     // 「編集した数」カウンター用 — captureUndoSnapshot()から呼ばれる。
     // サインインの有無を問わず有効(configuredであれば動く)。
@@ -695,7 +849,8 @@
     } else if (document.visibilityState === "visible") {
       // タブに戻ってきたタイミングで、次の定期チェックを待たずに
       // すぐ他端末の更新を確認する。
-      checkForRemoteUpdates();
+      if (session) checkForRemoteUpdates();
+      else retrySessionCheck();
     }
   });
   window.addEventListener("beforeunload", flushAll);
