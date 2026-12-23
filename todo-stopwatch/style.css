@@ -779,6 +779,32 @@ body {
   gap: 6px;
 }
 
+.snapshot-download-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.snapshot-download-btn {
+  min-height: 44px;
+  white-space: normal;
+  flex: 1 1 180px;
+  font-size: 0.76rem;
+}
+
+.snapshot-conflict-panel:not([hidden]) {
+  padding: 10px;
+  border: 1px solid var(--panel-line);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.snapshot-conflict-panel .snapshot-download-btn {
+  flex: none;
+}
+
 .snapshot-key-block {
   background: var(--panel);
   border-radius: 8px;
