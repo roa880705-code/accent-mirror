@@ -71,3 +71,58 @@ test("phone feedback is attached to one attempt, local autosave and retry keep n
   assert.equal(logs[0].syncPending,undefined);
   assert.equal(logs[0].quirkFeedback[0].note,"最新のメモ");
 });
+
+test("Lab corpus has twelve distinct cases with standard mirror translations and preserves ordinary modes", () => {
+  const {contrastSets,getContrastSet}=require("../src/config/contrastSets");
+  const {findMeaning}=require("../src/services/mirrorGeneratorService");
+  const sets=contrastSets.filter(s=>s.labOnly);
+  assert.equal(sets.length,12);
+  assert.equal(new Set(contrastSets.map(s=>s.id)).size,contrastSets.length);
+  assert.equal(contrastSets.filter(s=>!s.stage&&!s.labOnly).length,9);
+  assert.equal(contrastSets.filter(s=>s.stage&&!s.labOnly).length,30);
+  for (const s of sets) {
+    assert.equal(getContrastSet(s.id),s);
+    assert.equal(findMeaning(s.text).japanese,s.japanese);
+    assert.ok(s.critical.length && s.intonationTarget && s.focus);
+  }
+});
+
+test("Lab evaluations distinguish missing detection, wrong transfer, and incomplete assessment", async () => {
+  const script=(await fs.readFile(path.join(__dirname,"../public/app.js"),"utf8")).split('$("startStoryModeButton").onclick')[0];
+  const storage=new Map(), nodes=new Map();
+  const dom={getElementById(id){ if(!nodes.has(id))nodes.set(id,{value:"",textContent:"",classList:{remove(){},toggle(){}}}); return nodes.get(id); }};
+  const context=vm.createContext({document:dom,localStorage:{setItem(k,v){storage.set(k,v);},getItem(k){return storage.get(k)||null;}},console,setTimeout:()=>1,clearTimeout(){},fetch:async()=>({ok:true,json:async()=>({savedAt:"2026-01-01T00:00:02.000Z"})})});
+  vm.runInContext(script,context);
+  vm.runInContext(`
+    renderValidationLogs=()=>{};
+    practiceViewMode="lab";
+    latestAttempt={id:"lab-test",createdAt:"2026-01-01T00:00:00.000Z",referenceText:"Could you help me?",
+      mirror:{topQuirks:[]},labPlan:{condition:"single",intended:"could の母音追加",profile:{gender:"male",age:"30s",scene:"daily"}}};
+    mirrorProfile={gender:"female",age:"20s",scene:"business"};
+    labFeedback={detection:"missed",reproduction:"",missing:"could の母音追加",note:""};
+    queueValidationSave();`,context);
+  let logs=JSON.parse(storage.get("accentMirrorValidationLogs"));
+  assert.equal(logs.length,1);
+  assert.equal(logs[0].verdict,"miss");
+  assert.equal(logs[0].lab.detection,"missed");
+  assert.equal(logs[0].lab.reproduction,"");
+  assert.equal(logs[0].lab.missing,"could の母音追加");
+  assert.equal(logs[0].profile.gender,"male");
+  assert.deepEqual(logs[0].quirkFeedback,[]);
+  assert.equal(logs[0].itemFeedback["lab:detection"].verdict,"miss");
+  assert.equal(logs[0].itemFeedback["lab:reproduction"].verdict,"unsure");
+  vm.runInContext(`labMirrorSource="azure"; labFeedback={detection:"correct",reproduction:"wrong_kind",missing:"",note:"別の癖になった"}; queueValidationSave();`,context);
+  logs=JSON.parse(storage.get("accentMirrorValidationLogs"));
+  assert.equal(logs.length,1);
+  assert.equal(logs[0].lab.reproduction,"wrong_kind");
+  assert.equal(logs[0].lab.mirrorSource,"azure");
+  assert.equal(logs[0].verdict,"miss");
+  vm.runInContext(`labFeedback={detection:"correct",reproduction:"correct",missing:"",note:""}; queueValidationSave();`,context);
+  await vm.runInContext("syncPendingValidationLogs()",context);
+  logs=JSON.parse(storage.get("accentMirrorValidationLogs"));
+  assert.equal(logs[0].verdict,"match");
+  assert.equal(logs[0].syncPending,undefined);
+  assert.equal(vm.runInContext('labFeedbackVerdict({detection:"correct",reproduction:""})',context),"unsure");
+  assert.equal(vm.runInContext('setMatchesMode({labOnly:true},"drill")',context),false);
+  assert.equal(vm.runInContext('setMatchesMode({labOnly:true},"lab")',context),true);
+});
