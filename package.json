@@ -9,14 +9,16 @@
   "scripts": {
     "start": "node server.js",
     "start:3003": "set PORT=3003&& node server.js",
-    "check": "node --check server.js && node --check src/services/mirrorGeneratorService.js && node --check src/services/azureTtsService.js && node --check src/services/contrastAnalysisService.js && node --check public/app.js",
+    "check": "node --check server.js && node --check src/services/mirrorGeneratorService.js && node --check src/services/azureTtsService.js && node --check src/services/contrastAnalysisService.js && node --check public/app.js && node --check src/services/mirrorVoiceComparisonService.js",
     "smoke:v012": "node scripts/smoke-v012.js",
-    "test:validation": "node --test scripts/test-validation.js"
+    "test:validation": "node --test scripts/test-validation.js",
+    "test:comparison": "node --test scripts/test-voice-comparison.js"
   },
   "dependencies": {
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
-    "microsoft-cognitiveservices-speech-sdk": "^1.49.0"
+    "microsoft-cognitiveservices-speech-sdk": "^1.49.0",
+    "ws": "8.21.0"
   }
 }
 
