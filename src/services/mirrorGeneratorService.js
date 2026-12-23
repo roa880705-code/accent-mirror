@@ -2198,7 +2198,7 @@ function downgradeFallbackIntonation(intonation, intonationFeatures) {
   };
 }
 
-function buildSpeechFeatures({ words, scores, consonantAvg, consonantMin, muffled, couldBlindSpot, recordingDurationMs, rhythmHints, intonationFeatures, intonationTarget }) {
+function buildSpeechFeatures({ words, scores, consonantAvg, consonantMin, muffled, couldBlindSpot, recordingDurationMs, rhythmHints, intonationFeatures, intonationTarget, modelDurationEvents = [] }) {
   const wordCount = Math.max(1, words.filter((word) => word.word).length);
   const durationMs = estimateTimedSpeechMs(words, recordingDurationMs);
   const wpm = durationMs ? Math.round((wordCount / durationMs) * 60000) : null;
@@ -2213,6 +2213,7 @@ function buildSpeechFeatures({ words, scores, consonantAvg, consonantMin, muffle
     || words.some((word, index) => index > 0 && Number(wordGapMs(words[index - 1], word) ?? 0) >= 150);
   const consonants = classifyConsonantWeakness(consonantAvg, consonantMin, weakConsonantWordCount, hasPauseEvidenceForConsonants);
   const length = buildLengthAndPronunciationSignals(words);
+
   const linking = buildLinkingSignals(words);
   const boundaryPauses = supplementBoundaryPausesFromRhythm(words, buildBoundaryPauseSignals(words), rhythmHints);
   const localPauseCount = Number(rhythmHints?.localPauseCount || 0);
@@ -2222,7 +2223,7 @@ function buildSpeechFeatures({ words, scores, consonantAvg, consonantMin, muffle
   const voiceSpeed = combineVoiceSpeed({ overallSpeed: speed, articulationSpeed, segmentedDelivery: segmentedDelivery && articulationWpm });
   const intonation = downgradeFallbackIntonation(buildIntonationSignals(intonationFeatures, intonationTarget), intonationFeatures);
   const articulationEvents = [...boundaryPauses.events, ...linking.events, ...length.events];
-  const pronunciationEvents = [...articulationEvents, ...intonation.events];
+  const pronunciationEvents = [...articulationEvents, ...modelDurationEvents, ...intonation.events];
   const lengthSignals = [...new Set([...boundaryPauses.signals, ...linking.signals, ...length.signals])];
   const fillerWords = words
     .filter((word) => ["well", "ah", "uh", "um", "er", "hmm"].includes(String(word.word || "").toLowerCase()))
@@ -2516,7 +2517,7 @@ function composePhoneticText(mirroredWords, speechFeatures) {
   }).join("").replace(/\s+/g, " ").trim();
 }
 
-function buildPhonemeTimeline(words) {
+function buildPhonemeTimeline(words, meaningJapanese) {
   return words.map((word, wordIndex) => {
     const start100ns = wordStart100ns(word);
     const duration100ns = Number(word.duration100ns || 0);
@@ -2540,7 +2541,7 @@ function buildPhonemeTimeline(words) {
       // 英単語がどの日本語ミラーの「役割(role)」に対応するかの静的な対応表。
       // voiceScript.segments[].role と突き合わせることで、フロントエンドが
       // 英語原文とミラー読み上げ文の対応箇所を色分けできるようにする。
-      roles: japaneseRolesForEnglishWord(word.word, "")
+      roles: japaneseRolesForEnglishWord(word.word, meaningJapanese)
     };
   });
 }
@@ -2587,12 +2588,12 @@ function buildPitchOverlay(speechFeatures) {
   };
 }
 
-function buildMirrorTimeline({ words, mirroredWords, speechFeatures }) {
+function buildMirrorTimeline({ words, mirroredWords, speechFeatures, meaningJapanese }) {
   const speedLevel = effectiveVoiceSpeedLevel(speechFeatures);
   return {
     version: "0.2",
     purpose: "phoneme-kana-timing-pitch intermediate representation",
-    phonemeTimeline: buildPhonemeTimeline(words),
+    phonemeTimeline: buildPhonemeTimeline(words, meaningJapanese),
     japaneseMirrorTimeline: buildJapaneseMirrorTimeline(words, mirroredWords, speechFeatures),
     rhythm: {
       wpm: speechFeatures.wpm,
@@ -2804,7 +2805,31 @@ const CONFUSABLE_WORD_PAIRS = {
   today: { alternate: "tomorrow", alternateJapanese: "明日" }
 };
 
-function japaneseRolesForEnglishWord(word) {
+// Explicit bilingual alignment: a shared source of truth for diagnosis and audio.
+const VERIFIED_PHRASE_ALIGNMENT = {
+  "こんにちは、はじめまして。": [
+    { text: "こんにちは、", role: "greeting-opening", englishWords: ["hi"] },
+    { text: "はじめまして。", role: "greeting-introduction", englishWords: ["nice", "to", "meet", "you"] }
+  ],
+  "私はここに住んでいます。": [
+    { text: "私は", role: "subject", englishWords: ["i"] },
+    { text: "ここに", role: "time", englishWords: ["here"] },
+    { text: "住んでいます。", role: "predicate", englishWords: ["live"] }
+  ],
+  "私はここを去ります。": [
+    { text: "私は", role: "subject", englishWords: ["i"] },
+    { text: "ここを", role: "time", englishWords: ["here"] },
+    { text: "去ります。", role: "predicate", englishWords: ["leave"] }
+  ]
+};
+
+function phraseAlignment(meaningJapanese) {
+  return VERIFIED_PHRASE_ALIGNMENT[String(meaningJapanese || "")] || null;
+}
+
+function japaneseRolesForEnglishWord(word, meaningJapanese) {
+  const aligned = phraseAlignment(meaningJapanese);
+  if (aligned) return aligned.filter((part) => part.englishWords.includes(String(word || "").toLowerCase())).map((part) => part.role);
   const value = String(word || "").toLowerCase();
   const roles = new Set();
 
@@ -2993,15 +3018,24 @@ function buildMirrorLocalEvents({ meaning, words, speechFeatures, soundSignature
     ? []
     : [...confusableWordLocalEvents(words, meaningJapanese, freeRecognizedText)];
 
-  (speechFeatures?.pronunciationEvents || []).forEach((event, index) => {
+  const sourceEvents = speechFeatures?.pronunciationEvents || [];
+  const alignedDurationWords = new Set(phraseAlignment(meaningJapanese) ? sourceEvents
+    .filter((event) => event.basis === "model-relative-duration" && japaneseRolesForEnglishWord(String(event.word || "").toLowerCase(), meaningJapanese).length)
+    .map((event) => String(event.word || "").toLowerCase()) : []);
+  sourceEvents.forEach((event, index) => {
+    if (event.type === "length" && event.basis !== "model-relative-duration" && alignedDurationWords.has(String(event.word || "").toLowerCase())) return;
     const eventWord = String(event.word || "").toLowerCase().replace(/[^a-z]/g, "");
-    const word = byWord.get(eventWord) || null;
+    const word = Number.isInteger(event.wordIndex) ? words[event.wordIndex] || null : byWord.get(eventWord) || null;
     const issueType = issueTypeForPronunciationEvent(event);
     const eventWords = Array.isArray(event.words) ? event.words.map((item) => String(item || "").toLowerCase().replace(/[^a-z]/g, "")).filter(Boolean) : [];
     const wordRoles = [...new Set((eventWords.length ? eventWords : eventWord ? [eventWord] : [])
       .flatMap((englishWord) => japaneseRolesForEnglishWord(englishWord, meaningJapanese))
       .filter((role) => role !== "sentence"))];
-    const targetRoles = event.type === "intonation"
+    const aligned = phraseAlignment(meaningJapanese);
+    const phraseContour = /zigzag|phrase/.test(String(event.key || ""));
+    const targetRoles = event.type === "intonation" && aligned
+      ? (phraseContour ? aligned : aligned.slice(-1)).map((part) => part.role)
+      : event.type === "intonation"
       ? String(event.key || "").includes("zigzag") || String(event.key || "").includes("phrase")
         ? ["request-action", "request-ending", "predicate", "predicate-ending"]
         : ["request-ending", "predicate-ending"]
@@ -3016,9 +3050,14 @@ function buildMirrorLocalEvents({ meaning, words, speechFeatures, soundSignature
       word: event.word || null,
       key: event.key || null,
       timeRangeMs: word ? timeRangeMsForWord(word) : null,
-      syllablePosition: word ? syllablePositionForPhone(word, phoneNameFromPronunciationEvent(event)) : { scope: "phrase", fraction: 0.5, slot3: null, syllables: 1 },
+      syllablePosition: word ? syllablePositionForPhone(word, event.phone || phoneNameFromPronunciationEvent(event)) : { scope: "phrase", fraction: 0.5, slot3: null, syllables: 1 },
       severity: event.level || (event.strength === "strong" ? "high" : "low"),
-      confidence: event.strength === "strong" ? "medium" : "low",
+      ...(event.basis === "model-relative-duration" ? { strength: event.strength } : {}),
+      confidence: event.confidence || (event.strength === "strong" ? "medium" : "low"),
+      // New duration events require a verified alignment; legacy rules are unchanged.
+      voiceEligible: event.voiceEligible !== false && (event.basis !== "model-relative-duration" || Boolean(aligned && word && targetRoles.length)),
+      basis: event.basis || null,
+      durationEvidence: event.durationEvidence || null,
       targetRoles,
       englishEvidence: event.detail || event.label || "",
       mirrorAction: mirrorActionForLocalEvent(issueType, event),
@@ -3039,8 +3078,9 @@ function buildMirrorLocalEvents({ meaning, words, speechFeatures, soundSignature
       phone: phone.phone,
       timeRangeMs: null,
       syllablePosition: syllablePositionForPhone(byWord.get(String(phone.word || "").toLowerCase()), phone.phone),
-      severity: Number(phone.score || 100) < 45 ? "high" : Number(phone.score || 100) < 62 ? "medium" : "low",
-      confidence: "low",
+      severity: Number(phone.score ?? 100) < 45 ? "high" : Number(phone.score ?? 100) < 62 ? "medium" : "low",
+      confidence: Number.isFinite(phone.durationMs) && phone.durationMs > 0 ? "medium" : "low",
+      voiceEligible: !phraseAlignment(meaningJapanese) || (Number.isFinite(phone.durationMs) && phone.durationMs > 0),
       targetRoles: japaneseRolesForEnglishWord(phone.word, meaningJapanese),
       englishEvidence: `${phone.original || phone.word} の ${phone.phone} は score ${phone.score}で、はっきり聞こえるとみなす基準72を下回っています。${phone.class} の弱さとして扱う候補です。`,
       mirrorAction: phone.class === "vowel"
@@ -3098,7 +3138,7 @@ function buildMirrorLocalEvents({ meaning, words, speechFeatures, soundSignature
         syllablePosition: { scope: "phrase", fraction: 0.5, slot3: null, syllables: 1 },
         severity: "medium",
         confidence: "medium",
-        targetRoles: ["request-action", "request-ending", "predicate", "predicate-ending", "object", "request-object"],
+        targetRoles: phraseAlignment(meaningJapanese)?.map((part) => part.role) || ["request-action", "request-ending", "predicate", "predicate-ending", "object", "request-object"],
         englishEvidence: "本来つながりやすい英語フレーズが、1語ずつ粒立って聞こえる候補です。",
         mirrorAction: "子音欠落ではなく、母音つき・粒立ち・短い区切りとして日本語ミラーに反映する。",
         preserveMeaning: true
@@ -3175,19 +3215,26 @@ function buildTopQuirkExplanations(mirrorLocalEvents, voiceScript) {
   }
 
   return top.map((event, index) => {
-    const segment = segments.find((seg) => roleMatchesTarget(seg.role, event.targetRoles || []));
-    const japaneseSegmentText = segment?.text || "";
+    const matches = segments.filter((seg) => (event.targetRoles || []).length
+      && roleMatchesTarget(seg.role, event.targetRoles)
+      && eventMatchesRoleSyllable(event, seg.role));
+    const japaneseSegmentText = matches.map((seg) => seg.sourceText || seg.text || "").join("");
     const locationLabel = event.word ? `"${event.word}"` : "文全体";
-    const actionSentence = mirrorActionAsCompletedStatement(event.mirrorAction);
-    const explanation = japaneseSegmentText
-      ? `${locationLabel}の発音: ${event.englishEvidence} そのため、日本語ミラーの「${japaneseSegmentText}」の部分で${actionSentence}`
-      : `${locationLabel}の発音: ${event.englishEvidence} そのため、日本語ミラー全体で${actionSentence}`;
+    const voiceEligible = eventCanAffectMirrorVoice(event) && matches.length > 0;
+    const hasOnlyWholeSentence = event.word && matches.every((seg) => seg.role === "sentence");
+    const actionSentence = event.mirrorAction || "";
+    const scopeSentence = japaneseSegmentText && !hasOnlyWholeSentence
+      ? `対応する日本語:「${japaneseSegmentText}」。`
+      : "日本語の細かな対応範囲は未確定です。";
+    const explanation = `${locationLabel}の発音: ${event.englishEvidence} そのため、${scopeSentence} ${voiceEligible ? `音声生成の反映候補: ${actionSentence}` : "分析のみ（ミラー音声には反映しない候補）。"}`;
     return {
       id: event.id || `quirk-${index + 1}`,
       issueType: event.issueType,
       word: event.word || null,
       severity: event.severity,
       japaneseSegmentText,
+      voiceEligible,
+      targetRoles: matches.map((seg) => seg.role),
       explanation
     };
   });
@@ -3225,6 +3272,8 @@ function voicePitchFromTimeline(mirrorTimeline, fallbackPitch) {
 
 function splitMeaningForVoice(meaningJapanese) {
   const text = String(meaningJapanese || "");
+  const aligned = phraseAlignment(text);
+  if (aligned) return aligned.map(({ text, role }) => ({ text, role }));
   if (text.includes("塩を取ってもらえ")) {
     return [
       { text: "塩を", role: "request-object" },
@@ -3756,7 +3805,7 @@ function roleMatchesTarget(role, targetRoles = []) {
   // および他語からの言い換えで文構造が変わった場合)には一切反映されない
   // (実機フィードバックで確認: leaveのl→r崩れが、live代替文への切り替え後は
   // 一度もミラー音声に反映されなかった)。
-  if (value === "sentence") return true;
+  if (value === "sentence") return targetRoles.length > 0;
   return targetRoles.some((target) => target === "sentence" || value === target || value.includes(target));
 }
 
@@ -4003,7 +4052,7 @@ function buildAccentTransferPlan({ speechFeatures, mirrorTimeline, voicePlan, so
     const gap = Number(event.gapMs || 0);
     return event.strength === "strong" || event.strength === "rhythm" || gap >= 220;
   });
-  const lengthEvents = events.filter((event) => event.type === "length");
+  const lengthEvents = (mirrorLocalEvents?.events || []).filter((event) => event.issueType === "length" && eventCanAffectMirrorVoice(event));
   const consonantEvents = events.filter((event) => ["final-consonant", "liquid", "alignment"].includes(event.type));
   const linkingEvents = events.filter((event) => event.type === "linking");
   const katakanaDeliveryEvents = (mirrorLocalEvents?.events || []).filter((event) => event.issueType === "katakana_delivery");
@@ -4110,6 +4159,11 @@ function addLengthDragForVoice(text, transferPlan, role = "") {
   const source = String(text || "");
   const targets = new Set(transferPlan.lengthTargets || []);
   const roleText = String(role || "");
+  const relative = localEventsForRole(transferPlan, role, ["length"]).find((event) => event.basis === "model-relative-duration");
+  if (relative) {
+    // One vowel extension in the aligned phrase; do not slow any other phrase.
+    return source.replace(/([ぁ-んァ-ン])([、。？！?！,.]*)$/u, "$1ー$2");
+  }
   if (targets.has("me") && roleText.includes("request-ending")) {
     if (/か[？?]?$/.test(source)) return source.replace(/か([？?]?)$/u, "かあ$1");
     if (/ます[？?]?$/.test(source)) return source.replace(/ます([？?]?)$/u, "まあす$1");
@@ -4491,15 +4545,14 @@ function timelineToVoiceScript({ meaning, mirrorTimeline, voicePlan, speechFeatu
   const segmentedFastWords = transferPlan.hasSegmentedDelivery && ["fast", "very_fast"].includes(transferPlan.articulationSpeedLevel);
   const compressedRate = speedLevel === "very_fast" && linking ? "+30%" : speedLevel === "very_fast" ? "+24%" : speedLevel === "fast" && linking ? "+14%" : speedLevel === "fast" ? "+8%" : linking ? "+0%" : transferPlan.hasTraceAccent ? "-4%" : baseRate;
   const compressedDelivery = articulation === "clear" && (fastDelivery || (linking && transferPlan.hasLinkingCompression));
-  const useWeakTiming = !katakanaDelivery && !segmentedFastWords && !fastDelivery && (articulation === "unclear" || transferPlan.hasLengthDrag || speedLevel === "slow" || speedLevel === "very_slow" || weakness === "high");
+  const useWeakTiming = !katakanaDelivery && !segmentedFastWords && !fastDelivery && (articulation === "unclear" || speedLevel === "slow" || speedLevel === "very_slow" || weakness === "high");
   const weakBreak = transferPlan.hasPause || transferPlan.hasSegmentedDelivery
-    ? compressedDelivery ? 0 : articulation === "unclear" ? 180 : weakness === "high" ? 130 : transferPlan.hasLengthDrag ? 90 : 0
+    ? compressedDelivery ? 0 : articulation === "unclear" ? 180 : weakness === "high" ? 130 : 0
     : 0;
   const weakRate = compressedDelivery
     ? compressedRate
     : segmentedFastWords ? "+0%"
     : articulation === "unclear" ? "-28%"
-    : transferPlan.hasLengthDrag ? "-22%"
     : speedLevel === "very_slow" || speedLevel === "slow" ? baseRate
     : weakness === "high" ? "-20%"
     : weakness === "medium" || articulation === "soft" ? "-14%"
@@ -4839,7 +4892,7 @@ function neutralMirrorTimelineForFreeMeaning(mirrorTimeline, speechFeatures) {
   };
 }
 
-function generateJapaneseMirror({ contrastSet, wordDiagnostics, scores, consonantAvg, consonantMin, muffled, couldBlindSpot, recordingDurationMs, rhythmHints, intonationFeatures, freeRecognizedText, utteranceCheck, expressiveness }) {
+function generateJapaneseMirror({ contrastSet, wordDiagnostics, modelDurationEvents, scores, consonantAvg, consonantMin, muffled, couldBlindSpot, recordingDurationMs, rhythmHints, intonationFeatures, freeRecognizedText, utteranceCheck, expressiveness }) {
   const expressivenessInfo = classifyExpressiveness(expressiveness);
   const words = wordDiagnostics.length
     ? wordDiagnostics
@@ -4855,7 +4908,8 @@ function generateJapaneseMirror({ contrastSet, wordDiagnostics, scores, consonan
     recordingDurationMs,
     rhythmHints,
     intonationFeatures,
-    intonationTarget: contrastSet.intonationTarget
+    intonationTarget: contrastSet.intonationTarget,
+    modelDurationEvents
   });
   const mirroredWords = buildMirroredWords(words, speechFeatures, { couldBlindSpot, lengthSignals: speechFeatures.lengthSignals, pronunciationEvents: speechFeatures.pronunciationEvents });
   const maxSeverity = mirroredWords.reduce((max, word) => (severityRank(word.severity) > severityRank(max) ? word.severity : max), "ok");
@@ -4896,7 +4950,6 @@ function generateJapaneseMirror({ contrastSet, wordDiagnostics, scores, consonan
       ? `推定全文: ${targetPhoneticText} / 弱く拾えた音: ${referencePhoneticText}`
       : referencePhoneticText);
   const soundSignature = buildSoundSignature(words);
-  const mirrorTimeline = buildMirrorTimeline({ words, mirroredWords, speechFeatures });
   const severeWords = words.filter((word) => wordSeverity(word) !== "ok").map((word) => word.original);
   const targetActions = buildTargetActions(speechFeatures, severeWords, conservative);
   const targetContrast = linking && targetActions.length
@@ -4919,6 +4972,7 @@ function generateJapaneseMirror({ contrastSet, wordDiagnostics, scores, consonan
   const pronunciationAlternateMeaning = alternateWordMeaningFromPronunciation({ contrastSet, words, mirroredWords, freeRecognizedText });
   const preferReference = !pronunciationAlternateMeaning && minimalPairCriticalWordIsClean(contrastSet, words);
   const meaning = pronunciationAlternateMeaning || getMeaning(contrastSet, freeRecognizedText, utteranceCheck, { allowReferenceFallback, preferReference });
+  const mirrorTimeline = buildMirrorTimeline({ words, mirroredWords, speechFeatures, meaningJapanese: meaning.japanese });
   const useFreeMeaningNaturalMirror = utteranceMismatch && meaning.source === "freeRecognition";
   const voiceSpeechFeatures = useFreeMeaningNaturalMirror ? neutralizeReferenceAssessmentForFreeMeaning(speechFeatures) : speechFeatures;
   const voiceSoundSignature = useFreeMeaningNaturalMirror ? neutralSoundSignature() : soundSignature;
