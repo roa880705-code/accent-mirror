@@ -143,3 +143,37 @@ Use real validation attempts to tune:
 - For development: `npm run test:validation` exercises the access guard, durable revision store, and frontend autosave/retry without Azure requests. Keep the existing smoke test for the mirror engine.
 
 The validation login protects diagnostic logs only. It is not end-user account authentication or a general API quota system; separately address those before public release.
+
+## Lab: Azure / OpenAI / Gemini voice comparison (experimental)
+
+The ordinary practice and Azure analysis flows are unchanged. In the authenticated
+Lab, record once, assess once, then generate A/B/C from the same finalized Japanese
+voice script. Two distinct takes per provider may be generated manually. Each
+take can be replayed locally and rated by kind, location/scope, intensity and
+naturalness. Log revisions retain comparison metadata and ratings under
+`lab.voiceComparison.takes`; no audio files are stored in those logs.
+
+Configuration (server environment only, never put keys in the browser):
+- Keep existing Azure and validation-log settings.
+- `OPENAI_API_KEY`: OpenAI API project with access to `gpt-realtime-2.1-mini`.
+- `GEMINI_API_KEY`: Gemini API project with access to `gemini-3.8-flash-tts`.
+- `LAB_GENERATIVE_VOICE_ENABLED=true`: enable only after cost approval.
+  Without this setting the two generative providers are disabled, even if keys exist.
+- The authenticated comparison endpoint counts up to 18 generation requests per
+  Japan calendar day, one concurrently, two takes per provider/attempt. This
+  is an in-process safety limit, not a billing cap; restarts reset the count.
+  Failed provider requests count and are not automatically retried. Azure's
+  existing internal style fallback can still perform a second provider call.
+- Track billing using the provider dashboards. The logs contain latency, response
+  size, duration when available, and usage token counters when provided, not a
+  guaranteed per-request invoice amount.
+- New services receive only the Japanese voice script and limited delivery
+  instructions, not original English audio, diagnosis JSON, or feedback.
+  Different voices and probabilistic prosody make this an experimental,
+  listener-judged comparison; fine local timing/pitch control is not guaranteed.
+
+Checks: `npm ci`, `npm run check`, `npm run smoke:v012`, `npm run test:validation`,
+`node --test scripts/test-mirror-root.js`, `npm run test:comparison`.
+The comparison tests mock provider requests and do not incur charges. After
+deployment to a test environment, verify authentication, provider key/model
+access, iPhone audio playback and log synchronization before judging voice quality.
