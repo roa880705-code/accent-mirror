@@ -50,8 +50,9 @@
           </details>
           <details class="settings-section" id="snapshotHistorySection">
             <summary class="settings-section-title">バックアップ履歴</summary>
-            <p class="settings-section-note">サインインしていると、Supabase側が日本時間0:05頃に自動で全データの控え(スナップショット)を取り、直近90日分を保持します。アプリ自体の不具合でデータが消えた/変わったように見えた時、過去のある日の内容をここで確認できます(このアプリからは書き込めない、読み取り専用の控えです)。</p>
+            <p class="settings-section-note">クラウドの保存済みデータを毎日0:05頃（日本時間）にバックアップし、90日分を保持します。履歴と現在のデータを比較し、復旧用ファイルとして端末に保存できます。ここでの操作で予定・タスクが書き換わることはありません。</p>
             <div id="snapshotHistoryPanel" class="snapshot-history-panel">
+              <div id="snapshotConflictPanel" class="snapshot-conflict-panel" hidden></div>
               <p class="settings-section-note" id="snapshotHistoryMessage">読み込み中…</p>
               <div id="snapshotDateList" class="snapshot-date-list"></div>
               <div id="snapshotDetail" class="snapshot-detail" hidden></div>
