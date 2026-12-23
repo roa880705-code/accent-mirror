@@ -18,12 +18,13 @@ const deferred = () => {
   return { resolve, promise };
 };
 
-function harness({ local = {}, remote = [], session = ACCOUNT, readErrors = [], writeErrors = [], firstRead = null, sessionError = null } = {}) {
+function harness({ local = {}, remote = [], session = ACCOUNT, readErrors = [], writeErrors = [], firstRead = null, sessionError = null, snapshots = [], snapshotPageSize = 1000, snapshotFailPage = 0 } = {}) {
   let now = 1798000000000;
   let idCounter = 1;
   let authHandler;
   let reloads = 0;
   let reads = 0;
+  let snapshotReads = 0;
   const writes = [];
   const remoteRows = new Map(remote.map(r => [r.key, r]));
   const localRows = new Map(Object.entries(local));
@@ -54,6 +55,26 @@ function harness({ local = {}, remote = [], session = ACCOUNT, readErrors = [], 
       onAuthStateChange: fn => { authHandler = fn; return { data: { subscription: {} } }; },
     },
     from(table) {
+      if (table === 'app_data_snapshots') {
+        let userId, before, limit=1000;
+        const query = {
+          select() { return query; },
+          eq(key, value) { assert.equal(key, 'user_id'); userId=value; return query; },
+          order(key, options) { assert.equal(key,'snapshot_date'); assert.equal(options.ascending,false); return query; },
+          limit(value) { limit=value; return query; },
+          lt(key, value) { assert.equal(key,'snapshot_date'); before=value; return query; },
+          then(resolve, reject) {
+            snapshotReads++;
+            const result = snapshotReads === snapshotFailPage
+              ? { data:null, error:new Error('offline during backup history read') }
+              : { data:snapshots.filter(r=>r.user_id===userId && (!before || r.snapshot_date<before))
+                .sort((a,b)=>b.snapshot_date.localeCompare(a.snapshot_date))
+                .slice(0,Math.min(limit,snapshotPageSize)), error:null };
+            return Promise.resolve(result).then(resolve,reject);
+          },
+        };
+        return query;
+      }
       if (table !== 'app_data') {
         return { insert: async () => ({ error: null }), upsert: async () => ({ error: null }) };
       }
@@ -94,6 +115,7 @@ function harness({ local = {}, remote = [], session = ACCOUNT, readErrors = [], 
   return {
     status, localStorage, document, window, writes, timers, intervals,
     get reads(){ return reads; }, get reloads(){ return reloads; },
+    get snapshotReads(){ return snapshotReads; },
     ready: () => window.AppSyncReady,
     edit(value, key=KEY) {
       now++;
@@ -215,4 +237,37 @@ test('a session-check error is surfaced without writing to the cloud', async () 
   await h.tick();
   assert.equal(h.reloads,1);
   assert.equal(h.writes.length,0);
+});
+
+function backupHistory() {
+  const dates=Array.from({length:90},(_,i)=>new Date(Date.UTC(2026,11,24-i)).toISOString().slice(0,10));
+  const snapshots=dates.flatMap(snapshot_date=>Array.from({length:21},(_,i)=>({user_id:ACCOUNT.user.id,snapshot_date,key:'key'+i})));
+  snapshots.push({user_id:'other-user',snapshot_date:'2026-12-25'});
+  return {dates,snapshots};
+}
+
+test('backup date list includes all 90 days even when a server page cuts through a day', async () => {
+  const {dates,snapshots}=backupHistory();
+  const h=harness({snapshots,snapshotPageSize:100});
+  await h.ready();
+  const result=await h.window.AppSync.listSnapshotDates();
+  assert.deepEqual(Array.from(result),dates);
+  assert.ok(h.snapshotReads>5);
+  assert.equal(h.writes.length,0);
+});
+
+test('backup date list does not mistake a failed later page for a complete history', async () => {
+  const {dates,snapshots}=backupHistory();
+  const h=harness({snapshots,snapshotFailPage:2});
+  await h.ready();
+  assert.equal(await h.window.AppSync.listSnapshotDates(),null);
+  assert.deepEqual(Array.from(await h.window.AppSync.listSnapshotDates()),dates);
+  assert.equal(h.writes.length,0);
+});
+
+test('no backup records is an empty list, distinct from a failed read', async () => {
+  const h=harness();
+  await h.ready();
+  assert.deepEqual(Array.from(await h.window.AppSync.listSnapshotDates()),[]);
+  assert.equal(h.snapshotReads,1);
 });
