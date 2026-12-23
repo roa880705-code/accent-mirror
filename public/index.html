@@ -154,6 +154,13 @@
 <h2 id="topQuirksHeading">検出された癖</h2>
 <div class="minor">録音の中で検出された発音の癖のうち、影響が大きい順に最大5件まで表示しています（検出数が5件未満のときはその件数だけ表示されます）。それぞれの説明が実際の聞こえ方と合っているか評価してください。評価が終わったら、この画面をスクリーンショットして共有してください。</div>
 <div id="topQuirksList" class="top-quirks-list">まだ診断されていません。</div>
+<div id="validationSyncStatus" class="minor" role="status" aria-live="polite">検証ログの接続確認中です。</div>
+<form id="validationLoginForm" class="hidden">
+  <label for="validationAccessKey">開発者用の検証ログ管理キー</label>
+  <input id="validationAccessKey" type="password" autocomplete="current-password" required>
+  <button type="submit" class="secondary-button">検証ログに接続</button>
+</form>
+<button type="button" id="validationRetryButton" class="secondary-button">検証ログを再同期</button>
 </section>
 
 <section class="card">
@@ -202,7 +209,7 @@
 
 <section class="card hidden">
 <h2>7. 検証ログ</h2>
-<div class="minor">この診断結果が実際の聞こえ方に合っていたかを、項目ごとに保存します。ログはブラウザとサーバーの logs/validation-log.jsonl に保存されます。</div>
+<div class="minor">判定やメモは入力時に端末へ保存され、開発者用の接続が済んでいればサーバーへ自動同期されます。</div>
 <div id="validationItemFeedback" class="validation-item-list"></div>
 <textarea id="validationNote" class="note-box" placeholder="全体メモ：例：カタカナは近いが、ミラー音声の崩れ方は違う。"></textarea>
 <button id="saveValidationButton" class="secondary-button save-button">保存</button>
@@ -256,3 +263,4 @@
 <script src="app.js"></script>
 </body>
 </html>
+
