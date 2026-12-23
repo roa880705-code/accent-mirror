@@ -42,7 +42,7 @@ async function open(width, height=844, touch=true, colorScheme='light') {
   await context.addInitScript(data => {
     if (!localStorage.getItem('mobile-fixture-initialized')) {
       localStorage.setItem('mobile-fixture-initialized','1');
-      localStorage.setItem('todoStopwatch:someday:v1',JSON.stringify(data));
+      localStorage.setItem('todoStopwatch:profile:v1:guest:todoStopwatch:someday:v1',JSON.stringify(data));
       localStorage.setItem('todoStopwatch:lastPage:v1','1');
     }
   },family);
@@ -105,7 +105,7 @@ test('mobile tap/edit/add/complete/reload retain real tree structure', async()=>
     await chip(page,'新しい独立タスク').waitFor({state:'detached'});
     await page.reload();
     await chip(page,'ひ孫を変更').waitFor();
-    const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('todoStopwatch:someday:v1')));
+    const saved=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:someday:v1')));
     assert.equal(saved.find(t=>t.id==='aaa').parentId,'aa');
     assert.equal(saved.find(t=>t.label==='新しい子タスク').parentId,'r');
     assert.equal(saved.some(t=>t.label==='新しい独立タスク'),false);

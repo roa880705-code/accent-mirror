@@ -4030,3 +4030,30 @@ body {
     overflow-y: auto;
   }
 }
+
+
+/* A different or unverified account must never see the previous UI. */
+body.account-gated .wrap,
+body.account-gated .modal-backdrop,
+body.account-gated #printArea {
+  display: none !important;
+}
+.account-gate {
+  max-width: 420px;
+  margin: auto;
+  padding: 24px;
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+}
+.account-gate[hidden], .account-gate button[hidden] { display: none; }
+.account-gate h1 { font-size: 1.2rem; margin: 0; }
+.account-gate p { font-size: 0.95rem; line-height: 1.6; margin: 0; }
+.account-gate .btn {
+  min-height: 44px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--panel-line);
+}

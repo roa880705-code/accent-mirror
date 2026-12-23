@@ -17,6 +17,21 @@
     new Promise((resolve) => setTimeout(resolve, APP_SYNC_READY_TIMEOUT_MS)),
   ]);
 
+  const dataStorage = window.AppDataStorage;
+  // Never fall back to the old shared data keys. If auth is not verified,
+  // sync.js displays a recovery/retry gate and the main UI does not load.
+  if (!dataStorage || !dataStorage.openView()) {
+    if (!dataStorage) {
+      document.body.classList.add("account-gated");
+      const gate = document.getElementById("accountGate");
+      if (gate) gate.hidden = false;
+      const message = document.getElementById("accountGateMessage");
+      if (message) message.textContent = "安全のため、アカウントの確認が必要です。ページを再読み込みしてください。";
+      document.getElementById("accountGateRetry")?.addEventListener("click", () => location.reload());
+    }
+    return;
+  }
+
   const STORAGE_KEY = "todoStopwatch:v6";
   const HISTORY_KEY = "todoStopwatch:history:v1";
   const DRAFTS_KEY = "todoStopwatch:drafts:v1";
@@ -86,7 +101,7 @@
 
   function loadState() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = dataStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (
@@ -129,7 +144,7 @@
 
   function loadHistory() {
     try {
-      const raw = localStorage.getItem(HISTORY_KEY);
+      const raw = dataStorage.getItem(HISTORY_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) return parsed;
@@ -142,7 +157,7 @@
 
   function loadDrafts() {
     try {
-      const raw = localStorage.getItem(DRAFTS_KEY);
+      const raw = dataStorage.getItem(DRAFTS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -172,7 +187,7 @@
 
   function loadPlans() {
     try {
-      const raw = localStorage.getItem(PLANS_KEY);
+      const raw = dataStorage.getItem(PLANS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
@@ -185,7 +200,7 @@
 
   function loadThisWeekTasks() {
     try {
-      const raw = localStorage.getItem(THIS_WEEK_TASKS_KEY);
+      const raw = dataStorage.getItem(THIS_WEEK_TASKS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
@@ -202,7 +217,7 @@
   // として引き継ぐ(移行直後にどちらかが急に表示/非表示へ変わらないため)。
   function loadDisplaySettings() {
     try {
-      const raw = localStorage.getItem(DISPLAY_SETTINGS_KEY);
+      const raw = dataStorage.getItem(DISPLAY_SETTINGS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object") {
@@ -226,13 +241,13 @@
   }
 
   function saveDisplaySettings() {
-    localStorage.setItem(DISPLAY_SETTINGS_KEY, JSON.stringify(displaySettings));
+    dataStorage.setItem(DISPLAY_SETTINGS_KEY, JSON.stringify(displaySettings));
     window.AppSync?.markDirty("displaySettings:v1", displaySettings);
   }
 
   function loadSomeday() {
     try {
-      const raw = localStorage.getItem(SOMEDAY_KEY);
+      const raw = dataStorage.getItem(SOMEDAY_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         // parentId links a subtask to its parent いつか task; older saves
@@ -253,7 +268,7 @@
   // ので、読み込み時に単日(start===end)のエントリへ移行する。
   function loadDayTitles() {
     try {
-      const raw = localStorage.getItem(DAY_TITLES_KEY);
+      const raw = dataStorage.getItem(DAY_TITLES_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
@@ -291,7 +306,7 @@
 
   function loadBriefingMemos() {
     try {
-      const raw = localStorage.getItem(BRIEFING_MEMO_KEY);
+      const raw = dataStorage.getItem(BRIEFING_MEMO_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
@@ -304,7 +319,7 @@
 
   function loadDailyNotes() {
     try {
-      const raw = localStorage.getItem(DAILY_NOTES_KEY);
+      const raw = dataStorage.getItem(DAILY_NOTES_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
@@ -325,7 +340,7 @@
   function migratePriorityTasksToItems() {
     let raw;
     try {
-      raw = localStorage.getItem(PRIORITY_TASKS_KEY);
+      raw = dataStorage.getItem(PRIORITY_TASKS_KEY);
     } catch (e) {
       return;
     }
@@ -353,7 +368,7 @@
         saveDrafts();
       }
     }
-    localStorage.removeItem(PRIORITY_TASKS_KEY);
+    dataStorage.removeItem(PRIORITY_TASKS_KEY);
     // 他のsave*()と違い、このキーは書き込むための専用ラッパーを持たない
     // ままここでbareにremoveItemしていたため、クラウド側の(移行前の)古い
     // 値がいつまでも残り続けていた — サインイン中の別端末がリロードする
@@ -400,7 +415,7 @@
   // 戻す。
   function loadCalendarHourRange() {
     try {
-      const raw = localStorage.getItem(CALENDAR_HOUR_RANGE_KEY);
+      const raw = dataStorage.getItem(CALENDAR_HOUR_RANGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && Number.isFinite(parsed.startMin) && Number.isFinite(parsed.endMin)) {
@@ -417,7 +432,7 @@
 
   function loadPeriodSettings() {
     try {
-      const raw = localStorage.getItem(PERIOD_SETTINGS_KEY);
+      const raw = dataStorage.getItem(PERIOD_SETTINGS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && Array.isArray(parsed.periods)) {
@@ -463,7 +478,7 @@
   // [periodId]: "科目名" } }。
   function loadTimetable() {
     try {
-      const raw = localStorage.getItem(TIMETABLE_KEY);
+      const raw = dataStorage.getItem(TIMETABLE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
@@ -480,7 +495,7 @@
   // キー自体を持たないことで表す(触っていない日は常にオフがデフォルト)。
   function loadTimetableVisibleDates() {
     try {
-      const raw = localStorage.getItem(TIMETABLE_VISIBLE_KEY);
+      const raw = dataStorage.getItem(TIMETABLE_VISIBLE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
@@ -513,32 +528,32 @@
   let calendarHourRange = loadCalendarHourRange();
 
   function saveState() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    dataStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     window.AppSync?.markDirty("v6", state);
   }
 
   function saveHistory() {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+    dataStorage.setItem(HISTORY_KEY, JSON.stringify(history));
     window.AppSync?.markDirty("history:v1", history);
   }
 
   function saveDrafts() {
-    localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+    dataStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
     window.AppSync?.markDirty("drafts:v1", drafts);
   }
 
   function savePlans() {
-    localStorage.setItem(PLANS_KEY, JSON.stringify(plans));
+    dataStorage.setItem(PLANS_KEY, JSON.stringify(plans));
     window.AppSync?.markDirty("plans:v1", plans);
   }
 
   function saveSomeday() {
-    localStorage.setItem(SOMEDAY_KEY, JSON.stringify(someday));
+    dataStorage.setItem(SOMEDAY_KEY, JSON.stringify(someday));
     window.AppSync?.markDirty("someday:v1", someday);
   }
 
   function saveThisWeekTasks() {
-    localStorage.setItem(THIS_WEEK_TASKS_KEY, JSON.stringify(thisWeekTasks));
+    dataStorage.setItem(THIS_WEEK_TASKS_KEY, JSON.stringify(thisWeekTasks));
     window.AppSync?.markDirty("thisWeekTasks:v1", thisWeekTasks);
   }
 
@@ -557,17 +572,17 @@
   }
 
   function saveDayTitles() {
-    localStorage.setItem(DAY_TITLES_KEY, JSON.stringify(dayTitles));
+    dataStorage.setItem(DAY_TITLES_KEY, JSON.stringify(dayTitles));
     window.AppSync?.markDirty("dayTitles:v1", dayTitles);
   }
 
   function saveBriefingMemos() {
-    localStorage.setItem(BRIEFING_MEMO_KEY, JSON.stringify(briefingMemos));
+    dataStorage.setItem(BRIEFING_MEMO_KEY, JSON.stringify(briefingMemos));
     window.AppSync?.markDirty("briefingMemo:v1", briefingMemos);
   }
 
   function saveDailyNotes() {
-    localStorage.setItem(DAILY_NOTES_KEY, JSON.stringify(dailyNotes));
+    dataStorage.setItem(DAILY_NOTES_KEY, JSON.stringify(dailyNotes));
     window.AppSync?.markDirty("dailyNotes:v1", dailyNotes);
   }
 
@@ -577,23 +592,23 @@
   // 別端末(や別オリジンのミラー)では時間割の科目名だけが同期されて
   // 時限定義が無いまま=登録した時間割が消えて見える不具合だった。
   function savePeriodSettings() {
-    localStorage.setItem(PERIOD_SETTINGS_KEY, JSON.stringify(periodSettings));
+    dataStorage.setItem(PERIOD_SETTINGS_KEY, JSON.stringify(periodSettings));
     window.AppSync?.markDirty("periodSettings:v1", periodSettings);
   }
 
   function saveCalendarHourRange() {
-    localStorage.setItem(CALENDAR_HOUR_RANGE_KEY, JSON.stringify(calendarHourRange));
+    dataStorage.setItem(CALENDAR_HOUR_RANGE_KEY, JSON.stringify(calendarHourRange));
     window.AppSync?.markDirty("calendarHourRange:v1", calendarHourRange);
   }
 
   function saveTimetable() {
-    localStorage.setItem(TIMETABLE_KEY, JSON.stringify(timetable));
+    dataStorage.setItem(TIMETABLE_KEY, JSON.stringify(timetable));
     window.AppSync?.markDirty("timetable:v1", timetable);
   }
 
   // 端末ごとの表示設定なので、他の設定と違いデバイス間の同期はしない。
   function saveTimetableVisibleDates() {
-    localStorage.setItem(TIMETABLE_VISIBLE_KEY, JSON.stringify(timetableVisibleDates));
+    dataStorage.setItem(TIMETABLE_VISIBLE_KEY, JSON.stringify(timetableVisibleDates));
   }
 
   function isTimetableVisibleForDate(dateStr) {

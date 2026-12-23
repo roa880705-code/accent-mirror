@@ -10,6 +10,9 @@ const ACCOUNT = { user: { id: 'test-account', email: 'test@example.invalid' } };
 const KEY = 'plans:v1';
 const LOCAL = 'todoStopwatch:' + KEY;
 const META = 'todoStopwatch:syncMeta:v1';
+const ACCOUNT_B = { user: { id:'other-account', email:'other@example.invalid' } };
+const prefix = user => 'todoStopwatch:profile:v1:' + (user ? 'account:'+encodeURIComponent(user.user.id) : 'guest') + ':';
+const logicalKeys = new Set(['v6','history:v1','drafts:v1','plans:v1','someday:v1','dayTitles:v1','briefingMemo:v1','dailyNotes:v1','priorityTasks:v1','timetable:v1','periodSettings:v1','calendarHourRange:v1','thisWeekTasks:v1','displaySettings:v1','syncMeta:v1','timetableVisible:v1'].map(k=>'todoStopwatch:'+k));
 const old = '2020-01-01T00:00:00.000Z';
 const row = (value, key = KEY) => ({ key, value, updated_at: old });
 const deferred = () => {
@@ -18,7 +21,7 @@ const deferred = () => {
   return { resolve, promise };
 };
 
-function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOUNT, readErrors = [], writeErrors = [], firstRead = null, sessionError = null, snapshots = [], snapshotPageSize = 1000, snapshotFailPage = 0, beforeWrite = null, failConflictSave = false } = {}) {
+function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOUNT, readErrors = [], writeErrors = [], firstRead = null, sessionError = null, snapshots = [], snapshotPageSize = 1000, snapshotFailPage = 0, beforeWrite = null, failConflictSave = false, rawLocal = false, initialized = true, signOutError = null, sharedStorage = null } = {}) {
   let now = 1798000000000;
   let idCounter = 1;
   let authHandler;
@@ -27,7 +30,11 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
   let snapshotReads = 0;
   const writes = [];
   const remoteRows = sharedRemote || new Map(remote.map(r => [r.key, r]));
-  const localRows = new Map(Object.entries(local));
+  // Existing logical fixture data represents a previously initialized
+  // profile. New account/legacy tests can use exact physical storage.
+  const initialPrefix=prefix(session);
+  const localRows = sharedStorage || new Map(Object.entries(local).map(([key,val])=>[!rawLocal&&logicalKeys.has(key)?initialPrefix+key:key,val]));
+  if (initialized && session) localRows.set(initialPrefix+'initialized','1');
   const timers = new Map();
   const intervals = new Map();
   const listeners = new Map();
@@ -43,10 +50,12 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
     },
     removeItem: key => localRows.delete(key),
   };
+  const gate={hidden:true}, gateStatus={textContent:''}, classes=new Set();
   const document = {
+    body:{classList:{add:name=>classes.add(name)}},
     activeElement: null,
     visibilityState: 'visible',
-    getElementById: id => ({ syncStatus:status, settingsSyncBadge:badge, syncRetryBtn:retry, syncBtn:signButton })[id] || null,
+    getElementById: id => ({ syncStatus:status, settingsSyncBadge:badge, syncRetryBtn:retry, syncBtn:signButton,accountGate:gate,accountGateMessage:gateStatus })[id] || null,
     addEventListener: (event, fn) => listeners.set(event, fn),
   };
   class FakeDate extends Date {
@@ -59,6 +68,7 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
         ? { data: { session: null }, error: sessionError }
         : { data: { session }, error: null },
       onAuthStateChange: fn => { authHandler = fn; return { data: { subscription: {} } }; },
+      signOut: async()=> signOutError ? {error:signOutError} : {error:null},
     },
     from(table) {
       if (table === 'app_data_snapshots') {
@@ -137,13 +147,14 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
   vm.runInContext(source, context, { filename: appPath });
   const drain = async () => { for (let i=0;i<20;i++) await Promise.resolve(); };
   return {
-    status, badge, retry, signButton, listeners, localStorage, document, window, writes, timers, intervals,
+    status, badge, retry, signButton, gate,gateStatus,classes,listeners,
+    localStorage:window.AppDataStorage, rawStorage:localStorage, document, window, writes, timers, intervals,
     get reads(){ return reads; }, get reloads(){ return reloads; },
     get snapshotReads(){ return snapshotReads; },
     ready: () => window.AppSyncReady,
     edit(value, key=KEY) {
       now++;
-      localStorage.setItem('todoStopwatch:'+key, JSON.stringify(value));
+      window.AppDataStorage.setItem('todoStopwatch:'+key, JSON.stringify(value));
       window.AppSync.markDirty(key,value);
     },
     advance(ms){ now+=ms; },
@@ -239,7 +250,7 @@ test('a newer edit replaces a failed queued value rather than sending obsolete d
   assert.deepEqual(h.writes[1].value,['second edit']);
 });
 
-test('auth callback returns synchronously and schedules the database read out of the callback', async () => {
+test('auth callback hides the guest view and schedules reload without reading the new account', async () => {
   const h=harness({session:null});
   await h.ready();
   assert.equal(h.reads,0);
@@ -247,8 +258,9 @@ test('auth callback returns synchronously and schedules the database read out of
   const result=h.auth('SIGNED_IN',ACCOUNT);
   assert.equal(result,undefined);
   assert.equal(h.reads,0);
+  assert.equal(h.gate.hidden,false);
   await h.runTimeout(0);
-  assert.equal(h.reads,1);
+  assert.equal(h.reads,0);
   assert.equal(h.reloads,1);
 });
 
@@ -260,6 +272,7 @@ test('a session-check error is surfaced without writing to the cloud', async () 
   assert.equal(h.window.AppSync.isSignedIn(),false);
   h.setSessionError(null);
   await h.tick();
+  await h.runTimeout(0);
   assert.equal(h.reloads,1);
   assert.equal(h.writes.length,0);
 });
@@ -474,4 +487,158 @@ test('conflicting push does not replace local data or reload while text input is
   assert.equal(h.reloads,1);
   assert.deepEqual(JSON.parse(h.localStorage.getItem(LOCAL)),['other device']);
   assert.equal(h.badge.dataset.syncState,'warning');
+});
+
+test('a new account never seeds unowned legacy data, even when its cloud is empty',async()=>{
+  const legacy={ [LOCAL]:'["legacy private plans"]','todoStopwatch:dailyNotes:v1':'{"old":"private"}',[META]:'{"plans:v1":{"editedAt":999}}'};
+  const h=harness({session:ACCOUNT_B,local:legacy,rawLocal:true,initialized:false});
+  await h.ready();
+  assert.equal(h.window.AppDataStorage.openView(),true);
+  assert.equal(h.localStorage.getItem(LOCAL),null);
+  for(const [key,value] of Object.entries(legacy))assert.equal(h.rawStorage.getItem(key),value);
+  assert.equal(h.writes.length,0);
+  assert.equal(h.rawStorage.getItem(prefix(ACCOUNT_B)+'initialized'),'1');
+  assert.equal(h.window.AppSync.deviceArchive(),null);
+});
+
+test('a first download uses only the signed-in cloud and preserves all legacy keys',async()=>{
+  const h=harness({session:ACCOUNT_B,local:{[LOCAL]:'["legacy"]'},rawLocal:true,initialized:false,remote:[row(['B cloud'])]});
+  await h.ready();
+  assert.equal(h.window.AppDataStorage.openView(),true);
+  assert.deepEqual(JSON.parse(h.localStorage.getItem(LOCAL)),['B cloud']);
+  assert.equal(h.rawStorage.getItem(LOCAL),'["legacy"]');
+  assert.equal(h.writes.length,0);
+  assert.equal(JSON.parse(h.window.AppSync.deviceArchive()).accountId,ACCOUNT_B.user.id);
+});
+
+test('two Google accounts and guest mode use different physical storage on one browser',async()=>{
+  const sharedStorage=new Map(),aRemote=new Map([[KEY,row(['A cloud'])]]),bRemote=new Map([[KEY,row(['B cloud'])]]);
+  const a=harness({session:ACCOUNT,sharedStorage,sharedRemote:aRemote,initialized:false});await a.ready();
+  assert.equal(a.window.AppDataStorage.openView(),true);
+  a.edit(['A saved']);await a.runTimeout(8000);
+  const b=harness({session:ACCOUNT_B,sharedStorage,sharedRemote:bRemote,initialized:false});await b.ready();
+  assert.equal(b.window.AppDataStorage.openView(),true);
+  assert.deepEqual(JSON.parse(b.localStorage.getItem(LOCAL)),['B cloud']);
+  b.advance(10000);b.edit(['B saved']);await b.runTimeout(8000);
+  const guest=harness({session:null,sharedStorage,initialized:false});await guest.ready();
+  assert.equal(guest.window.AppDataStorage.openView(),true);
+  assert.equal(guest.localStorage.getItem(LOCAL),null);
+  guest.edit(['guest only']);
+  assert.equal(guest.writes.length,0);
+  assert.deepEqual(JSON.parse(a.localStorage.getItem(LOCAL)),['A saved']);
+  assert.deepEqual(JSON.parse(b.localStorage.getItem(LOCAL)),['B saved']);
+  assert.deepEqual(JSON.parse(guest.localStorage.getItem(LOCAL)),['guest only']);
+  assert.ok(a.writes.every(w=>w.user_id===ACCOUNT.user.id));
+  assert.ok(b.writes.every(w=>w.user_id===ACCOUNT_B.user.id));
+  assert.deepEqual(JSON.parse(JSON.stringify(aRemote.get(KEY).value)),['A saved']);
+  assert.deepEqual(JSON.parse(JSON.stringify(bRemote.get(KEY).value)),['B saved']);
+});
+
+test('an account change with a queued edit hides old UI and never sends it to the new account',async()=>{
+  const h=harness({remote:[row(['A cloud'])]});await h.ready();
+  assert.equal(h.window.AppDataStorage.openView(),true);
+  h.edit(['A not sent']);
+  h.auth('SIGNED_IN',ACCOUNT_B);
+  assert.equal(h.gate.hidden,false);
+  assert.ok(h.classes.has('account-gated'));
+  assert.equal(h.window.AppSync.isSignedIn(),false);
+  assert.equal(h.window.AppSync.deviceArchive(),null);
+  assert.equal(await h.window.AppSync.listSnapshotDates(),null);
+  h.edit(['A final local save']);
+  await h.runTimeout(8000);
+  assert.equal(h.rawStorage.getItem(prefix(ACCOUNT)+LOCAL),'["A final local save"]');
+  assert.equal(h.rawStorage.getItem(prefix(ACCOUNT_B)+LOCAL),null);
+  assert.equal(h.writes.length,0);
+  const meta=JSON.parse(h.rawStorage.getItem(prefix(ACCOUNT)+META));
+  assert.ok(meta[KEY].editedAt>meta[KEY].syncedAt);
+  await h.runTimeout(0);
+  assert.equal(h.reloads,1);
+});
+
+test('a delayed cloud read during account change cannot update the old or new storage',async()=>{
+  const d=deferred(),h=harness({local:{[LOCAL]:'["A local"]'},firstRead:d});
+  await h.drain();
+  assert.equal(h.reads,1);
+  h.auth('SIGNED_IN',ACCOUNT_B);
+  d.resolve({data:[row(['A response'])],error:null});
+  await h.ready();
+  assert.equal(h.rawStorage.getItem(prefix(ACCOUNT)+LOCAL),'["A local"]');
+  assert.equal(h.rawStorage.getItem(prefix(ACCOUNT_B)+LOCAL),null);
+  assert.equal(h.writes.length,0);
+  assert.equal(h.window.AppDataStorage.openView(),false);
+});
+
+test('an unverified session cannot open a cached signed-in profile or export any data',async()=>{
+  const h=harness({local:{[prefix(ACCOUNT)+LOCAL]:'["private"]'},rawLocal:true,sessionError:new Error('verification failed')});
+  await h.ready();
+  assert.equal(h.window.AppDataStorage.openView(),false);
+  assert.equal(h.gate.hidden,false);
+  assert.equal(h.window.AppSync.deviceArchive(),null);
+  assert.equal(h.rawStorage.getItem(prefix(ACCOUNT)+LOCAL),'["private"]');
+  assert.equal(h.writes.length,0);
+  assert.equal(h.reads,0);
+});
+
+test('a new account with a failed first download stays locked and sends no blank defaults',async()=>{
+  const h=harness({session:ACCOUNT_B,initialized:false,readErrors:[new Error('offline')]});
+  await h.ready();
+  assert.equal(h.window.AppDataStorage.openView(),false);
+  assert.equal(h.gate.hidden,false);
+  assert.equal(h.rawStorage.getItem(prefix(ACCOUNT_B)+'initialized'),null);
+  assert.equal(h.window.AppSync.deviceArchive(),null);
+  assert.equal(h.writes.length,0);
+});
+
+test('a verified account with an initialized cache can still work during a cloud outage',async()=>{
+  const h=harness({local:{[LOCAL]:'["cached A"]'},readErrors:[new Error('offline')]});
+  await h.ready();
+  assert.equal(h.window.AppDataStorage.openView(),true);
+  h.edit(['retained offline']);
+  assert.equal(h.rawStorage.getItem(prefix(ACCOUNT)+LOCAL),'["retained offline"]');
+  assert.equal(h.writes.length,0);
+});
+
+test('a late first download can finish while the UI is gated, then reload without sending defaults',async()=>{
+  const d=deferred(),h=harness({session:ACCOUNT_B,initialized:false,firstRead:d});
+  await h.drain();
+  h.advance(4100);
+  assert.equal(h.window.AppDataStorage.openView(),false);
+  d.resolve({data:[row(['B actual cloud'])],error:null});
+  await h.ready();
+  assert.equal(h.rawStorage.getItem(prefix(ACCOUNT_B)+LOCAL),'["B actual cloud"]');
+  assert.equal(h.rawStorage.getItem(prefix(ACCOUNT_B)+'initialized'),'1');
+  assert.equal(h.writes.length,0);
+  await h.runTimeout(0);
+  assert.equal(h.reloads,1);
+});
+
+test('failed sign-out keeps the current account; successful sign-out gates the old view and keeps its cache',async()=>{
+  const failed=harness({remote:[row(['A'])],signOutError:new Error('offline')});
+  await failed.ready();
+  await failed.window.AppSync.signOut();
+  assert.equal(failed.window.AppSync.isSignedIn(),true);
+  assert.equal(failed.gate.hidden,true);
+  assert.equal(failed.reloads,0);
+  const h=harness({remote:[row(['A'])]});await h.ready();
+  await h.window.AppSync.signOut();
+  assert.equal(h.gate.hidden,false);
+  assert.equal(h.window.AppSync.isSignedIn(),false);
+  assert.equal(h.rawStorage.getItem(prefix(ACCOUNT)+LOCAL),'["A"]');
+  await h.runTimeout(0);
+  assert.equal(h.reloads,1);
+});
+
+test('all app-owned data keys use profile storage, and only non-data per-device metadata stays global',()=>{
+  const main=fs.readFileSync(path.join(__dirname,'..','todo-stopwatch','script.js'),'utf8');
+  assert.match(main,/if \(!dataStorage \|\| !dataStorage\.openView\(\)\)/);
+  for(const m of main.matchAll(/const (\w+_KEY) = "(todoStopwatch:[^"]+)"/g)) {
+    const [,name,key]=m;
+    if(!logicalKeys.has(key)) continue;
+    assert.doesNotMatch(main,new RegExp('localStorage\\.(getItem|setItem|removeItem)\\('+name+'\\b'));
+    assert.match(main,new RegExp('dataStorage\\.(getItem|setItem|removeItem)\\('+name+'\\b'));
+  }
+  const html=fs.readFileSync(path.join(__dirname,'..','todo-stopwatch','index.html'),'utf8');
+  const css=fs.readFileSync(path.join(__dirname,'..','todo-stopwatch','style.css'),'utf8');
+  assert.match(html,/id="accountGate"/);
+  assert.match(css,/body\.account-gated \.wrap,[\s\S]*?display: none !important/);
 });

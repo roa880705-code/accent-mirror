@@ -7,6 +7,12 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<section id="accountGate" class="account-gate" hidden aria-labelledby="accountGateTitle">
+  <h1 id="accountGateTitle">データの安全確認</h1>
+  <p id="accountGateMessage" role="status">ログイン状態を確認しています…</p>
+  <button type="button" class="btn" id="accountGateRetry">再読み込み</button>
+  <button type="button" class="btn" id="accountGateLogout" hidden>ログアウト</button>
+</section>
 <div class="wrap">
   <nav class="tabs" id="tabs">
     <button class="tab-btn tab-settings" type="button" id="settingsTabBtn">設定<span class="tab-sync-badge" id="settingsSyncBadge" hidden></span></button>
@@ -39,6 +45,8 @@
             <button id="syncBtn" class="btn btn-sync" type="button" hidden></button>
             <button id="syncRetryBtn" class="btn btn-sync-retry" type="button" hidden>今すぐ同期</button>
             <p id="syncStatus" class="settings-section-note" role="status" aria-live="polite" hidden></p>
+            <p class="settings-section-note">ログインしたアカウントと未ログイン時のデータは別々に保存されます。</p>
+            <p id="legacyDataNotice" class="settings-section-note" hidden>旧版の端末データは所有者を確認できないため、削除せず別に保護しています。自動移行・同期は行いません。</p>
           </details>
           <details class="settings-section">
             <summary class="settings-section-title">お知らせ</summary>
