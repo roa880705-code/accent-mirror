@@ -5,6 +5,30 @@
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>Accent Mirror v0.12.0</title>
 <link rel="stylesheet" href="styles.css">
+<style>
+#startLabModeButton{position:absolute;right:12px;bottom:8px;z-index:40;width:auto;margin:0;padding:6px 10px;border:1px solid #d8e0dc;border-radius:12px;background:#fffE;color:#183047;font-size:12px;font-weight:700}
+#practiceModeTabs {grid-template-columns:repeat(3,minmax(0,1fr))}
+#practiceScreen.lab-mode .hero{display:none}
+#practiceScreen.lab-mode .profile-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+#practiceScreen.lab-mode .profile-grid select{padding:8px 4px;font-size:14px}
+#practiceScreen.lab-mode .english{font-size:clamp(24px,6.5vw,32px)}
+.lab-form label{display:block;font-weight:700;font-size:14px;margin-top:12px}
+.lab-form select,.lab-form input,.lab-form textarea,#labSetSelect{display:block;width:100%;box-sizing:border-box;border:1px solid #cbd5e1;border-radius:12px;background:#fff;color:#172437;padding:12px;margin-top:6px;font:inherit;font-size:16px}
+.lab-form textarea{min-height:64px;resize:vertical}
+.lab-form fieldset{border:0;padding:0;margin:0;min-width:0}
+.lab-form fieldset:disabled{opacity:.65}
+.lab-compact{margin:10px 0}
+#labConnectionMount input{width:100%;box-sizing:border-box;padding:12px;border:1px solid #cbd5e1;border-radius:12px;font-size:16px}
+#labJapanese{font-size:17px;color:#334155}
+#labFocus{color:#334155;line-height:1.6}
+#labAuthNotice{background:#fff7ed;padding:12px;border-radius:12px;color:#92400e}
+#labModeHeading{font-size:24px;line-height:1.2}
+.lab-actions{display:grid;gap:8px;grid-template-columns:1fr 1fr}
+.lab-actions button{margin:0}
+#practiceScreen.lab-mode #ordinaryQuirkHint{display:none}
+#practiceScreen.lab-mode .inline-validation-item{display:none}
+@media(max-width:360px){#practiceScreen.lab-mode .profile-grid{grid-template-columns:1fr}}
+</style>
 </head>
 <body>
 <section id="homeScreen" class="home-screen">
@@ -55,6 +79,7 @@
 <button id="startStoryModeButton" class="start-practice-button">ストーリーモードで始める</button>
 <button id="startDrillSetButton" class="start-drillset-button">練習セットを見る</button>
 </div>
+<button type="button" id="startLabModeButton">開発者用 Lab</button>
 </div>
 </section>
 
@@ -83,8 +108,22 @@
 <div id="practiceModeTabs" class="practice-mode-tabs" role="tablist" aria-label="練習モード">
 <button type="button" class="practice-mode-tab active" data-mode="story">ストーリーモード</button>
 <button type="button" class="practice-mode-tab" data-mode="drill">練習セット</button>
+<button type="button" class="practice-mode-tab" data-mode="lab">Lab</button>
 </div>
 <div id="contrastButtons"></div>
+<div id="labSetup" class="hidden lab-form">
+<h2 id="labModeHeading">Accent Mirror Lab</h2>
+<p class="minor">開発者用：発音の検出と、日本語音声の再現を別々に評価します。フレンド数は増えません。</p>
+<div id="labConnectionMount"></div>
+<p id="labAuthNotice" class="hidden">最初に検証ログへ接続してください。接続後に録音できます。</p>
+<label for="labSetSelect">検証英文</label>
+<select id="labSetSelect"></select>
+<p id="labFocus" class="minor"></p>
+<label for="labCondition">今回の発音方法</label>
+<select id="labCondition"><option value="natural">自然な発音（基準）</option><option value="single">一種類の癖を意図的に強調</option><option value="combined">複数の癖を組み合わせる</option></select>
+<label for="labIntended">今回試す箇所・発音の仕方（任意）</label>
+<input id="labIntended" placeholder="例：could の後に母音を追加">
+</div>
 <div class="profile-grid">
 <label>学習者の声
 <select id="profileGender">
@@ -116,6 +155,7 @@
 <h2>2. Step A：録音再生</h2>
 <div class="minor">参照英文</div>
 <div id="referenceText" class="english"></div>
+<div id="labJapanese" class="hidden"></div>
 <button id="modelVoiceButton" class="secondary-button">Model Englishを再生</button>
 <audio id="modelVoicePlayback" controls class="audio hidden"></audio>
 <div id="modelVoiceStatus" class="panel">モデル音声はまだありません。</div>
@@ -128,13 +168,15 @@
 <div class="minor">Step Aで録音した同じ音声をサーバー経由で診断します。</div>
 <button id="azureButton">② サーバー経由でAzure診断する</button>
 <div id="azureStatus" class="panel">未診断です。</div>
+<p id="labAutoHint" class="minor hidden">録音停止後、自動で診断します。失敗した場合は診断ボタンから再試行できます。</p>
 </div>
 </section>
 
-<section class="card">
+<section id="mirrorComparisonSection" class="card">
 <h2>ミラー音声比較</h2>
 <div class="minor">「ミラー音声」は録音の癖を反映するためAzure診断後に再生できます。「模範日本語ミラー」は録音なしでも単独で再生できます。</div>
 <div class="voice-actions">
+<button id="labOwnVoiceButton" type="button" class="secondary-button hidden">自分の録音を再生</button>
 <button id="mirrorVoiceButton" class="secondary-button">ミラー音声を再生</button>
 <button id="modelMirrorVoiceButton" class="secondary-button">模範日本語ミラーを再生</button>
 </div>
@@ -152,15 +194,33 @@
 
 <section class="card">
 <h2 id="topQuirksHeading">検出された癖</h2>
-<div class="minor">録音の中で検出された発音の癖のうち、影響が大きい順に最大5件まで表示しています（検出数が5件未満のときはその件数だけ表示されます）。それぞれの説明が実際の聞こえ方と合っているか評価してください。評価が終わったら、この画面をスクリーンショットして共有してください。</div>
+<div id="ordinaryQuirkHint" class="minor">録音の中で検出された発音の癖のうち、影響が大きい順に最大5件まで表示しています（検出数が5件未満のときはその件数だけ表示されます）。それぞれの説明が実際の聞こえ方と合っているか評価してください。入力した評価とメモは、接続済みなら自動同期されます。</div>
 <div id="topQuirksList" class="top-quirks-list">まだ診断されていません。</div>
-<div id="validationSyncStatus" class="minor" role="status" aria-live="polite">検証ログの接続確認中です。</div>
+<div id="ordinaryConnectionMount"><div id="validationConnection"><div id="validationSyncStatus" class="minor" role="status" aria-live="polite">検証ログの接続確認中です。</div>
 <form id="validationLoginForm" class="hidden">
   <label for="validationAccessKey">開発者用の検証ログ管理キー</label>
   <input id="validationAccessKey" type="password" autocomplete="current-password" required>
   <button type="submit" class="secondary-button">検証ログに接続</button>
 </form>
-<button type="button" id="validationRetryButton" class="secondary-button">検証ログを再同期</button>
+<button type="button" id="validationRetryButton" class="secondary-button">検証ログを再同期</button></div></div>
+</section>
+
+<section id="labFeedbackPanel" class="card lab-form hidden">
+<h2>検証フィードバック</h2>
+<p id="labAttemptLabel" class="minor">録音・診断後に評価できます。</p>
+<fieldset id="labFeedbackFields" disabled>
+<label for="labDetection">① 英語の癖は正しく検出された？</label>
+<select id="labDetection"><option value="">未評価</option><option value="correct">正しく検出（自然な発音で過検出なしを含む）</option><option value="degree">程度が違う</option><option value="wrong">違う癖を検出した</option><option value="missed">癖が検出されなかった</option><option value="unsure">判断保留</option></select>
+<label for="labReproduction">② 日本語音声への再現は適切だった？</label>
+<p id="labReproductionHint" class="minor">先にミラー音声を生成して聞いてください。</p>
+<select id="labReproduction"><option value="">未評価</option><option value="correct">適切だった</option><option value="weak">再現が弱すぎる</option><option value="strong">再現が強すぎる</option><option value="wrong_kind">違う種類の癖になった</option><option value="wrong_location">反映される位置が違う</option><option value="missing">癖が反映されなかった</option><option value="unsure">判断保留／音声未確認</option></select>
+<label for="labMissing">③ 検出されなかった癖（任意）</label>
+<textarea id="labMissing" placeholder="例：Could の母音追加が検出されなかった"></textarea>
+<label for="labNote">④ 聞こえ方のメモ（任意）</label>
+<textarea id="labNote" placeholder="例：速度は近いが、日本語の子音が弱くなりすぎた"></textarea>
+</fieldset>
+<p id="labFeedbackSync" class="minor" aria-live="polite"></p>
+<div class="lab-actions"><button type="button" id="labRepeatButton" class="secondary-button">同じ英文でもう一度</button><button type="button" id="labNextButton" class="secondary-button">次の英文へ</button></div>
 </section>
 
 <section class="card">
