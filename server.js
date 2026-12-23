@@ -164,6 +164,7 @@ app.post("/api/assess", async (req, res) => {
       recordingDurationMs,
       rhythmHints,
       intonationFeatures,
+      modelRaw: modelReference?.raw,
       expressiveness,
       freeRecognizedText: freeRecognition.text || "",
       freeRecognitionError: freeRecognition.error || ""
