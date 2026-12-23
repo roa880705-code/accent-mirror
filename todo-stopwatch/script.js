@@ -967,6 +967,7 @@
   const devTestWriteResult = document.getElementById("devTestWriteResult");
   const snapshotHistorySection = document.getElementById("snapshotHistorySection");
   const snapshotHistoryMessage = document.getElementById("snapshotHistoryMessage");
+  const snapshotConflictPanel = document.getElementById("snapshotConflictPanel");
   const snapshotDateList = document.getElementById("snapshotDateList");
   const snapshotDetail = document.getElementById("snapshotDetail");
   const periodEnabledToggle = document.getElementById("periodEnabledToggle");
@@ -2288,8 +2289,66 @@
 
   let activeSnapshotDate = null;
 
-  function renderSnapshotDetail(rows) {
+  function snapshotKeyLabel(key) {
+    return Object.prototype.hasOwnProperty.call(SNAPSHOT_KEY_LABELS, key) ? SNAPSHOT_KEY_LABELS[key] : key;
+  }
+
+  function snapshotNote(parent, message) {
+    const note = document.createElement("p");
+    note.className = "settings-section-note";
+    note.textContent = message;
+    parent.appendChild(note);
+    return note;
+  }
+
+  function downloadRecoveryFile(json, filename) {
+    if (!json) return false;
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    try { link.click(); } finally {
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+    return true;
+  }
+
+  function recoveryDownloadButton(label, getJson, filename, message) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn snapshot-download-btn";
+    button.textContent = label;
+    button.addEventListener("click", () => {
+      try {
+        message.textContent = downloadRecoveryFile(getJson(), filename)
+          ? "ファイルの保存を開始しました。保存先をご確認ください。"
+          : "データを取得できません。バックアップ履歴を開き直してください。";
+      } catch (err) {
+        message.textContent = "ファイルを保存できませんでした。もう一度お試しください。";
+      }
+    });
+    return button;
+  }
+
+  function renderConflictPanel() {
+    snapshotConflictPanel.innerHTML = "";
+    snapshotConflictPanel.hidden = true;
+    if (!window.AppSync?.conflictArchive?.()) return;
+    snapshotConflictPanel.hidden = false;
+    snapshotNote(snapshotConflictPanel, "別端末との競合で反映できなかった編集が、この端末に退避されています。必要に応じてファイルとして保存してください。");
+    const message = document.createElement("p");
+    message.className = "settings-section-note";
+    message.setAttribute("role", "status");
+    snapshotConflictPanel.appendChild(recoveryDownloadButton("この端末の退避データを保存", () => window.AppSync.conflictArchive(), "singletask-device-conflicts.json", message));
+    snapshotConflictPanel.appendChild(message);
+  }
+
+  function renderSnapshotDetail(preview) {
     snapshotDetail.innerHTML = "";
+    const rows = preview.rows;
     if (!rows || !rows.length) {
       const empty = document.createElement("p");
       empty.className = "settings-section-note";
@@ -2297,21 +2356,47 @@
       snapshotDetail.appendChild(empty);
       return;
     }
+    const captureValues = rows.map(row => new Date(row.captured_at).getTime()).filter(Number.isFinite);
+    const capturedAt = captureValues.length ? new Intl.DateTimeFormat("ja-JP", {
+      timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+    }).format(Math.max(...captureValues)) : "不明";
+    snapshotNote(snapshotDetail, `最終取得時刻: ${capturedAt}（日本時間）`);
+    const comparison = new Map(preview.changes.map(row => [row.key, row.status]));
+    const changes = preview.currentRows === null ? null : preview.changes.filter(row => row.status !== "same");
+    snapshotNote(snapshotDetail, changes === null
+      ? "現在のクラウドデータとの比較に失敗しました。バックアップ自体は保存できます。"
+      : changes.length === 0 ? "現在のクラウドデータと一致しています。" : `現在のクラウドデータと異なるデータ項目: ${changes.length}種類`);
+    const actions = document.createElement("div");
+    actions.className = "snapshot-download-actions";
+    const message = document.createElement("p");
+    message.className = "settings-section-note";
+    message.setAttribute("role", "status");
+    actions.appendChild(recoveryDownloadButton("この日のバックアップを保存", () => window.AppSync.recoveryArchive(preview, "snapshot"), `singletask-backup-${preview.snapshotDate}.json`, message));
+    if (preview.currentRows?.length) {
+      actions.appendChild(recoveryDownloadButton("比較時のクラウドデータを保存", () => window.AppSync.recoveryArchive(preview, "current"), `singletask-current-${preview.comparedAt.slice(0, 10)}.json`, message));
+    }
+    snapshotDetail.appendChild(actions);
+    snapshotNote(snapshotDetail, "保存ファイルには予定・メモなどの個人情報が含まれます。安全な場所に保管してください。自動復元・上書きは行いません。");
+    snapshotDetail.appendChild(message);
+    const statusNames = { same: "一致", changed: "変更あり", "backup-only": "履歴のみ", "current-only": "現在のみ" };
     rows
       .slice()
-      .sort((a, b) => (SNAPSHOT_KEY_LABELS[a.key] || a.key).localeCompare(SNAPSHOT_KEY_LABELS[b.key] || b.key, "ja"))
+      .sort((a, b) => snapshotKeyLabel(a.key).localeCompare(snapshotKeyLabel(b.key), "ja"))
       .forEach((row) => {
         const block = document.createElement("details");
         block.className = "snapshot-key-block";
         const title = document.createElement("summary");
         title.className = "snapshot-key-title";
-        title.textContent = SNAPSHOT_KEY_LABELS[row.key] || row.key;
+        title.textContent = snapshotKeyLabel(row.key) + (comparison.has(row.key) ? `（${statusNames[comparison.get(row.key)]}）` : "");
         const pre = document.createElement("pre");
         pre.className = "snapshot-key-json";
         pre.textContent = JSON.stringify(row.value, null, 2);
         block.append(title, pre);
         snapshotDetail.appendChild(block);
       });
+    for (const row of preview.changes.filter(row => row.status === "current-only")) {
+      snapshotNote(snapshotDetail, `${snapshotKeyLabel(row.key)}（現在のみ。選択した履歴には含まれていません）`);
+    }
   }
 
   async function loadSnapshotDetail(dateStr) {
@@ -2325,9 +2410,10 @@
     loading.className = "settings-section-note";
     loading.textContent = "読み込み中…";
     snapshotDetail.appendChild(loading);
-    const rows = await window.AppSync.getSnapshot(dateStr);
+    let preview;
+    try { preview = await window.AppSync.getRecoveryPreview(dateStr); } catch (err) { preview = null; }
     if (activeSnapshotDate !== dateStr) return; // 別の日付が選ばれ直した後なら結果を捨てる
-    if (rows === null) {
+    if (preview === null) {
       snapshotDetail.innerHTML = "";
       const err = document.createElement("p");
       err.className = "settings-section-note";
@@ -2335,7 +2421,7 @@
       snapshotDetail.appendChild(err);
       return;
     }
-    renderSnapshotDetail(rows);
+    renderSnapshotDetail(preview);
   }
 
   function renderSnapshotDateList(dates) {
@@ -2362,6 +2448,7 @@
     activeSnapshotDate = null;
     snapshotDetail.hidden = true;
     snapshotDetail.innerHTML = "";
+    renderConflictPanel();
     if (!window.AppSync || !window.AppSync.isConfigured()) {
       snapshotHistoryMessage.hidden = false;
       snapshotHistoryMessage.textContent = "同期機能が設定されていません。";
