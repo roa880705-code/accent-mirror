@@ -10,7 +10,8 @@
     "start": "node server.js",
     "start:3003": "set PORT=3003&& node server.js",
     "check": "node --check server.js && node --check src/services/mirrorGeneratorService.js && node --check src/services/azureTtsService.js && node --check src/services/contrastAnalysisService.js && node --check public/app.js",
-    "smoke:v012": "node scripts/smoke-v012.js"
+    "smoke:v012": "node scripts/smoke-v012.js",
+    "test:validation": "node --test scripts/test-validation.js"
   },
   "dependencies": {
     "dotenv": "^16.4.7",
@@ -18,3 +19,4 @@
     "microsoft-cognitiveservices-speech-sdk": "^1.49.0"
   }
 }
+
