@@ -18,7 +18,7 @@ const deferred = () => {
   return { resolve, promise };
 };
 
-function harness({ local = {}, remote = [], session = ACCOUNT, readErrors = [], writeErrors = [], firstRead = null, sessionError = null, snapshots = [], snapshotPageSize = 1000, snapshotFailPage = 0 } = {}) {
+function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOUNT, readErrors = [], writeErrors = [], firstRead = null, sessionError = null, snapshots = [], snapshotPageSize = 1000, snapshotFailPage = 0, beforeWrite = null, failConflictSave = false } = {}) {
   let now = 1798000000000;
   let idCounter = 1;
   let authHandler;
@@ -26,7 +26,7 @@ function harness({ local = {}, remote = [], session = ACCOUNT, readErrors = [], 
   let reads = 0;
   let snapshotReads = 0;
   const writes = [];
-  const remoteRows = new Map(remote.map(r => [r.key, r]));
+  const remoteRows = sharedRemote || new Map(remote.map(r => [r.key, r]));
   const localRows = new Map(Object.entries(local));
   const timers = new Map();
   const intervals = new Map();
@@ -34,7 +34,10 @@ function harness({ local = {}, remote = [], session = ACCOUNT, readErrors = [], 
   const status = { hidden: true, textContent: '' };
   const localStorage = {
     getItem: key => localRows.has(key) ? localRows.get(key) : null,
-    setItem: (key,value) => localRows.set(key, String(value)),
+    setItem: (key,value) => {
+      if (failConflictSave && key.startsWith('todoStopwatch:syncConflicts:')) throw new Error('quota exceeded');
+      localRows.set(key, String(value));
+    },
     removeItem: key => localRows.delete(key),
   };
   const document = {
@@ -56,10 +59,10 @@ function harness({ local = {}, remote = [], session = ACCOUNT, readErrors = [], 
     },
     from(table) {
       if (table === 'app_data_snapshots') {
-        let userId, before, limit=1000;
+        let userId, before, snapshotDate, limit=1000;
         const query = {
           select() { return query; },
-          eq(key, value) { assert.equal(key, 'user_id'); userId=value; return query; },
+          eq(key, value) { if (key === 'user_id') userId=value; else { assert.equal(key,'snapshot_date'); snapshotDate=value; } return query; },
           order(key, options) { assert.equal(key,'snapshot_date'); assert.equal(options.ascending,false); return query; },
           limit(value) { limit=value; return query; },
           lt(key, value) { assert.equal(key,'snapshot_date'); before=value; return query; },
@@ -67,7 +70,7 @@ function harness({ local = {}, remote = [], session = ACCOUNT, readErrors = [], 
             snapshotReads++;
             const result = snapshotReads === snapshotFailPage
               ? { data:null, error:new Error('offline during backup history read') }
-              : { data:snapshots.filter(r=>r.user_id===userId && (!before || r.snapshot_date<before))
+              : { data:snapshots.filter(r=>r.user_id===userId && (!snapshotDate || r.snapshot_date===snapshotDate) && (!before || r.snapshot_date<before))
                 .sort((a,b)=>b.snapshot_date.localeCompare(a.snapshot_date))
                 .slice(0,Math.min(limit,snapshotPageSize)), error:null };
             return Promise.resolve(result).then(resolve,reject);
@@ -78,6 +81,17 @@ function harness({ local = {}, remote = [], session = ACCOUNT, readErrors = [], 
       if (table !== 'app_data') {
         return { insert: async () => ({ error: null }), upsert: async () => ({ error: null }) };
       }
+      const write = async (payload, expected, insert) => {
+        writes.push(JSON.parse(JSON.stringify(payload)));
+        if (beforeWrite) await beforeWrite(payload, remoteRows);
+        const error = writeErrors.shift();
+        if (error) return { error, data:null };
+        const existing = remoteRows.get(payload.key);
+        if (insert && existing) return { error:Object.assign(new Error('duplicate key'),{code:'23505'}), data:null };
+        if (!insert && (!existing || existing.updated_at !== expected)) return { error:null, data:[] };
+        remoteRows.set(payload.key, { key:payload.key, value:payload.value, updated_at:payload.updated_at });
+        return { error:null, data:[{key:payload.key}] };
+      };
       return {
         select: () => ({
           eq: async () => {
@@ -87,11 +101,18 @@ function harness({ local = {}, remote = [], session = ACCOUNT, readErrors = [], 
             return error ? { data: null, error } : { data: [...remoteRows.values()], error: null };
           },
         }),
-        upsert: async payload => {
-          writes.push(JSON.parse(JSON.stringify(payload)));
-          const error = writeErrors.shift();
-          if (!error) remoteRows.set(payload.key, { key: payload.key, value: payload.value, updated_at: payload.updated_at });
-          return { error: error || null };
+        insert: payload => write(payload, null, true),
+        update: payload => {
+          let expected;
+          const q={
+            eq(key,value) {
+              if (key === 'updated_at') expected=value;
+              else assert.equal(value,payload[key]);
+              return q;
+            },
+            select(key) { assert.equal(key,'key'); return write(payload,expected,false); },
+          };
+          return q;
         },
       };
     },
@@ -125,6 +146,7 @@ function harness({ local = {}, remote = [], session = ACCOUNT, readErrors = [], 
     advance(ms){ now+=ms; },
     auth(event,newSession) { return authHandler(event,newSession); },
     setSessionError(error) { sessionError=error; },
+    localEntries() { return Object.fromEntries(localRows.entries()); },
     async runTimeout(delay) {
       const timer=[...timers].find(([,t])=>t.delay===delay);
       assert.ok(timer, 'expected timeout '+delay+'; got '+[...timers.values()].map(t=>t.delay));
@@ -270,4 +292,110 @@ test('no backup records is an empty list, distinct from a failed read', async ()
   await h.ready();
   assert.deepEqual(Array.from(await h.window.AppSync.listSnapshotDates()),[]);
   assert.equal(h.snapshotReads,1);
+});
+
+test('two isolated devices exchange edits in both directions through shared cloud state', async () => {
+  const sharedRemote = new Map([[KEY,row(['original'])]]);
+  const a = harness({sharedRemote});
+  await a.ready();
+  a.edit(['from iPhone']);
+  await a.runTimeout(8000);
+  const b = harness({sharedRemote});
+  await b.ready();
+  assert.deepEqual(JSON.parse(b.localStorage.getItem(LOCAL)),['from iPhone']);
+  b.advance(10000);
+  b.edit(['from PC']);
+  await b.runTimeout(8000);
+  const restartedA=harness({sharedRemote,local:a.localEntries()});
+  await restartedA.ready();
+  assert.deepEqual(JSON.parse(restartedA.localStorage.getItem(LOCAL)),['from PC']);
+  assert.equal(restartedA.writes.length,0);
+});
+
+test('conditional cloud write does not overwrite a concurrent change; local edit is retained for recovery', async () => {
+  const sharedRemote = new Map([[KEY,row(['original'])]]);
+  let racing = true;
+  const a=harness({sharedRemote,beforeWrite:(_p,db)=>{
+    if(racing){racing=false;db.set(KEY,{key:KEY,value:['edit from another device'],updated_at:'2020-01-02T00:00:00Z'});}
+  }});
+  await a.ready();
+  a.edit(['my edit']);
+  await a.runTimeout(8000);
+  assert.deepEqual(sharedRemote.get(KEY).value,['edit from another device']);
+  assert.deepEqual(JSON.parse(a.localStorage.getItem(LOCAL)),['my edit']);
+  // Timestamp is deliberately skewed backwards: the conflict marker, not
+  // the device clock, must prevent a retry from overwriting the other edit.
+  await a.runTimeout(30000);
+  assert.deepEqual(sharedRemote.get(KEY).value,['edit from another device']);
+  assert.deepEqual(JSON.parse(a.localStorage.getItem(LOCAL)),['edit from another device']);
+  const archive=JSON.parse(a.window.AppSync.conflictArchive());
+  assert.equal(archive.accountId,ACCOUNT.user.id);
+  assert.deepEqual(archive.records[0].value,['my edit']);
+  assert.match(a.status.textContent,/退避/);
+});
+
+test('conflict markers survive a reload and keep the older cloud revision intact', async () => {
+  const sharedRemote=new Map([[KEY,row(['original'])]]);
+  const a=harness({sharedRemote,beforeWrite:(_p,db)=>db.set(KEY,{key:KEY,value:['other device'],updated_at:'2020-01-03T00:00:00Z'})});
+  await a.ready(); a.edit(['local draft']); await a.runTimeout(8000);
+  const reopened=harness({sharedRemote,local:a.localEntries()});
+  await reopened.ready();
+  assert.deepEqual(sharedRemote.get(KEY).value,['other device']);
+  assert.deepEqual(JSON.parse(reopened.window.AppSync.conflictArchive()).records[0].value,['local draft']);
+  assert.equal(reopened.writes.length,0);
+});
+
+test('if local recovery storage is full, the conflicting edit is not discarded', async () => {
+  const sharedRemote=new Map([[KEY,row(['original'])]]);
+  const a=harness({sharedRemote,failConflictSave:true});
+  await a.ready(); a.edit(['unsent edit']);
+  sharedRemote.set(KEY,{key:KEY,value:['new cloud'],updated_at:'2099-01-01T00:00:00Z'});
+  await a.runTimeout(8000);
+  assert.deepEqual(sharedRemote.get(KEY).value,['new cloud']);
+  assert.deepEqual(JSON.parse(a.localStorage.getItem(LOCAL)),['unsent edit']);
+  assert.equal(a.writes.length,0);
+  assert.match(a.status.textContent,/接続できません/);
+});
+
+const recoveryDate='2026-12-24';
+const recoveryRows=[
+  {user_id:ACCOUNT.user.id,snapshot_date:recoveryDate,key:KEY,value:[{name:'previous plan'}],captured_at:'2026-12-24T00:00:00Z'},
+  {user_id:ACCOUNT.user.id,snapshot_date:recoveryDate,key:'dailyNotes:v1',value:{b:'2',a:'1'},captured_at:'2026-12-24T00:00:00Z'},
+  {user_id:ACCOUNT.user.id,snapshot_date:recoveryDate,key:'history:v1',value:['historical'],captured_at:'2026-12-24T00:00:00Z'},
+  {user_id:'other-user',snapshot_date:recoveryDate,key:'other',value:['not allowed']},
+];
+
+test('recovery preview identifies changed, matching, backup-only and current-only categories without writing',async()=>{
+  const h=harness({snapshots:recoveryRows,remote:[row([{name:'current plan'}]),row({a:'1',b:'2'},'dailyNotes:v1'),row(['new task'],'someday:v1')]});
+  await h.ready();
+  const localBefore=h.localEntries();
+  const preview=await h.window.AppSync.getRecoveryPreview(recoveryDate);
+  const changes=Object.fromEntries(Array.from(preview.changes).map(r=>[r.key,r.status]));
+  assert.deepEqual(changes,{[KEY]:'changed','dailyNotes:v1':'same','history:v1':'backup-only','someday:v1':'current-only'});
+  assert.equal(preview.rows.length,3);
+  const archive=JSON.parse(h.window.AppSync.recoveryArchive(preview,'snapshot'));
+  assert.equal(archive.format,'schedule-for-singletask-recovery');
+  assert.equal(archive.snapshotDate,recoveryDate);
+  assert.equal(archive.accountId,ACCOUNT.user.id);
+  assert.equal(archive.records.length,3);
+  assert.ok(!JSON.stringify(archive).includes('not allowed'));
+  const current=JSON.parse(h.window.AppSync.recoveryArchive(preview,'current'));
+  assert.equal(current.source,'current');
+  assert.deepEqual(current.records.find(r=>r.key===KEY).value,[{name:'current plan'}]);
+  assert.equal(h.writes.length,0);
+  assert.deepEqual(h.localEntries(),localBefore);
+  h.auth('SIGNED_OUT',null);
+  assert.equal(h.window.AppSync.recoveryArchive(preview,'snapshot'),null);
+});
+
+test('backup file can be saved even when comparison with current cloud fails',async()=>{
+  const errors=[];
+  const h=harness({snapshots:recoveryRows,remote:[row(['current'])],readErrors:errors});
+  await h.ready(); errors.push(new Error('comparison offline'));
+  const preview=await h.window.AppSync.getRecoveryPreview(recoveryDate);
+  assert.equal(preview.currentRows,null);
+  assert.equal(preview.changes.length,0);
+  assert.ok(h.window.AppSync.recoveryArchive(preview,'snapshot'));
+  assert.equal(h.window.AppSync.recoveryArchive(preview,'current'),null);
+  assert.equal(h.writes.length,0);
 });
