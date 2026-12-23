@@ -82,6 +82,35 @@
   // within the throttle window (or a push cut off by navigation) would
   // silently discard the not-yet-pushed edit.
   const SYNC_META_KEY = "todoStopwatch:syncMeta:v1";
+  const CONFLICT_PREFIX = "todoStopwatch:syncConflicts:v1:";
+
+  function readConflictCopies(userId) {
+    if (!userId) return [];
+    const raw = localStorage.getItem(CONFLICT_PREFIX + userId);
+    if (raw === null) return [];
+    const copies = JSON.parse(raw);
+    if (!Array.isArray(copies)) throw new Error("Invalid conflict backup");
+    return copies;
+  }
+
+  function preserveConflict(userId, key, value, editedAt, serverUpdatedAt) {
+    // Save first, then adopt the remote value. If storage is full or the
+    // backup cannot be saved, throw and leave the edit queued and untouched.
+    const copies = readConflictCopies(userId);
+    if (copies.some(copy => copy.key === key && copy.editedAt === editedAt &&
+      JSON.stringify(copy.value) === JSON.stringify(value))) return;
+    copies.push({ key, value, editedAt, serverUpdatedAt, savedAt: new Date().toISOString() });
+    localStorage.setItem(CONFLICT_PREFIX + userId, JSON.stringify(copies));
+  }
+
+  function canonicalJson(value) {
+    return JSON.stringify(value, (_, item) => {
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        return Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]));
+      }
+      return item;
+    });
+  }
 
   function loadMeta() {
     try {
@@ -110,11 +139,19 @@
     const prevSyncedAt = (meta[syncKey] && meta[syncKey].syncedAt) || 0;
     const ts = atLeast != null ? atLeast : Date.now();
     meta[syncKey] = { ...meta[syncKey], syncedAt: Math.max(prevSyncedAt, ts) };
+    delete meta[syncKey].conflictPending;
+    saveMeta(meta);
+  }
+
+  function markConflict(syncKey) {
+    const meta = loadMeta();
+    meta[syncKey] = { ...meta[syncKey], conflictPending: true };
     saveMeta(meta);
   }
 
   function hasUnsyncedLocalEdit(syncKey) {
     const entry = loadMeta()[syncKey];
+    if (entry?.conflictPending) return true;
     if (!entry || !entry.editedAt) return false;
     return !entry.syncedAt || entry.editedAt > entry.syncedAt;
   }
@@ -154,6 +191,13 @@
       label.textContent = "未送信の変更があります（端末内に保存済み）";
     } else {
       label.textContent = "クラウド同期の接続を確認済み";
+      try {
+        if (readConflictCopies(session.user.id).length) {
+          label.textContent += "。別端末との競合で退避した編集があります。設定のバックアップ履歴で保存できます。";
+        }
+      } catch (err) {
+        label.textContent += "。端末の退避データを読み込めません。";
+      }
     }
   }
 
@@ -177,7 +221,7 @@
       // メモ系(isMergeable)は下で常にサーバー側の内容とマージしてから
       // pushするので、この「古いので諦める」判定自体が不要(マージが
       // 既に安全な統合結果を作る)。
-      const existing = editedAtSnapshot != null || isMergeable ? (await fetchAllRows())[syncKey] : null;
+      const existing = (await fetchAllRows())[syncKey];
       if (!session || session.user.id !== userId) return false;
       // An edit can arrive while the read is in flight. Never overwrite its
       // local value with a merge or a remote value for an older edit.
@@ -186,7 +230,7 @@
            Object.prototype.hasOwnProperty.call(pending, syncKey))) {
         return true; // the queued, newer value will be sent next
       }
-      if (isMergeable && existing && value && typeof value === "object") {
+      if (isMergeable && existing && editedAtSnapshot != null && value && typeof value === "object") {
         // 複数端末がほぼ同時にメモ欄へ書き込んだ場合、後からpushした方が
         // サーバー側を丸ごと上書きして先に書いた方の内容が跡形もなく
         // 消えてしまっていた不具合の対策。サーバー側の最新内容と食い違う
@@ -202,11 +246,14 @@
             lastMarkedJson[syncKey] = json;
           }
         }
-      } else if (editedAtSnapshot != null && existing && new Date(existing.updated_at).getTime() > editedAtSnapshot) {
+      } else if (existing && (editedAtSnapshot == null || (loadMeta()[syncKey] || {}).conflictPending || new Date(existing.updated_at).getTime() > editedAtSnapshot)) {
         // サーバー側の方が新しい — この古い内容では上書きせず、
         // 代わりにサーバー側を取り込んで諦める(次のリロードで反映)。
         const localKey = LOCAL_KEY_MAP[syncKey];
         if (localKey) {
+          if (canonicalJson(value) !== canonicalJson(existing.value)) {
+            preserveConflict(userId, syncKey, value, editedAtSnapshot, existing.updated_at);
+          }
           const json = JSON.stringify(existing.value);
           localStorage.setItem(localKey, json);
           lastMarkedJson[syncKey] = json;
@@ -219,13 +266,31 @@
       // supabase-js resolves this even on a server-side rejection (e.g. an
       // RLS policy violation) rather than throwing — the failure only shows
       // up in the returned `error`, never as a caught exception.
-      const { error } = await client.from("app_data").upsert({
+      // Conditional write: if the row changes between the read and write,
+      // retain the edit for retry instead of overwriting another device.
+      const nextTime = existing ? Math.max(Date.now(), new Date(existing.updated_at).getTime() + 1) : Date.now();
+      const payload = {
         user_id: userId,
         key: syncKey,
         value,
-        updated_at: new Date().toISOString(),
-      });
-      if (error) throw error;
+        updated_at: new Date(nextTime).toISOString(),
+      };
+      if (existing) {
+        const { data, error } = await client.from("app_data").update(payload)
+          .eq("user_id", userId).eq("key", syncKey).eq("updated_at", existing.updated_at)
+          .select("key");
+        if (error) throw error;
+        if (!Array.isArray(data) || data.length !== 1) {
+          if (session && session.user.id === userId) markConflict(syncKey);
+          throw new Error("Concurrent cloud edit");
+        }
+      } else {
+        const { error } = await client.from("app_data").insert(payload);
+        if (error) {
+          if (error.code === "23505" && session && session.user.id === userId) markConflict(syncKey);
+          throw error;
+        }
+      }
       if (!session || session.user.id !== userId) return false;
       markSynced(syncKey, editedAtSnapshot);
       return true;
@@ -319,8 +384,9 @@
     if (!client || !session) return {};
     const { data, error } = await client.from("app_data").select("key, value, updated_at").eq("user_id", session.user.id);
     if (error) throw error;
-    const out = {};
-    (data || []).forEach((row) => {
+    if (!Array.isArray(data)) throw new Error("Invalid cloud response");
+    const out = Object.create(null);
+    data.forEach((row) => {
       out[row.key] = { value: row.value, updated_at: row.updated_at };
     });
     return out;
@@ -830,16 +896,77 @@
     // (key/value/captured_atの配列)を返す。
     async getSnapshot(snapshotDate) {
       if (!configured || !client || !session) return null;
+      if (typeof snapshotDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(snapshotDate)) return null;
+      const userId = session.user.id;
       try {
         const { data, error } = await client
           .from("app_data_snapshots")
           .select("key, value, captured_at")
-          .eq("user_id", session.user.id)
+          .eq("user_id", userId)
           .eq("snapshot_date", snapshotDate);
         if (error) throw error;
-        return data || [];
+        if (!session || session.user.id !== userId || !Array.isArray(data)) return null;
+        const keys = new Set();
+        for (const row of data) {
+          if (!row || typeof row.key !== "string" || keys.has(row.key) ||
+              !Object.prototype.hasOwnProperty.call(row, "value")) throw new Error("Invalid snapshot response");
+          keys.add(row.key);
+        }
+        return data;
       } catch (err) {
         log("snapshot fetch failed", err);
+        return null;
+      }
+    },
+    // Restoration preparation is read-only: compare whole data categories
+    // against today's cloud copy, without touching app_data or localStorage.
+    async getRecoveryPreview(snapshotDate) {
+      if (!session) return null;
+      const userId = session.user.id;
+      const rows = await window.AppSync.getSnapshot(snapshotDate);
+      if (rows === null || !session || session.user.id !== userId) return null;
+      let currentRows = null;
+      try {
+        const current = await fetchAllRows();
+        if (!session || session.user.id !== userId) return null;
+        currentRows = Object.entries(current).map(([key, row]) => ({ key, value: row.value, updated_at: row.updated_at }));
+      } catch (err) {
+        log("recovery comparison failed", err);
+      }
+      if (!session || session.user.id !== userId) return null;
+      const changes = [];
+      if (currentRows !== null) {
+        const before = new Map(rows.map(row => [row.key, row.value]));
+        const after = new Map(currentRows.map(row => [row.key, row.value]));
+        for (const key of new Set([...before.keys(), ...after.keys()])) {
+          const status = !before.has(key) ? "current-only" : !after.has(key) ? "backup-only" :
+            canonicalJson(before.get(key)) === canonicalJson(after.get(key)) ? "same" : "changed";
+          changes.push({ key, status });
+        }
+      }
+      return { userId, snapshotDate, rows, currentRows, changes, comparedAt: new Date().toISOString() };
+    },
+    recoveryArchive(preview, source) {
+      // Never create an archive for a previously signed-in account.
+      if (!session || !preview || session.user.id !== preview.userId) return null;
+      const records = source === "snapshot" ? preview.rows : source === "current" ? preview.currentRows : null;
+      if (!Array.isArray(records) || !records.length) return null;
+      return JSON.stringify({
+        format: "schedule-for-singletask-recovery", version: 1, source,
+        accountId: session.user.id, snapshotDate: source === "snapshot" ? preview.snapshotDate : null,
+        comparedAt: preview.comparedAt, exportedAt: new Date().toISOString(), records,
+      }, null, 2);
+    },
+    conflictArchive() {
+      if (!session) return null;
+      const userId = session.user.id;
+      try {
+        const records = readConflictCopies(userId);
+        if (!records.length) return null;
+        return JSON.stringify({ format: "schedule-for-singletask-recovery", version: 1,
+          source: "device-conflicts", accountId: userId, exportedAt: new Date().toISOString(), records }, null, 2);
+      } catch (err) {
+        log("conflict export failed", err);
         return null;
       }
     },
