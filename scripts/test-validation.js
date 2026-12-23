@@ -1,0 +1,73 @@
+"use strict";
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const vm = require("node:vm");
+const { createValidationAccess } = require("../src/services/validationAccess");
+const { createValidationLogStore } = require("../src/services/validationLogStore");
+
+function response() {
+  return { code: 200, set() { return this; }, status(code) { this.code=code; return this; },
+    json(body) { this.body=body; return this; }, cookie(name,value,options) { this.savedCookie={name,value,options}; return this; } };
+}
+const request = (headers={}, key) => ({ headers, body: { key }, ip:"test", is: type => type==="application/json" });
+test("log access fails closed, login issues an HttpOnly cookie and wrong keys cannot read", () => {
+  let next = false;
+  const noKey = createValidationAccess("");
+  let res = response();
+  noKey.requireAccess(request(), res, () => { next=true; });
+  assert.equal(res.code,503);
+  const key="synthetic-test-secret-only-123456789";
+  const access=createValidationAccess(key);
+  res=response(); access.requireAccess(request(),res,()=>{next=true;});
+  assert.equal(res.code,401); assert.equal(next,false);
+  res=response(); access.login(request({}, "incorrect"),res); assert.equal(res.code,401);
+  res=response(); access.login(request({},key),res);
+  assert.equal(res.code,200); assert.ok(res.savedCookie.options.httpOnly);
+  assert.equal(res.savedCookie.options.sameSite,"strict");
+  const cookie=res.savedCookie.name+"="+res.savedCookie.value;
+  res=response(); access.requireAccess(request({cookie}),res,()=>{next=true;}); assert.equal(next,true);
+  next=false; res=response(); access.requireAccess(request({cookie:cookie+"x"}),res,()=>{next=true;}); assert.equal(next,false); assert.equal(res.code,401);
+});
+test("log revisions survive reopening, concurrent updates and retries; no older overwrite", async () => {
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),"accent-mirror-test-"));
+  try {
+    const file=path.join(dir,"validation-log.jsonl"), store=createValidationLogStore(file);
+    const first={id:"test-1",verdict:"unsure",createdAt:"2026-01-01T00:00:00.000Z",updatedAt:"2026-01-01T00:00:00.001Z"};
+    const latest={...first,updatedAt:"2026-01-01T00:00:00.002Z",quirkFeedback:[{id:"q",evaluation:"partial",note:"具体的な癖"}],syncPending:true};
+    await Promise.all([store.append(first),store.append(latest),store.append(first),store.append(latest)]);
+    const rows=await createValidationLogStore(file).recent();
+    assert.equal(rows.length,1); assert.deepEqual(rows[0].quirkFeedback,latest.quirkFeedback);
+    assert.equal(rows[0].syncPending,undefined);
+    assert.equal((await fs.readFile(file,"utf8")).trim().split("\n").length,2);
+  } finally { await fs.rm(dir,{recursive:true,force:true}); }
+});
+test("phone feedback is attached to one attempt, local autosave and retry keep newest revision", async () => {
+  const script=(await fs.readFile(path.join(__dirname,"../public/app.js"),"utf8")).split('$("startStoryModeButton").onclick')[0];
+  const storage=new Map(), nodes=new Map();
+  const dom={getElementById(id){ if(!nodes.has(id))nodes.set(id,{value:"",textContent:"",classList:{remove(){},toggle(){}}}); return nodes.get(id); }};
+  const context=vm.createContext({document:dom,localStorage:{setItem(k,v){storage.set(k,v);},getItem(k){return storage.get(k)||null;}},console,setTimeout:()=>1,clearTimeout(){},fetch:async()=>({ok:false,status:401,json:async()=>({error:"not connected"})})});
+  vm.runInContext(script,context);
+  vm.runInContext(`
+    renderValidationLogs = () => {};
+    latestAttempt={id:"attempt-test",createdAt:"2026-01-01T00:00:00.000Z",mirror:{topQuirks:[{id:"q1",explanation:"母音追加"}]}};
+    topQuirkEvaluations.q1="wrong";
+    topQuirkNotes.q1="最初のメモ";
+    queueValidationSave();
+    topQuirkNotes.q1="最新のメモ";
+    queueValidationSave();`,context);
+  let logs=JSON.parse(storage.get("accentMirrorValidationLogs"));
+  assert.equal(logs.length,1);
+  assert.equal(logs[0].itemFeedback["quirk:q1"].verdict,"miss");
+  assert.equal(logs[0].quirkFeedback[0].note,"最新のメモ");
+  assert.equal(logs[0].syncPending,true);
+  await vm.runInContext("syncPendingValidationLogs()", context);
+  assert.equal(JSON.parse(storage.get("accentMirrorValidationLogs"))[0].syncPending,true);
+  context.fetch=async()=>({ok:true,json:async()=>({savedAt:"2026-01-01T00:00:01.000Z"})});
+  await vm.runInContext("syncPendingValidationLogs()", context);
+  logs=JSON.parse(storage.get("accentMirrorValidationLogs"));
+  assert.equal(logs[0].syncPending,undefined);
+  assert.equal(logs[0].quirkFeedback[0].note,"最新のメモ");
+});
