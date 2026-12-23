@@ -4056,7 +4056,7 @@
         lastScrollTopSample = scrollBody.scrollTop;
       } else if (gestureAxis === "h") lastDx = dx;
     }
-    function onUp() {
+    function onUp(ev) {
       cleanup();
       activeDayPress = null;
       if (gestureAxis === "h" && Math.abs(lastDx) > SWIPE_NAV_MIN_DX) {
@@ -4072,6 +4072,13 @@
           },
           velocity
         );
+      }
+      // A blank-cell tap may never produce a usable click on touch
+      // browsers. Dismiss only a short, stationary release, not a swipe,
+      // a scroll, long-press scheduling or pointer cancellation.
+      if (ev.type === "pointerup" && !scrolling &&
+          Math.hypot(ev.clientX - startX, ev.clientY - startY) <= PLAN_MOVE_TOLERANCE) {
+        collapseAllDrilldowns();
       }
       if (selectedPlanId) {
         selectedPlanId = null;
@@ -6357,11 +6364,15 @@
       listEl.innerHTML = "";
       listEl.appendChild(buildThisWeekChildrenTree(activeThisWeekItem));
     });
+    const renderedItem = activeThisWeekItem;
     requestAnimationFrame(() => {
+      // A close tap can occur before this frame runs. Do not draw a
+      // connector for a previously expanded (or now null) parent.
+      if (thisWeekExpandAll || activeThisWeekItem !== renderedItem) return;
       [weeklyThisWeekDrilldownEl, dailyThisWeekDrilldownEl].forEach((drilldownEl) => {
         drilldownEl.querySelectorAll(".someday-branch-line").forEach((el) => el.remove());
         const rootEl = drilldownEl.closest(".calendar, .page");
-        if (rootEl) drawThisWeekConnectorLines(drilldownEl, rootEl, rootEl, thisWeekConnectorPairs(activeThisWeekItem));
+        if (rootEl) drawThisWeekConnectorLines(drilldownEl, rootEl, rootEl, thisWeekConnectorPairs(renderedItem));
       });
     });
   }
@@ -9453,31 +9464,62 @@
   });
   window.addEventListener("resize", repositionSomedayConnectors);
 
-  // tapping anywhere outside the いつか/子/孫/ひ孫タスク trays (the grid, a
-  // day header, a plan block, ...) collapses back to just いつか — but not
-  // a tab switch (state should still carry over between デイリー/マンスリー)
-  // or a modal click (those already manage this state deliberately)。
-  // 今週中のドリルダウン欄も同じ考え方: 展開したままよそをタップ(予定を
-  // 開く等)すると、展開中の欄が画面に残って邪魔になるだけなので、
-  // ここで一緒に閉じる。
-  // 予定ブロックのタップは自分のpointerdownでpreventDefault()しており
-  // (=本物のclickイベント自体が発火しない)、そもそもこのリスナーには
-  // 届かない。そちらはonPlanBlockClickから直接collapseAllDrilldowns()を
-  // 呼んで対応済み(このリスナーをcapture段階にして無理に拾おうとすると、
-  // 今週中チップ自体の横スワイプ操作が意図せず展開を閉じてしまう副作用が
-  // 出たため、bubble段階のままにしている)。
-  document.addEventListener("click", (e) => {
-    if (suppressNextOutsideTapCollapse) {
-      suppressNextOutsideTapCollapse = false;
-      return;
+  // Treat non-interactive space inside a task tray as background too.
+  // A parent/child chip, full-expand/add button, input or modal remains
+  // interactive: their existing tap behavior must not be interrupted.
+  const DRILLDOWN_TRAY = ".calendar-unplanned, .cal-thisweek-drilldown, .someday-tree";
+  const DRILLDOWN_CONTROL = "button, input, textarea, select, a, [role='button'], [contenteditable='true'], .cal-unplanned-chip";
+
+  function drilldownTrayControl(target) {
+    return !!(target?.closest?.(DRILLDOWN_TRAY) && target.closest(DRILLDOWN_CONTROL));
+  }
+
+  function bindDrilldownDismissal(doc) {
+    // Track the real gesture without preventing native scrolling or
+    // interfering with the app's separate pointer drag handlers.
+    let gesture = null;
+    doc.addEventListener("pointerdown", (e) => {
+      if (e.isPrimary === false || (e.button !== undefined && e.button !== 0)) return;
+      gesture = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false,
+        fromControl: drilldownTrayControl(e.target) };
+    }, true);
+    function trackMovement(e) {
+      if (!gesture || gesture.id !== e.pointerId) return;
+      if (Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) > PLAN_MOVE_TOLERANCE) gesture.moved = true;
     }
-    if (!document.contains(e.target)) return; // stale target from a chip rebuilt this same tap
-    if (e.target.closest(".calendar-unplanned")) return;
-    if (e.target.closest(".cal-thisweek-drilldown")) return;
-    if (e.target.closest(".modal-backdrop")) return;
-    if (e.target.closest(".tabs")) return;
-    collapseAllDrilldowns();
-  });
+    doc.addEventListener("pointermove", trackMovement, true);
+    doc.addEventListener("pointerup", trackMovement, true);
+    doc.addEventListener("pointercancel", (e) => {
+      if (gesture?.id === e.pointerId) gesture.moved = true;
+    }, true);
+
+    // Keep this click handler in the bubble phase: a chip handler may
+    // already have replaced its DOM during the same action.
+    doc.addEventListener("click", (e) => {
+      const previous = gesture;
+      gesture = null;
+      if (suppressNextOutsideTapCollapse) {
+        suppressNextOutsideTapCollapse = false;
+        return;
+      }
+      if (e.detail !== 0 && previous && (previous.moved || previous.fromControl)) return;
+      if (!doc.contains(e.target) || !e.target.closest) return;
+      if (e.target.closest(".modal-backdrop, .tabs")) return;
+      if (drilldownTrayControl(e.target)) return;
+      collapseAllDrilldowns();
+    });
+
+    // Also supply an unambiguous close action for a crowded tray, or a
+    // single parent with no other task available to switch to.
+    doc.querySelectorAll(".drilldown-close-btn").forEach((button) => {
+      button.addEventListener("click", (e) => {
+        e.stopPropagation();
+        collapseAllDrilldowns();
+      });
+    });
+  }
+
+  bindDrilldownDismissal(document);
 
   initCalendarHours(dailyHoursEl);
   initCalendarHours(weeklyHoursEl);
