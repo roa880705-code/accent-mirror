@@ -37,6 +37,7 @@
           <details class="settings-section">
             <summary class="settings-section-title">アカウント</summary>
             <button id="syncBtn" class="btn btn-sync" type="button" hidden></button>
+            <button id="syncRetryBtn" class="btn btn-sync-retry" type="button" hidden>今すぐ同期</button>
             <p id="syncStatus" class="settings-section-note" role="status" aria-live="polite" hidden></p>
           </details>
           <details class="settings-section">
@@ -52,6 +53,9 @@
             <summary class="settings-section-title">バックアップ履歴</summary>
             <p class="settings-section-note">クラウドの保存済みデータを毎日0:05頃（日本時間）にバックアップし、90日分を保持します。履歴と現在のデータを比較し、復旧用ファイルとして端末に保存できます。ここでの操作で予定・タスクが書き換わることはありません。</p>
             <div id="snapshotHistoryPanel" class="snapshot-history-panel">
+              <p class="settings-section-note">クラウドに接続できない場合でも、このブラウザに保存されたデータを復旧用ファイルとして保存できます。</p>
+              <button id="deviceBackupBtn" class="btn snapshot-download-btn" type="button">今の端末データを保存</button>
+              <p id="deviceBackupMessage" class="settings-section-note" role="status"></p>
               <div id="snapshotConflictPanel" class="snapshot-conflict-panel" hidden></div>
               <p class="settings-section-note" id="snapshotHistoryMessage">読み込み中…</p>
               <div id="snapshotDateList" class="snapshot-date-list"></div>

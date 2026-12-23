@@ -1605,23 +1605,16 @@
   // SUPABASE_ANON_KEY が未設定の間は完全に無効なので、その場合はボタン自体
   // を表示しない。
   if (window.AppSync?.isConfigured()) {
-    syncBtn.hidden = false;
-    const signedIn = window.AppSync.isSignedIn();
-    settingsSyncBadge.hidden = false;
-    settingsSyncBadge.classList.toggle("signed-in", signedIn);
-    settingsSyncBadge.title = signedIn ? "クラウド同期: ログイン中" : "クラウド同期: 未ログイン";
-    if (signedIn) {
-      const email = window.AppSync.userEmail() || "";
-      syncBtn.textContent = email ? `${email.split("@")[0]} ログアウト` : "ログアウト";
-      syncBtn.addEventListener("click", async () => {
+    // sync.js updates the label, indicator and disabled state dynamically.
+    syncBtn.addEventListener("click", async () => {
+      if (window.AppSync.isSignedIn()) {
         const ok = await openConfirmModal("ログアウトします。よろしいですか?");
         if (!ok) return;
-        window.AppSync.signOut();
-      });
-    } else {
-      syncBtn.textContent = "Googleでログイン";
-      syncBtn.addEventListener("click", () => window.AppSync.signIn());
-    }
+        await window.AppSync.signOut();
+      } else {
+        await window.AppSync.signIn();
+      }
+    });
   }
 
   // --- 設定ページ: 時限表示 ---
@@ -2315,6 +2308,18 @@
     }
     return true;
   }
+
+  document.getElementById("deviceBackupBtn")?.addEventListener("click", () => {
+    const message = document.getElementById("deviceBackupMessage");
+    try {
+      const file = window.AppSync?.deviceArchive?.();
+      message.textContent = downloadRecoveryFile(file, `singletask-device-${todayStr()}.json`)
+        ? "ファイルの保存を開始しました。個人情報を含むため、安全な場所に保管してください。"
+        : "このブラウザに保存されたデータがありません。";
+    } catch {
+      message.textContent = "ファイルを保存できませんでした。もう一度お試しください。";
+    }
+  });
 
   function recoveryDownloadButton(label, getJson, filename, message) {
     const button = document.createElement("button");

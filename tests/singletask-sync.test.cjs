@@ -32,6 +32,9 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
   const intervals = new Map();
   const listeners = new Map();
   const status = { hidden: true, textContent: '' };
+  const badge = { hidden: true, dataset: {}, setAttribute() {} };
+  const retry = { hidden: true, disabled: false, addEventListener(event, fn) { listeners.set('retry:'+event, fn); } };
+  const signButton = { hidden: true, disabled: false, textContent: '' };
   const localStorage = {
     getItem: key => localRows.has(key) ? localRows.get(key) : null,
     setItem: (key,value) => {
@@ -43,7 +46,7 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
   const document = {
     activeElement: null,
     visibilityState: 'visible',
-    getElementById: id => id === 'syncStatus' ? status : null,
+    getElementById: id => ({ syncStatus:status, settingsSyncBadge:badge, syncRetryBtn:retry, syncBtn:signButton })[id] || null,
     addEventListener: (event, fn) => listeners.set(event, fn),
   };
   class FakeDate extends Date {
@@ -134,7 +137,7 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
   vm.runInContext(source, context, { filename: appPath });
   const drain = async () => { for (let i=0;i<20;i++) await Promise.resolve(); };
   return {
-    status, localStorage, document, window, writes, timers, intervals,
+    status, badge, retry, signButton, listeners, localStorage, document, window, writes, timers, intervals,
     get reads(){ return reads; }, get reloads(){ return reloads; },
     get snapshotReads(){ return snapshotReads; },
     ready: () => window.AppSyncReady,
@@ -398,4 +401,77 @@ test('backup file can be saved even when comparison with current cloud fails',as
   assert.ok(h.window.AppSync.recoveryArchive(preview,'snapshot'));
   assert.equal(h.window.AppSync.recoveryArchive(preview,'current'),null);
   assert.equal(h.writes.length,0);
+});
+
+test('sync indicator distinguishes pending, failed and confirmed states and manual retry flushes queued edit', async () => {
+  const h=harness({remote:[row(['cloud'])],writeErrors:[new Error('offline')]});
+  await h.ready();
+  assert.equal(h.badge.dataset.syncState,'ready');
+  assert.match(h.status.textContent,/最終確認/);
+  assert.equal(h.retry.hidden,false);
+  h.edit(['saved offline']);
+  assert.equal(h.badge.dataset.syncState,'pending');
+  await h.runTimeout(8000);
+  assert.equal(h.badge.dataset.syncState,'error');
+  const work=h.window.AppSync.syncNow();
+  await h.drain();
+  await work;
+  assert.deepEqual(h.writes[1].value,['saved offline']);
+  assert.equal(h.badge.dataset.syncState,'ready');
+});
+
+test('the online event retries immediately without waiting for the backoff timer', async () => {
+  const h=harness({remote:[row(['cloud'])],writeErrors:[new Error('offline')]});
+  await h.ready(); h.edit(['local']); await h.runTimeout(8000);
+  await h.listeners.get('online')(); await h.drain();
+  assert.equal(h.writes.length,2);
+  assert.equal(h.badge.dataset.syncState,'ready');
+});
+
+test('offline device export is read-only, retains malformed data and omits metadata and credentials', async () => {
+  const h=harness({session:null,local:{[LOCAL]:'["saved plan"]','todoStopwatch:dailyNotes:v1':'broken JSON','sb-secret':'test token',[META]:'{"something":"private"}'}});
+  await h.ready();
+  assert.equal(h.badge.dataset.syncState,'offline');
+  assert.equal(h.retry.hidden,true);
+  const before=h.localEntries();
+  const archive=JSON.parse(h.window.AppSync.deviceArchive());
+  assert.equal(archive.source,'device-local');
+  assert.equal(archive.accountId,undefined);
+  assert.deepEqual(archive.records,[{key:'plans:v1',value:['saved plan']},{key:'dailyNotes:v1',raw:'broken JSON',parseError:true}]);
+  assert.deepEqual(h.localEntries(),before);
+  assert.equal(h.writes.length,0); assert.equal(h.reads,0);
+});
+
+test('queued data is a copy of the saved edit, not a mutable in-memory reference', async () => {
+  const h=harness({remote:[row(['cloud'])]}); await h.ready();
+  const value=[{title:'saved'}];
+  h.edit(value); value[0].title='unsaved mutation';
+  await h.runTimeout(8000);
+  assert.deepEqual(h.writes[0].value,[{title:'saved'}]);
+});
+
+test('object property order does not cause an unnecessary automatic reload', async () => {
+  const sharedRemote=new Map([[KEY,row({a:1,b:2})]]);
+  const h=harness({sharedRemote}); await h.ready();
+  sharedRemote.set(KEY,row({b:2,a:1}));
+  await h.tick();
+  assert.equal(h.reloads,0);
+  assert.equal(h.badge.dataset.syncState,'ready');
+});
+
+test('conflicting push does not replace local data or reload while text input is active', async () => {
+  const sharedRemote=new Map([[KEY,row(['original'])]]);
+  const h=harness({sharedRemote}); await h.ready();
+  h.edit(['unsent edit']);
+  sharedRemote.set(KEY,{key:KEY,value:['other device'],updated_at:'2099-01-01T00:00:00Z'});
+  h.document.activeElement={tagName:'TEXTAREA'};
+  await h.runTimeout(8000);
+  assert.equal(h.reloads,0);
+  assert.deepEqual(JSON.parse(h.localStorage.getItem(LOCAL)),['unsent edit']);
+  assert.deepEqual(JSON.parse(h.window.AppSync.conflictArchive()).records[0].value,['unsent edit']);
+  h.document.activeElement=null;
+  await h.runTimeout(30000);
+  assert.equal(h.reloads,1);
+  assert.deepEqual(JSON.parse(h.localStorage.getItem(LOCAL)),['other device']);
+  assert.equal(h.badge.dataset.syncState,'warning');
 });

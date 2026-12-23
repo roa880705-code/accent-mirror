@@ -162,6 +162,7 @@
   let authChecking = true;
   let syncError = false;
   let initialSyncNeeded = false;
+  let lastConfirmedSyncAt = null;
   const pending = {}; // syncKey -> latest value waiting to be pushed
   const timers = {}; // syncKey -> pending setTimeout id
   // markDirty(syncKey, value)へ最後に渡した値のJSON文字列 — 中身が前回と
@@ -176,28 +177,58 @@
 
   function renderSyncStatus() {
     const label = document.getElementById("syncStatus");
-    if (!label) return;
-    label.hidden = !configured;
-    if (!configured) return;
+    const badge = document.getElementById("settingsSyncBadge");
+    const retry = document.getElementById("syncRetryBtn");
+    const signButton = document.getElementById("syncBtn");
+    const busy = authChecking || !!syncInFlight || backgroundCheckInFlight;
+    let state = "offline";
+    let message = "未ログイン（このブラウザに保存）";
     if (syncError) {
-      label.textContent = "クラウド同期に接続できません。端末内のデータは保持されます。再接続・同期をお待ちください。";
-    } else if (authChecking) {
-      label.textContent = "クラウドへの接続を確認中…";
-    } else if (!session) {
-      label.textContent = "未ログイン（このブラウザに保存）";
-    } else if (initialSyncNeeded) {
-      label.textContent = "クラウドとの同期を準備中…";
-    } else if (Object.keys(pending).length || Object.keys(inFlightPushes).length) {
-      label.textContent = "未送信の変更があります（端末内に保存済み）";
-    } else {
-      label.textContent = "クラウド同期の接続を確認済み";
+      state = "error";
+      message = "クラウド同期に接続できません。端末内のデータは保持されます。「今すぐ同期」で再試行できます。";
+    } else if (busy || initialSyncNeeded) {
+      state = "pending";
+      message = "クラウドとの同期を確認中…";
+    } else if (session && (Object.keys(pending).length || Object.keys(inFlightPushes).length)) {
+      state = "pending";
+      message = "未送信の変更があります（端末内に保存済み）";
+    } else if (session) {
+      state = "ready";
+      message = "クラウド同期の接続を確認済み";
+      if (lastConfirmedSyncAt !== null) {
+        message += "（最終確認: " + new Date(lastConfirmedSyncAt).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" }) + "）";
+      }
+    }
+    if (session) {
       try {
         if (readConflictCopies(session.user.id).length) {
-          label.textContent += "。別端末との競合で退避した編集があります。設定のバックアップ履歴で保存できます。";
+          if (state === "ready") state = "warning";
+          message += "。別端末との競合で退避した編集があります。設定のバックアップ履歴で保存できます。";
         }
       } catch (err) {
-        label.textContent += "。端末の退避データを読み込めません。";
+        if (state === "ready") state = "warning";
+        message += "。端末の退避データを読み込めません。";
       }
+    }
+    if (label) {
+      label.hidden = !configured;
+      if (label.textContent !== message) label.textContent = message;
+    }
+    if (badge) {
+      badge.hidden = !configured;
+      badge.dataset.syncState = state;
+      badge.title = message;
+      badge.setAttribute("aria-label", message);
+    }
+    if (retry) {
+      retry.hidden = !configured || (!session && !syncError);
+      retry.disabled = busy;
+    }
+    if (signButton) {
+      signButton.hidden = !configured;
+      signButton.disabled = authChecking;
+      const email = session?.user?.email || "";
+      signButton.textContent = session ? (email ? email.split("@")[0] + " ログアウト" : "ログアウト") : "Googleでログイン";
     }
   }
 
@@ -253,6 +284,12 @@
         if (localKey) {
           if (canonicalJson(value) !== canonicalJson(existing.value)) {
             preserveConflict(userId, syncKey, value, editedAtSnapshot, existing.updated_at);
+          }
+          // A retry may arrive while the user is typing in an unrelated
+          // task or note. Do not replace data and reload under their input.
+          if (isUserTyping() && Date.now() >= BOOT_APPLY_DEADLINE) {
+            markConflict(syncKey);
+            return false;
           }
           const json = JSON.stringify(existing.value);
           localStorage.setItem(localKey, json);
@@ -504,6 +541,7 @@
       initialSyncNeeded = !ok;
       if (ok) {
         syncError = false;
+        lastConfirmedSyncAt = Date.now();
         Object.keys(pending).forEach((key) => schedulePush(key));
       }
       return ok;
@@ -624,8 +662,13 @@
       if (changed) return;
       if (!Object.prototype.hasOwnProperty.call(remote, syncKey)) return;
       if (hasUnsyncedLocalEdit(syncKey)) return; // このタブでの未push編集を優先
-      const remoteJson = JSON.stringify(remote[syncKey]);
-      if (remoteJson !== localStorage.getItem(localKey)) changed = true;
+      const raw = localStorage.getItem(localKey);
+      if (raw === null) { changed = true; return; }
+      try {
+        if (canonicalJson(remote[syncKey]) !== canonicalJson(JSON.parse(raw))) changed = true;
+      } catch {
+        changed = true;
+      }
     });
     return changed;
   }
@@ -634,6 +677,7 @@
     if (!configured || !session) return;
     if (syncInFlight || backgroundCheckInFlight) return;
     backgroundCheckInFlight = true;
+    renderSyncStatus();
     try {
       if (initialSyncNeeded) {
         // Confirm that the backend is reachable before attempting a fresh
@@ -646,7 +690,10 @@
       const differs = await remoteDiffersFromLocal();
       if (!Object.keys(pending).length && !Object.keys(inFlightPushes).length) syncError = false;
       renderSyncStatus();
-      if (!differs) return;
+      if (!differs) {
+        if (!Object.keys(pending).length && !Object.keys(inFlightPushes).length) lastConfirmedSyncAt = Date.now();
+        return;
+      }
       // ここで一度差分ありと出ても即リロードしない: 直前のawaitPendingPushes
       // でこのタブのpushは確実に完了させているとはいえ、pull自体が読み取り
       // 用の別リクエストである以上、サーバー側の反映タイミング次第で
@@ -702,13 +749,13 @@
     if (session || authChecking || !syncError || !client) return;
     authChecking = true;
     renderSyncStatus();
-    getSessionWithTimeout().then((newSession) => {
+    return getSessionWithTimeout().then((newSession) => {
       if (session) return; // a newer auth event already handled this
       session = newSession;
       syncError = false;
       if (session) {
         initialSyncNeeded = true;
-        checkForRemoteUpdates();
+        return checkForRemoteUpdates();
       }
     }).catch((err) => {
       log("session retry failed", err);
@@ -738,6 +785,7 @@
       const previousUser = session && session.user.id;
       const nextUser = newSession && newSession.user.id;
       session = newSession;
+      if (previousUser !== nextUser) lastConfirmedSyncAt = null;
       if (nextUser && nextUser !== previousUser) {
         initialSyncNeeded = true;
         syncError = false;
@@ -803,13 +851,38 @@
         lastMarkedJson[syncKey] = json;
       }
       markEdited(syncKey);
-      pending[syncKey] = value;
+      // Copy the saved JSON, not a live object that subsequent UI edits can mutate.
+      pending[syncKey] = json === undefined ? value : JSON.parse(json);
       schedulePush(syncKey);
       renderSyncStatus();
     },
     // 「編集した数」カウンター用 — captureUndoSnapshot()から呼ばれる。
     // サインインの有無を問わず有効(configuredであれば動く)。
     recordEdit,
+    // Same guarded path as the periodic/background check; no new writes
+    // unless an edit was already queued (or initial sync is required).
+    syncNow() {
+      if (session) return checkForRemoteUpdates();
+      return retrySessionCheck();
+    },
+    // Offline emergency copy. This explicitly describes the device, not
+    // the cloud account; no network call or localStorage change.
+    deviceArchive() {
+      const records = [];
+      for (const [key, localKey] of Object.entries(LOCAL_KEY_MAP)) {
+        const raw = localStorage.getItem(localKey);
+        if (raw === null) continue;
+        try {
+          records.push({ key, value: JSON.parse(raw) });
+        } catch {
+          // Keep malformed bytes too, rather than silently dropping them.
+          records.push({ key, raw, parseError: true });
+        }
+      }
+      if (!records.length) return null;
+      return JSON.stringify({ format: "schedule-for-singletask-recovery", version: 1,
+        source: "device-local", exportedAt: new Date().toISOString(), records }, null, 2);
+    },
     // 設定ページ「開発者用」パネル用: 匿名のdevice_statsを全件取得する。
     // device_stats自体は匿名(auth不要)のテーブルなので、サインインして
     // いなくても(client自体さえ生成されていれば)動く。個人情報を含まない
@@ -997,5 +1070,7 @@
       else retrySessionCheck();
     }
   });
+  window.addEventListener("online", () => window.AppSync.syncNow());
+  document.getElementById("syncRetryBtn")?.addEventListener("click", () => window.AppSync.syncNow());
   window.addEventListener("beforeunload", flushAll);
 })();

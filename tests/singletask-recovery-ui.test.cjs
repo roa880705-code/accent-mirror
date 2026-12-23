@@ -16,13 +16,13 @@ class El {
 }
 const all=(el,tag)=> (el.tag===tag?[el]:[]).concat(el.children.flatMap(c=>all(c,tag)));
 function harness(){
-  const root=new El('div'),body=new El('body'), downloads=[],revoked=[];
+  const root=new El('div'),body=new El('body'),deviceBtn=new El('button'),deviceMessage=new El('p'), downloads=[],revoked=[];
   const appSync={recoveryArchive:(p,source)=>JSON.stringify({source,records:source==='snapshot'?p.rows:p.currentRows}),conflictArchive:()=>null};
-  const sandbox={snapshotDetail:root,window:{AppSync:appSync},document:{createElement:tag=>new El(tag),body},
-    Blob,URL:{createObjectURL:blob=>{downloads.push(blob);return 'blob:test';},revokeObjectURL:url=>revoked.push(url)},setTimeout:fn=>fn(),Intl,Date};
+  const sandbox={snapshotDetail:root,window:{AppSync:appSync},document:{createElement:tag=>new El(tag),getElementById:id=>({deviceBackupBtn:deviceBtn,deviceBackupMessage:deviceMessage})[id]||null,body},
+    Blob,URL:{createObjectURL:blob=>{downloads.push(blob);return 'blob:test';},revokeObjectURL:url=>revoked.push(url)},setTimeout:fn=>fn(),Intl,Date,todayStr:()=> '2026-12-24'};
   const a=source.indexOf('  const SNAPSHOT_KEY_LABELS ='); const b=source.indexOf('  async function loadSnapshotDetail(',a);
   assert(a>=0&&b>a);vm.runInNewContext(source.slice(a,b),sandbox);
-  return {root,body,downloads,revoked,sandbox,appSync};
+  return {root,body,deviceBtn,deviceMessage,downloads,revoked,sandbox,appSync};
 }
 const fixture={snapshotDate:'2026-12-24',comparedAt:'2026-12-24T01:00:00Z',rows:[{key:'plans:v1',value:[{name:'以前の予定'}],captured_at:'2026-12-23T21:48:00Z'}],currentRows:[{key:'plans:v1',value:[{name:'現在の予定'}]}],changes:[{key:'plans:v1',status:'changed'}]};
 test('recovery UI shows capture time, difference and two explicit download controls; opening is read-only',async()=>{
@@ -42,4 +42,17 @@ test('archive unavailable after account change is not downloaded',()=>{
   const h=harness();h.sandbox.renderSnapshotDetail(fixture);h.appSync.recoveryArchive=()=>null;
   all(h.root,'button')[0].click();assert.equal(h.downloads.length,0);
   assert.ok(all(h.root,'p').some(e=>e.textContent.includes('データを取得できません')));
+});
+
+test('device backup button downloads without needing the cloud, then displays a clear result',async()=>{
+  const h=harness();
+  h.appSync.deviceArchive=()=>JSON.stringify({source:'device-local',records:[{key:'plans:v1',value:['test']}]});
+  h.deviceBtn.click();
+  assert.equal(h.downloads.length,1);
+  assert.equal(JSON.parse(await h.downloads[0].text()).source,'device-local');
+  assert.match(h.deviceMessage.textContent,/保存を開始/);
+  h.appSync.deviceArchive=()=>null;
+  h.deviceBtn.click();
+  assert.equal(h.downloads.length,1);
+  assert.match(h.deviceMessage.textContent,/データがありません/);
 });
