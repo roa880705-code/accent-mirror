@@ -3,6 +3,7 @@ const express = require("express");
 const path = require("path");
 const { createValidationAccess } = require("./src/services/validationAccess");
 const { createValidationLogStore } = require("./src/services/validationLogStore");
+const { createMirrorVoiceComparison } = require("./src/services/mirrorVoiceComparisonService");
 const { contrastSets, getContrastSet, STORY_STAGES } = require("./src/config/contrastSets");
 const { analyzeAzureRaw } = require("./src/services/contrastAnalysisService");
 const { assessPronunciationFromWav, recognizeEnglishFromWav, assertAzureConfig } = require("./src/services/azurePronunciationService");
@@ -294,6 +295,30 @@ app.post("/api/model-voice", async (req, res) => {
   } catch (e) {
     console.error("[model-voice] request failed entirely:", String(e.message || e));
     res.status(e.statusCode || 500).json({ error: "Model voice failed", detail: String(e.message || e) });
+  }
+});
+
+// Lab-only provider comparison; ordinary practice continues to use /api/mirror-voice.
+const comparisonService = createMirrorVoiceComparison({
+  azureSpeech: (plan, voice) => synthesizeJapaneseSpeech({
+    text: plan.transcript, voice, rate: plan.rate, pitch: plan.pitch,
+    pausePattern: plan.pausePattern, style: process.env.MIRROR_TTS_STYLE || deliveryForProfile(plan.profile).style,
+    styleDegree: plan.styleDegree, voiceScript: {version:"timeline-voice-0.1",segments:plan.segments}
+  })
+});
+app.get("/api/lab/voice-comparison", validationAccess.requireAccess, (_req,res) => {
+  res.json(comparisonService.status());
+});
+app.post("/api/lab/voice-comparison", validationAccess.requireAccess, async (req,res) => {
+  if (!req.is("application/json")) return res.status(415).json({error:"JSON required"});
+  try {
+    const result = await comparisonService.generate(req.body);
+    res.setHeader("Content-Type", result.contentType);
+    res.setHeader("X-Accent-Mirror-Comparison", encodeURIComponent(JSON.stringify(result.metadata)));
+    res.send(result.audio);
+  } catch (error) {
+    const status = error.statusCode || 500;
+    res.status(status).json({error:status === 500 ? "比較音声の生成に失敗しました。" : error.message});
   }
 });
 
