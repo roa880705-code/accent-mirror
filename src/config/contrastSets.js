@@ -1,3 +1,5 @@
+const { COULD_HELP_ME } = require("./mirrorTranslations");
+
 const politeRequestQuestionIntonation = {
   sentenceType: "polite_request_question",
   expectedFinalContour: "moderate_rise",
@@ -376,7 +378,7 @@ const contrastSets = [
 
 // 検証専用。既存の意味辞書が扱える英文を使用し、一般学習の一覧には混ぜない。
 contrastSets.push(
-  { id: "lab-could", labOnly: true, label: "母音追加・カタカナ英語", text: "Could you help me?", critical: ["could", "help"], intonationTarget: politeRequestQuestionIntonation, focus: "could だけに母音を足す／help の母音を増やす。子音欠落に変換しない", japanese: "手伝ってもらえますか？" },
+  { id: "lab-could", labOnly: true, label: "母音追加・カタカナ英語", text: "Could you help me?", critical: ["could", "help"], intonationTarget: politeRequestQuestionIntonation, focus: "could・help の母音追加と、me の局所的な癖を比較する。", japanese: COULD_HELP_ME.japanese, mirrorJapanese: COULD_HELP_ME.mirrorJapanese },
   { id: "lab-help", labOnly: true, label: "子音の弱化・脱落", text: "Please help me.", critical: ["please", "help"], intonationTarget: neutralStatementIntonation, focus: "help の末尾など一箇所だけ子音を弱くする", japanese: "手伝ってください。" },
   { id: "lab-love", labOnly: true, label: "不明瞭さ・感情", text: "I love you so much.", critical: ["love", "much"], intonationTarget: neutralStatementIntonation, focus: "もごもごした発音と自然な発音を対照にする", japanese: "あなたのことが本当に大好きです。" },
   { id: "lab-live", labOnly: true, label: "母音の音質・長短（live）", text: "I live here.", critical: ["live"], intonationTarget: neutralStatementIntonation, focus: "live の短い母音と伸ばした母音の違いを試す", japanese: "私はここに住んでいます。" },

@@ -34,7 +34,7 @@ function render(){
   $("pattern").value=prev;
   const jp=$("kind").value==="japanese";
   $("phrase").textContent=jp?state.reference.japanese:state.reference.english;
-  $("translation").textContent=jp?"元の英文： "+state.reference.english:"日本語訳： "+state.reference.japanese;
+  $("translation").textContent=jp?"元の英文： "+state.reference.english:"ミラー用和訳： "+state.reference.japanese;
   $("instruction").textContent=jp?"対応する英語録音を聴き、同じ種類・位置・程度の違和感がこの日本語訳に出るように発音してください。":"対象："+p.location+"。"+p.instruction;
   $("pairArea").hidden=!jp;
   const oldPair=$("pair").value, corresponding=takes().filter(r=>r.kind==="english");
@@ -45,7 +45,7 @@ function render(){
   for(const r of takes()){
     const item=document.createElement("div");item.className="take";
     const meta=document.createElement("div");meta.className="meta";meta.textContent=(r.kind==="english"?"英語":"理想の日本語")+" ／ "+fmtDate(r.createdAt)+" ／ "+(r.durationMs/1000).toFixed(1)+"秒";
-    const note=document.createElement("p");note.className="muted";note.textContent=r.note||"";
+    const note=document.createElement("p");note.className="muted";note.textContent=(r.kind==="japanese" ? "録音時の訳文："+(r.reference?.japanese || "不明")+"　" : "")+(r.note||"");
     if(r.pairId){const pair=state.recordings.find(x=>x.id===r.pairId);note.textContent+="（対応する英語："+(pair?fmtDate(pair.createdAt):"不明")+"）";}
     const audio=document.createElement("audio");audio.controls=true;audio.preload="none";audio.src=API+"/"+r.id+"/audio";audio.setAttribute("playsinline","");
     const row=document.createElement("div");row.className="row";const del=document.createElement("button");del.className="danger";del.textContent="削除";del.onclick=async()=>{if(!confirm("この録音を削除しますか？"))return;busy=true;controls();try{await request(API+"/"+r.id,{method:"DELETE"});await refresh();status("削除しました。");}catch(e){status(e.message);}finally{busy=false;controls();}};
@@ -120,7 +120,7 @@ $("record").onclick=async()=>{
     ctx=new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
     stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
     const source=ctx.createMediaStreamSource(stream),processor=ctx.createScriptProcessor(4096,1,1),chunks=[];
-    const meta={patternId:pattern().id,kind:$("kind").value,pairId:$("kind").value==="japanese"?$("pair").value:null,note:$("note").value.trim()};
+    const meta={patternId:pattern().id,kind:$("kind").value,pairId:$("kind").value==="japanese"?$("pair").value:null,note:$("note").value.trim(),referenceJapanese:state.reference.japanese};
     recorder={ctx,stream,source,processor,chunks,meta};
     processor.onaudioprocess=e=>chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
     source.connect(processor);processor.connect(ctx.destination);timer=setTimeout(stop,30000);status("録音中です。読み終えたら「録音を停止」を押してください。");

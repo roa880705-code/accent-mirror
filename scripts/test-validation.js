@@ -126,3 +126,19 @@ test("Lab evaluations distinguish missing detection, wrong transfer, and incompl
   assert.equal(vm.runInContext('setMatchesMode({labOnly:true},"drill")',context),false);
   assert.equal(vm.runInContext('setMatchesMode({labOnly:true},"lab")',context),true);
 });
+
+test("Lab model playback uses the explicit mirror translation before recording", async () => {
+  const {getContrastSet}=require("../src/config/contrastSets");
+  const script=(await fs.readFile(path.join(__dirname,"../public/app.js"),"utf8")).split('$("startStoryModeButton").onclick')[0];
+  const nodes=new Map(), requests=[];
+  const dom={getElementById(id){ if(!nodes.has(id))nodes.set(id,{value:"",textContent:"",getAttribute(){return null;},play:async()=>{},classList:{remove(){},toggle(){}}}); return nodes.get(id); }};
+  const context=vm.createContext({document:dom,console,URL:{createObjectURL:()=>"blob:synthetic-test"},setTimeout:()=>1,clearTimeout(){},localStorage:{getItem:()=>null,setItem(){}},fetch:async(url,opts)=>{requests.push({url,body:JSON.parse(opts.body)});return {ok:true,blob:async()=>({})};}});
+  vm.runInContext(script,context);
+  context.testSet=getContrastSet("lab-could");
+  await vm.runInContext(`renderLabControls=()=>{}; practiceViewMode="lab"; validationAuthenticated=true; contrastSets=[testSet]; playModelMirrorVoice()`,context);
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].url,"/api/mirror-voice");
+  assert.equal(requests[0].body.voiceText,"私を手伝ってもらえますか？");
+  assert.equal(requests[0].body.source,"model-japanese-mirror");
+  assert.equal(vm.runInContext("labModelSource",context),"azure");
+});
