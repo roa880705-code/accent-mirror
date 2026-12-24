@@ -54,13 +54,44 @@ function render(){
   }
   controls();
 }
+const SHARE=API+"/share";
+let shareBusy=false;
+function clearShareCode(){$("shareCode").value="";$("shareResult").hidden=true;}
+async function refreshShare(){
+  try{
+    const info=await (await request(SHARE)).json();
+    $("shareStatus").textContent=info.active?"共有中・期限："+fmtDate(info.expiresAt):"共有していません。";
+    $("revokeShare").disabled=!info.active||shareBusy;
+    if(!info.active)clearShareCode();
+  }catch(e){$("shareStatus").textContent="共有状態を確認できません："+e.message;}
+}
+$("issueShare").onclick=async()=>{
+  if(shareBusy||busy||recorder||draft)return;
+  if(!confirm("現在と今後24時間の収集録音・メモを、コードを知る相手に読み取り専用で許可しますか？発行済みのコードは無効になります。"))return;
+  shareBusy=true;$("issueShare").disabled=true;$("revokeShare").disabled=true;clearShareCode();
+  try{
+    const grant=await (await request(SHARE,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({consent:"read-corpus-24h"})})).json();
+    $("shareCode").value=grant.code;$("shareResult").hidden=false;
+    $("shareStatus").textContent="共有中・期限："+fmtDate(grant.expiresAt);$("shareCode").select();
+  }catch(e){$("shareStatus").textContent=e.message;}
+  finally{shareBusy=false;$("issueShare").disabled=false;await refreshShare();}
+};
+$("revokeShare").onclick=async()=>{
+  if(shareBusy||busy||recorder||draft)return;shareBusy=true;$("issueShare").disabled=true;$("revokeShare").disabled=true;
+  try{await request(SHARE,{method:"DELETE"});clearShareCode();}catch(e){$("shareStatus").textContent=e.message;}
+  finally{shareBusy=false;$("issueShare").disabled=false;await refreshShare();}
+};
+$("copyShare").onclick=async()=>{
+  const input=$("shareCode");if(!input.value)return;
+  try{await navigator.clipboard.writeText(input.value);$("copyShare").textContent="コピーしました";}catch{input.focus();input.select();$("copyShare").textContent="選択済み。コピーしてください。";}
+};
 async function refresh(initial=false){
   const previous=$("pattern").value;
   state=await (await request(API)).json();
   $("pattern").replaceChildren(...state.patterns.map(p=>option(p.id,p.label)));
   const done=new Set(state.recordings.filter(r=>r.kind==="english").map(r=>r.patternId));
   $("pattern").value=state.patterns.some(p=>p.id===previous)&&!initial?previous:state.patterns.find(p=>!done.has(p.id))?.id||state.patterns[0].id;
-  $("auth").hidden=true;$("content").hidden=false;render();
+  $("auth").hidden=true;$("content").hidden=false;render();void refreshShare();
 }
 async function init(){try{const s=await (await request("/api/validation-session")).json();if(s.authenticated)await refresh(true);else $("authStatus").textContent=s.configured?"既存の検証ログと同じ管理キーを使用します。":"管理キーがサーバーに設定されていません。";}catch(e){$("authStatus").textContent=e.message;}}
 $("login").onsubmit=async e=>{e.preventDefault();const key=$("key").value;$("key").value="";try{await request("/api/validation-session",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({key})});if(draft){$("auth").hidden=true;status("接続しました。保存を再試行してください。");}else await refresh(!state);}catch(e){$("authStatus").textContent=e.message;}};

@@ -94,6 +94,7 @@ function installRecordingCorpusRoutes(app,express,access,dir){
   void reportReceipt("startup");
   app.use(base,access.requireAccess);
   const route=fn=>async(req,res)=>{try{await fn(req,res);}catch(e){if(!e.status)console.error("Recording corpus operation failed:",e.code||e.name);res.status(e.status||500).json({error:e.status?e.message:"録音データの処理に失敗しました。"});}};
+  require("./recordingCorpusShare").installCorpusShareRoutes(app,access,route,store,dir);
   app.get(base,route(async(_req,res)=>res.json(await store.snapshot())));
   app.get(base+"/:id",route(async(req,res)=>res.json(await store.get(req.params.id))));
   app.get(base+"/:id/audio",route(async(req,res)=>res.type("audio/wav").send(await store.audio(req.params.id))));
