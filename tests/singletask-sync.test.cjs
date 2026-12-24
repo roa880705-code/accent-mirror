@@ -6,6 +6,7 @@ const vm = require('node:vm');
 
 const appPath = process.env.SYNC_FILE || path.join(__dirname, '..', 'todo-stopwatch', 'sync.js');
 const source = fs.readFileSync(appPath, 'utf8');
+const generationPrefix = (user, generation) => 'todoStopwatch:profile:v2:account:'+encodeURIComponent(user.user.id)+':generation:'+generation+':';
 const ACCOUNT = { user: { id: 'test-account', email: 'test@example.invalid' } };
 const KEY = 'plans:v1';
 const LOCAL = 'todoStopwatch:' + KEY;
@@ -21,7 +22,7 @@ const deferred = () => {
   return { resolve, promise };
 };
 
-function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOUNT, readErrors = [], writeErrors = [], firstRead = null, sessionError = null, snapshots = [], snapshotPageSize = 1000, snapshotFailPage = 0, beforeWrite = null, failConflictSave = false, rawLocal = false, initialized = true, signOutError = null, sharedStorage = null } = {}) {
+function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOUNT, readErrors = [], writeErrors = [], firstRead = null, sessionError = null, snapshots = [], snapshotPageSize = 1000, snapshotFailPage = 0, beforeWrite = null, failConflictSave = false, rawLocal = false, initialized = true, signOutError = null, sharedStorage = null, generationProtocol = false, generationState = {value:"0"}, rpcReadErrors = [], beforeRpcWrite = null } = {}) {
   let now = 1798000000000;
   let idCounter = 1;
   let authHandler;
@@ -29,6 +30,7 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
   let reads = 0;
   let snapshotReads = 0;
   const writes = [];
+  const rpcWrites = [];
   const remoteRows = sharedRemote || new Map(remote.map(r => [r.key, r]));
   // Existing logical fixture data represents a previously initialized
   // profile. New account/legacy tests can use exact physical storage.
@@ -43,6 +45,8 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
   const retry = { hidden: true, disabled: false, addEventListener(event, fn) { listeners.set('retry:'+event, fn); } };
   const signButton = { hidden: true, disabled: false, textContent: '' };
   const localStorage = {
+    get length(){return localRows.size;},
+    key: index => [...localRows.keys()][index] ?? null,
     getItem: key => localRows.has(key) ? localRows.get(key) : null,
     setItem: (key,value) => {
       if (failConflictSave && key.startsWith('todoStopwatch:syncConflicts:')) throw new Error('quota exceeded');
@@ -63,6 +67,23 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
     static now() { return now; }
   }
   const client = {
+    async rpc(name, args) {
+      assert.ok(generationProtocol);
+      if (name === 'singletask_read_v2') {
+        reads++;
+        const error=rpcReadErrors.shift();
+        if (error) return {error,data:null};
+        return {error:null,data:{generation:generationState.value,rows:JSON.parse(JSON.stringify([...remoteRows.values()]))}};
+      }
+      assert.equal(name,'singletask_write_v2');
+      rpcWrites.push(JSON.parse(JSON.stringify(args)));
+      if (beforeRpcWrite) await beforeRpcWrite(args,remoteRows,generationState);
+      if (args.p_generation !== generationState.value) return {error:null,data:{status:'stale-generation',generation:generationState.value}};
+      const existing=remoteRows.get(args.p_key);
+      if (args.p_expected_updated_at !== (existing?.updated_at ?? null)) return {error:null,data:{status:'conflict',generation:generationState.value}};
+      remoteRows.set(args.p_key,{key:args.p_key,value:args.p_value,updated_at:new Date(now).toISOString()});
+      return {error:null,data:{status:'written',generation:generationState.value}};
+    },
     auth: {
       getSession: async () => sessionError
         ? { data: { session: null }, error: sessionError }
@@ -144,11 +165,11 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
     setInterval: (fn,delay) => { const id=idCounter++; intervals.set(id,{fn,delay}); return id; },
     clearInterval: id => intervals.delete(id),
   });
-  vm.runInContext(source, context, { filename: appPath });
+  vm.runInContext(generationProtocol?source.replace("const SYNC_GENERATION_PROTOCOL = false;","const SYNC_GENERATION_PROTOCOL = true;"):source, context, { filename: appPath });
   const drain = async () => { for (let i=0;i<20;i++) await Promise.resolve(); };
   return {
     status, badge, retry, signButton, gate,gateStatus,classes,listeners,
-    localStorage:window.AppDataStorage, rawStorage:localStorage, document, window, writes, timers, intervals,
+    localStorage:window.AppDataStorage, rawStorage:localStorage, document, window, writes, rpcWrites, timers, intervals,
     get reads(){ return reads; }, get reloads(){ return reloads; },
     get snapshotReads(){ return snapshotReads; },
     ready: () => window.AppSyncReady,
@@ -729,4 +750,148 @@ test('preparation refuses an old account preview or a fresh read error',async()=
   assert.equal(h.window.AppSync.recoveryPlan(preview),null);
   assert.equal((await h.window.AppSync.prepareRecovery(preview)).status,'unavailable');
   assert.equal(h.writes.length,0);
+});
+
+test('V2 generation boot creates a fresh isolated profile, never seeds previous-version local data',async()=>{
+  const storage=new Map([[prefix(ACCOUNT)+LOCAL,JSON.stringify(['previous version'])],[prefix(ACCOUNT_B)+LOCAL,JSON.stringify(['other user'])]]);
+  const h=harness({generationProtocol:true,sharedStorage:storage,remote:[row(['cloud'])]});
+  await h.ready();
+  const g= generationPrefix(ACCOUNT,'0');
+  assert.equal(storage.get(g+LOCAL),'["cloud"]');
+  assert.equal(storage.get(g+'initialized'),'1');
+  assert.equal(storage.get(prefix(ACCOUNT)+LOCAL),'["previous version"]');
+  assert.equal(h.rpcWrites.length,0);
+  const archive=JSON.parse(h.window.AppSync.previousGenerationArchive());
+  assert.equal(archive.profiles[0].generation,'before-generation-protocol');
+  assert.ok(!JSON.stringify(archive).includes('other user'));
+  h.edit(['approved edit']);
+  await h.runTimeout(8000);
+  assert.equal(h.writes.length,0);
+  assert.equal(h.rpcWrites.length,1);
+  assert.equal(h.rpcWrites[0].p_generation,'0');
+  assert.equal(h.rpcWrites[0].p_expected_updated_at,old);
+});
+
+test('V2 detects restore before send, never merges old notes or sends stale tasks',async()=>{
+  const generationState={value:'0'},remote=new Map([[KEY,row(['original'])],['dailyNotes:v1',row({day:'before'},'dailyNotes:v1')]]);
+  const h=harness({generationProtocol:true,generationState,sharedRemote:remote});
+  await h.ready();
+  h.edit({day:'offline note'},'dailyNotes:v1');
+  h.edit(['old tasks']);
+  generationState.value='1';remote.set(KEY,row(['restored']));remote.set('dailyNotes:v1',row({day:'restored'},'dailyNotes:v1'));
+  await h.runTimeout(8000);
+  assert.equal(h.rpcWrites.length,0);assert.equal(h.writes.length,0);
+  assert.ok(h.gate.hidden===false);assert.match(h.gateStatus.textContent,/復元/);
+  assert.deepEqual(remote.get('dailyNotes:v1').value,{day:'restored'});
+  assert.equal(h.rawStorage.getItem(generationPrefix(ACCOUNT,'0')+'todoStopwatch:dailyNotes:v1'),'{"day":"offline note"}');
+});
+
+test('V2 server rejects a restoration that races between reading and sending',async()=>{
+  const generationState={value:'0'},remote=new Map([[KEY,row(['old'])]]);
+  const h=harness({generationProtocol:true,sharedRemote:remote,generationState,beforeRpcWrite:async(args,rows,state)=>{
+    assert.equal(args.p_generation,'0');state.value='1';rows.set(KEY,row(['restored']));
+  }});
+  await h.ready();
+  h.edit(['stale edit']);await h.runTimeout(8000);
+  assert.equal(h.rpcWrites.length,1);
+  assert.equal(h.writes.length,0);
+  assert.deepEqual(remote.get(KEY).value,['restored']);
+  assert.equal(h.rawStorage.getItem(generationPrefix(ACCOUNT,'0')+LOCAL),'["stale edit"]');
+  assert.equal(h.gate.hidden,false);
+});
+
+test('V2 same-browser old document cannot overwrite the new generation storage even through automatic saves',async()=>{
+  const generationState={value:'0'},remote=new Map([[KEY,row(['before'])]]),storage=new Map();
+  const oldTab=harness({generationProtocol:true,generationState,sharedRemote:remote,sharedStorage:storage});
+  await oldTab.ready();
+  oldTab.edit(['old unsent']);
+  generationState.value='1';remote.set(KEY,row(['restored']));
+  const newTab=harness({generationProtocol:true,generationState,sharedRemote:remote,sharedStorage:storage});
+  await newTab.ready();
+  assert.equal(storage.get(generationPrefix(ACCOUNT,'1')+LOCAL),'["restored"]');
+  oldTab.edit(['late automatic save']);
+  await oldTab.runTimeout(8000);
+  assert.equal(oldTab.rpcWrites.length,0);
+  assert.equal(storage.get(generationPrefix(ACCOUNT,'1')+LOCAL),'["restored"]');
+  assert.equal(storage.get(generationPrefix(ACCOUNT,'0')+LOCAL),'["late automatic save"]');
+  const archive=JSON.parse(newTab.window.AppSync.previousGenerationArchive());
+  assert.equal(archive.currentGeneration,'1');
+  assert.deepEqual(archive.profiles.find(p=>p.generation==='0').records[0].value,['late automatic save']);
+  await newTab.tick();
+  assert.equal(newTab.rpcWrites.length,0);
+});
+
+test('V2 boot while offline uses only an initialized observed generation and does not send or fall back',async()=>{
+  const g=generationPrefix(ACCOUNT,'2'),storage=new Map([[g+'observed','1'],[g+'initialized','1'],[g+LOCAL,'["cached"]']]);
+  const h=harness({generationProtocol:true,generationState:{value:'2'},sharedStorage:storage,rpcReadErrors:[new Error('offline')]});
+  await h.ready();
+  assert.equal(h.window.AppDataStorage.openView(),true);
+  assert.equal(h.localStorage.getItem(LOCAL),'["cached"]');
+  h.edit(['offline edit']);
+  assert.equal(h.rpcWrites.length,0);assert.equal(h.writes.length,0);
+  assert.equal(storage.get(g+LOCAL),'["offline edit"]');
+});
+
+test('V2 uninitialized observed newer generation blocks using a legacy or old-generation profile offline',async()=>{
+  const oldG=generationPrefix(ACCOUNT,'0'),newG=generationPrefix(ACCOUNT,'1');
+  const storage=new Map([[oldG+'observed','1'],[oldG+'initialized','1'],[oldG+LOCAL,'["old"]'],[newG+'observed','1'],[prefix(ACCOUNT)+LOCAL,'["legacy"]']]);
+  const h=harness({generationProtocol:true,sharedStorage:storage,rpcReadErrors:[new Error('RPC missing or offline')]});
+  await h.ready();
+  assert.equal(h.window.AppDataStorage.openView(),false);
+  assert.equal(h.writes.length,0);assert.equal(h.rpcWrites.length,0);
+  assert.equal(storage.get(oldG+LOCAL),'["old"]');
+});
+
+test('V2 older read response cannot regress a newer observed generation',async()=>{
+  const g=generationPrefix(ACCOUNT,'3'),storage=new Map([[g+'observed','1'],[g+'initialized','1'],[g+LOCAL,'["newer"]']]);
+  const h=harness({generationProtocol:true,generationState:{value:'2'},sharedStorage:storage,remote:[row(['outdated'])]});
+  await h.ready();
+  assert.equal(h.window.AppDataStorage.openView(),true);
+  assert.equal(h.localStorage.getItem(LOCAL),'["newer"]');
+  assert.equal(storage.get(generationPrefix(ACCOUNT,'2')+LOCAL),undefined);
+  assert.equal(h.rpcWrites.length,0);
+});
+
+test('V2 row version races still reject writes within the same generation',async()=>{
+  const remote=new Map([[KEY,row(['before'])]]);
+  const h=harness({generationProtocol:true,sharedRemote:remote,beforeRpcWrite:async(args,rows)=>rows.set(KEY,{...row(['concurrent']),updated_at:'2026-12-24T12:00:00Z'})});
+  await h.ready();
+  h.edit(['my edit']);await h.runTimeout(8000);
+  assert.equal(h.rpcWrites.length,1);assert.equal(h.writes.length,0);
+  assert.deepEqual(remote.get(KEY).value,['concurrent']);
+  assert.equal(h.localStorage.getItem(LOCAL),'["my edit"]');
+  assert.equal(h.gate.hidden,true);
+  assert.ok(JSON.parse(h.localStorage.getItem(META))[KEY].conflictPending);
+});
+
+test('V2 previous generation archive is restricted to the authenticated account and unavailable after sign-out',async()=>{
+  const own=generationPrefix(ACCOUNT,'0'),other=generationPrefix(ACCOUNT_B,'0');
+  const storage=new Map([[own+LOCAL,'["mine"]'],[other+LOCAL,'["not mine"]']]);
+  const h=harness({generationProtocol:true,sharedStorage:storage,generationState:{value:'1'},remote:[row(['current'])]});
+  await h.ready();
+  const archive=h.window.AppSync.previousGenerationArchive();
+  assert.ok(archive.includes('"mine"'));assert.ok(!archive.includes('not mine'));
+  h.auth('SIGNED_OUT',null);
+  assert.equal(h.window.AppSync.previousGenerationArchive(),null);
+});
+
+test('V2 idle device detects generation change on background refresh, with no write required',async()=>{
+  const state={value:'0'},remote=new Map([[KEY,row(['old'])]]);
+  const h=harness({generationProtocol:true,generationState:state,sharedRemote:remote});
+  await h.ready();
+  state.value='1';remote.set(KEY,row(['restored']));
+  await h.tick();
+  assert.equal(h.gate.hidden,false);
+  assert.equal(h.rpcWrites.length,0);assert.equal(h.writes.length,0);
+  assert.equal(h.rawStorage.getItem(generationPrefix(ACCOUNT,'0')+LOCAL),'["old"]');
+});
+
+test('V2 RPC write failure retains local edit and never attempts a direct write',async()=>{
+  const h=harness({generationProtocol:true,remote:[row(['cloud'])],beforeRpcWrite:async()=>{throw new Error('RPC unavailable');}});
+  await h.ready();
+  h.edit(['local edit']);await h.runTimeout(8000);
+  assert.equal(h.rpcWrites.length,1);assert.equal(h.writes.length,0);
+  assert.equal(h.localStorage.getItem(LOCAL),'["local edit"]');
+  assert.ok(JSON.parse(h.localStorage.getItem(META))[KEY].editedAt);
+  assert.match(h.status.textContent,/接続できません/);
 });

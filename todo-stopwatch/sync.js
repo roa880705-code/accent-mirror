@@ -12,6 +12,9 @@
 
   // Maps the sync table's "key" column to the localStorage key script.js
   // already reads/writes, so no other file needs to know both names.
+  // Development-only until the database RPCs and cutover are verified
+  // with disposable data. Never silently fall back to direct table writes.
+  const SYNC_GENERATION_PROTOCOL = false;
   const LOCAL_KEY_MAP = {
     "v6": "todoStopwatch:v6",
     "history:v1": "todoStopwatch:history:v1",
@@ -88,6 +91,8 @@
   // save from an old UI to a newly signed-in account. Legacy keys have no
   // trustworthy owner, so they remain untouched (including unsent edits).
   const PROFILE_PREFIX = "todoStopwatch:profile:v1:";
+  const GENERATION_PREFIX = "todoStopwatch:profile:v2:account:";
+  let scopeGeneration = null;
   const PROFILE_KEYS = new Set([...Object.values(LOCAL_KEY_MAP), SYNC_META_KEY,
     "todoStopwatch:timetableVisible:v1"]);
   let scopeChosen = false;
@@ -108,8 +113,60 @@
     return true;
   }
 
+  function validGeneration(value) {
+    return typeof value === "string" && /^(0|[1-9]\d{0,18})$/.test(value) &&
+      BigInt(value) <= 9223372036854775807n;
+  }
+
+  function generationAccountPrefix() {
+    if (!scopeUserId) throw new Error("No account for generation");
+    return GENERATION_PREFIX + encodeURIComponent(scopeUserId) + ":";
+  }
+
+  function generationStoragePrefix(generation) {
+    if (!validGeneration(generation)) throw new Error("Invalid sync generation");
+    return generationAccountPrefix() + "generation:" + generation + ":";
+  }
+
+  function cachedGeneration() {
+    // Distinct observed markers avoid a cross-tab read/modify/write race
+    // that could move a single "latest" pointer backwards.
+    const base = generationAccountPrefix() + "generation:";
+    let latest = null;
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (typeof key !== "string" || !key.startsWith(base) || !key.endsWith(":observed")) continue;
+      const value = key.slice(base.length, -":observed".length);
+      if (validGeneration(value) && (latest === null || BigInt(value) > BigInt(latest))) latest = value;
+    }
+    return latest;
+  }
+
+  function acceptCloudGeneration(generation) {
+    if (!validGeneration(generation)) throw new Error("Invalid cloud generation");
+    const cached = cachedGeneration();
+    if (cached !== null && BigInt(generation) < BigInt(cached)) {
+      if (scopeGeneration !== null && BigInt(scopeGeneration) < BigInt(cached)) {
+        requestAccountReload("別の画面で復元後のデータを確認しました。以前の端末データは保持します。");
+      }
+      throw new Error("Cloud response predates a known restoration");
+    }
+    if (cached === null || BigInt(generation) > BigInt(cached)) {
+      localStorage.setItem(generationStoragePrefix(generation) + "observed", "1");
+    }
+    if (scopeGeneration === null) {
+      scopeGeneration = generation;
+    } else if (scopeGeneration !== generation) {
+      // Keep all older data in its own storage namespace. Never assimilate
+      // a new generation into a document still holding old in-memory data.
+      requestAccountReload("クラウドで復元が行われました。以前の端末データを残したまま、新しいデータを読み込みます。");
+      throw new Error("Cloud generation changed");
+    }
+  }
+
   function profilePrefix() {
     if (!scopeChosen) throw new Error("Storage owner not established");
+    if (SYNC_GENERATION_PROTOCOL && scopeUserId) return generationStoragePrefix(scopeGeneration);
     return PROFILE_PREFIX + (scopeUserId ? "account:" + encodeURIComponent(scopeUserId) : "guest") + ":";
   }
 
@@ -147,13 +204,13 @@
     if (logout) logout.hidden = !session || scopeMismatch;
   }
 
-  function requestAccountReload() {
+  function requestAccountReload(message = "アカウントが変わりました。安全のため画面を切り替えています。") {
     // A new account or a sign-out is a security boundary, not a normal
     // background refresh. Hide the old DOM immediately, including modals.
     scopeMismatch = true;
     if (accountReloadQueued) return;
     accountReloadQueued = true;
-    showAccountGate("アカウントが変わりました。安全のため画面を切り替えています。");
+    showAccountGate(message);
     setTimeout(() => location.reload(), 0);
   }
 
@@ -252,10 +309,10 @@
     return { actions, invalid, incomplete };
   }
 
-  function readRecoveryDeviceRows() {
+  function readRecoveryDeviceRows(prefix = profilePrefix()) {
     const records = [];
     for (const [key, localKey] of Object.entries(LOCAL_KEY_MAP)) {
-      const raw = profileStorage.getItem(localKey);
+      const raw = localStorage.getItem(prefix + localKey);
       if (raw === null) continue;
       try { records.push({ key, value: JSON.parse(raw) }); }
       catch { records.push({ key, raw, parseError: true }); }
@@ -396,6 +453,11 @@
     if (!client || !accountMatchesScope() || value === undefined) return false;
     const userId = session.user.id;
     try {
+      const known = SYNC_GENERATION_PROTOCOL ? cachedGeneration() : null;
+      if (known !== null && scopeGeneration !== null && BigInt(known) > BigInt(scopeGeneration)) {
+        requestAccountReload("別の画面で復元後のデータを確認しました。以前の端末データは保持します。");
+        return false;
+      }
       const isMergeable = MERGEABLE_TEXT_KEYS.includes(syncKey);
       // pushする前に、サーバー側に既にこのpush(editedAtSnapshot時点の
       // 編集)より新しい内容が無いか確認する。タブがスリープ/バックグラウ
@@ -468,7 +530,23 @@
         value,
         updated_at: new Date(nextTime).toISOString(),
       };
-      if (existing) {
+      if (SYNC_GENERATION_PROTOCOL) {
+        const { data, error } = await client.rpc("singletask_write_v2", {
+          p_generation: scopeGeneration, p_key: syncKey, p_value: value,
+          p_expected_updated_at: existing ? existing.updated_at : null,
+        });
+        if (error) throw error;
+        if (!accountMatchesScope() || session.user.id !== userId) return false;
+        if (data?.status === "stale-generation") {
+          acceptCloudGeneration(data.generation); // records newer generation and gates old tab
+          throw new Error("Cloud rejected old generation");
+        }
+        if (data?.status === "conflict") {
+          markConflict(syncKey);
+          throw new Error("Concurrent cloud edit");
+        }
+        if (data?.status !== "written" || data.generation !== scopeGeneration) throw new Error("Invalid sync write response");
+      } else if (existing) {
         const { data, error } = await client.from("app_data").update(payload)
           .eq("user_id", userId).eq("key", syncKey).eq("updated_at", existing.updated_at)
           .select("key");
@@ -575,8 +653,13 @@
   // select().eq("user_id", …) mock used throughout the test suite.
   async function fetchAllRows() {
     if (!client || !accountMatchesScope()) throw new Error("Cloud account has changed");
-    const { data, error } = await client.from("app_data").select("key, value, updated_at").eq("user_id", session.user.id);
-    if (error) throw error;
+    const userId = session.user.id;
+    const result = SYNC_GENERATION_PROTOCOL
+      ? await client.rpc("singletask_read_v2")
+      : await client.from("app_data").select("key, value, updated_at").eq("user_id", userId);
+    if (result.error) throw result.error;
+    if (!accountMatchesScope() || session.user.id !== userId) throw new Error("Cloud account has changed");
+    const data = SYNC_GENERATION_PROTOCOL ? result.data?.rows : result.data;
     if (!Array.isArray(data)) throw new Error("Invalid cloud response");
     const out = Object.create(null);
     data.forEach((row) => {
@@ -584,6 +667,7 @@
           !Number.isFinite(new Date(row.updated_at).getTime()) || Object.prototype.hasOwnProperty.call(out, row.key)) throw new Error("Invalid cloud row");
       out[row.key] = { value: row.value, updated_at: row.updated_at };
     });
+    if (SYNC_GENERATION_PROTOCOL) acceptCloudGeneration(result.data.generation);
     return out;
   }
 
@@ -716,6 +800,16 @@
     } catch (err) {
       syncError = true;
       log("initial sync failed; local data retained", err);
+      // Offline boot may open only a previously initialized generation,
+      // never a legacy profile or an unverified/empty new generation.
+      if (SYNC_GENERATION_PROTOCOL && scopeGeneration === null && accountMatchesScope()) {
+        try {
+          const cached = cachedGeneration();
+          if (cached !== null && localStorage.getItem(generationStoragePrefix(cached) + "initialized") === "1") {
+            scopeGeneration = cached;
+          }
+        } catch (cacheError) { log("generation cache unavailable", cacheError); }
+      }
       return false;
     } finally {
       syncInFlight = null;
@@ -1046,6 +1140,31 @@
       return JSON.stringify({ format: "schedule-for-singletask-recovery", version: 1,
         source: "device-local", ...(scopeUserId ? { accountId: scopeUserId } : {}),
         exportedAt: new Date().toISOString(), records }, null, 2);
+    },
+    previousGenerationArchive() {
+      if (!SYNC_GENERATION_PROTOCOL || !accountMatchesScope() || scopeGeneration === null) return null;
+      const base = generationAccountPrefix() + "generation:";
+      const prefixes = new Map();
+      const legacy = PROFILE_PREFIX + "account:" + encodeURIComponent(scopeUserId) + ":";
+      prefixes.set(legacy, "before-generation-protocol");
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (typeof key !== "string" || !key.startsWith(base)) continue;
+        const generation = key.slice(base.length).split(":")[0];
+        if (!validGeneration(generation) || BigInt(generation) >= BigInt(scopeGeneration)) continue;
+        prefixes.set(generationStoragePrefix(generation), generation);
+      }
+      const profiles = [];
+      for (const [prefix, generation] of prefixes) {
+        const records = readRecoveryDeviceRows(prefix);
+        if (!records.length) continue;
+        const rawMeta = localStorage.getItem(prefix + SYNC_META_KEY);
+        profiles.push({ generation, records, syncMetadata: rawMeta });
+      }
+      if (!profiles.length) return null;
+      return JSON.stringify({ format: "schedule-for-singletask-recovery", version: 1,
+        source: "previous-device-generations", accountId: scopeUserId,
+        currentGeneration: scopeGeneration, exportedAt: new Date().toISOString(), profiles }, null, 2);
     },
     // 設定ページ「開発者用」パネル用: 匿名のdevice_statsを全件取得する。
     // device_stats自体は匿名(auth不要)のテーブルなので、サインインして

@@ -2359,13 +2359,22 @@
   function renderConflictPanel() {
     snapshotConflictPanel.innerHTML = "";
     snapshotConflictPanel.hidden = true;
-    if (!window.AppSync?.conflictArchive?.()) return;
+    const conflict = window.AppSync?.conflictArchive?.();
+    let prior = null;
+    try { prior = window.AppSync?.previousGenerationArchive?.(); } catch {}
+    if (!conflict && !prior) return;
     snapshotConflictPanel.hidden = false;
-    snapshotNote(snapshotConflictPanel, "別端末との競合で反映できなかった編集が、この端末に退避されています。必要に応じてファイルとして保存してください。");
     const message = document.createElement("p");
     message.className = "settings-section-note";
     message.setAttribute("role", "status");
-    snapshotConflictPanel.appendChild(recoveryDownloadButton("この端末の退避データを保存", () => window.AppSync.conflictArchive(), "singletask-device-conflicts.json", message));
+    if (conflict) {
+      snapshotNote(snapshotConflictPanel, "別端末との競合で反映できなかった編集が、この端末に退避されています。必要に応じてファイルとして保存してください。");
+      snapshotConflictPanel.appendChild(recoveryDownloadButton("この端末の退避データを保存", () => window.AppSync.conflictArchive(), "singletask-device-conflicts.json", message));
+    }
+    if (prior) {
+      snapshotNote(snapshotConflictPanel, "同期方式の更新や復元前の端末データが残っています。新しいクラウドに自動送信されることはありません。");
+      snapshotConflictPanel.appendChild(recoveryDownloadButton("以前の端末データを保存", () => window.AppSync.previousGenerationArchive(), "singletask-previous-device-data.json", message));
+    }
     snapshotConflictPanel.appendChild(message);
   }
 
