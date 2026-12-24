@@ -26,5 +26,7 @@ test('notice is accessible on first use and agrees with disabled collection and 
   assert.match(privacy,/ログアウトだけでは保存済みデータは削除されません/);
   assert.match(privacy,/アカウントやクラウドデータの一括削除は、現在のアプリ画面から直接実行できません/);
   assert.match(privacy,/新しい利用統計の収集は、開発版では停止/);
+  assert.match(privacy,/一般利用者による読み取り・書き込みを停止しました/);
+  assert.match(privacy,/既存の記録は削除しておらず/);
   assert.match(sync,/const USAGE_STATS_ENABLED = false;/);
 });
