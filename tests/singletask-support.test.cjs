@@ -17,9 +17,12 @@ function harness(writeText) {
   vm.runInNewContext(script,{document:{getElementById(id){return elements[id];}},navigator});
   return elements;
 }
-test('support is explicitly a non-submitting draft; all three paths link to it',()=>{
+test('support offers separate public/private links without auto-submitting; all three paths link to it',()=>{
   assert.match(html,/noindex,nofollow/);
-  assert.match(html,/お問い合わせ窓口は準備中です/);
+  assert.match(html,/id="publicContact"[^>]*href="https:\/\/note\.com\/tachitecho\/n\/n955de4e77ca3" target="_blank" rel="noopener noreferrer"/);
+  assert.match(html,/id="privateContact"[^>]*href="https:\/\/note\.com\/tachitecho\/message" target="_blank" rel="noopener noreferrer"/);
+  assert.match(html,/個別の情報を含む相談は公開コメントに書かず/);
+  assert.doesNotMatch(html,/お問い合わせ窓口は準備中です/);
   assert.match(html,/ここで作成した文面は送信されず、アカウントやデータも削除されません/);
   assert.doesNotMatch(html,/<form\b|mailto:|<iframe\b|<script[^>]*src="https?:/i);
   assert.match(index,/<section id="accountGate"[\s\S]*?href="\.\/support\.html"[\s\S]*?<\/section>/);

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
   <meta name="color-scheme" content="light dark">
-  <title>お問い合わせ・データについて（準備中） | シングル</title>
+  <title>お問い合わせ・データについて | シングル</title>
   <style>
     :root{color-scheme:light dark;--paper:#f7f7f2;--card:#fff;--ink:#252825;--muted:#525952;--line:#d7dcd4;--accent:#245e49;--soft:#edf4ef;--notice:#fff3d9;--notice-ink:#5f430b}
     @media(prefers-color-scheme:dark){:root{--paper:#171b18;--card:#232923;--ink:#eff3ef;--muted:#b9c4bb;--line:#414b43;--accent:#9cdbba;--soft:#27382e;--notice:#3d3220;--notice-ink:#ffe0a3}}
@@ -19,6 +19,10 @@
     h2{font-size:1.15rem;margin:0 0 12px;line-height:1.5}p,ol,ul{margin:0 0 12px}p:last-child{margin-bottom:0}
     .notice{padding:14px 16px;margin:18px 0;background:var(--notice);color:var(--notice-ink);border-radius:10px;font-size:.9rem}
     section{padding:22px 0;border-bottom:1px solid var(--line)}
+    .contact-card{padding:16px;margin:12px 0;background:var(--card);border:1px solid var(--line);border-radius:10px}
+    .contact-card h3{font-size:1rem;margin:0 0 8px}
+    .contact-link{display:flex;align-items:center;justify-content:center;min-height:48px;padding:10px 14px;border:1px solid var(--accent);border-radius:8px;background:var(--soft);font-weight:700;text-align:center;text-decoration:none}
+    .contact-link:active{opacity:.8}
     .request{padding:18px;margin:8px 0;background:var(--card);border:1px solid var(--line);border-radius:10px}
     label{display:block;margin:12px 0 6px;font-weight:700;font-size:.9rem}
     select,textarea,button{font:inherit;color:var(--ink);min-width:0}
@@ -39,7 +43,21 @@
     <h1>お問い合わせ・データについて</h1>
     <p>ログインや同期で困ったとき、データの確認や削除について相談したいときのご案内です。</p>
   </header>
-  <aside class="notice" role="note"><strong>お問い合わせ窓口は準備中です。</strong><br>これは開発版の確認用ページです。ここで作成した文面は送信されず、アカウントやデータも削除されません。</aside>
+  <section aria-labelledby="contact-title">
+    <h2 id="contact-title">お問い合わせ窓口</h2>
+    <div class="contact-card">
+      <h3>使い方・不具合・機能のご要望</h3>
+      <p>noteの記事の公開コメント欄で受け付けています。メールアドレス、実際の予定やタスクなど、個人情報は書かないでください。</p>
+      <a id="publicContact" class="contact-link" href="https://note.com/tachitecho/n/n955de4e77ca3" target="_blank" rel="noopener noreferrer">お問い合わせ・ご要望（note） ↗</a>
+    </div>
+    <div class="contact-card">
+      <h3>アカウント・データの削除・個別のご相談</h3>
+      <p>個別の情報を含む相談は公開コメントに書かず、noteの非公開のお問い合わせをご利用ください。パスワードや認証コードは送らないでください。</p>
+      <a id="privateContact" class="contact-link" href="https://note.com/tachitecho/message" target="_blank" rel="noopener noreferrer">クリエイターへのお問い合わせ ↗</a>
+    </div>
+    <p class="note">いずれもnoteが別の画面で開きます。利用にはnoteへのログインが必要な場合があります。</p>
+  </section>
+  <aside class="notice" role="note">ここで作成した文面は送信されず、アカウントやデータも削除されません。</aside>
   <section aria-labelledby="trouble-title">
     <h2 id="trouble-title">ログイン・同期でお困りの場合</h2>
     <ol>
@@ -51,7 +69,7 @@
   </section>
   <section id="deletion" aria-labelledby="deletion-title">
     <h2 id="deletion-title">アカウントやデータの削除について</h2>
-    <p>一括削除を希望する場合は、正式な窓口が開設された後、対象と希望する範囲を運営者にお申し出ください。本人確認と削除範囲の確認後に対応する予定です。</p>
+    <p>一括削除を希望する場合は、上の非公開のお問い合わせから希望する範囲を運営者にお申し出ください。本人確認と削除範囲を確認したうえで対応方法をご案内します。</p>
     <ul>
       <li>ログアウト・Google連携の解除・タイマーの全リセットは、クラウドデータの一括削除ではありません。</li>
       <li>削除する前に、必要な予定・タスク・計測記録を復旧用ファイルなどで保存してください。</li>
@@ -85,7 +103,7 @@
         <button type="button" id="supportCopy">文面をコピー</button>
         <p id="copyStatus" role="status" aria-live="polite"></p>
       </div>
-      <p id="supportPrivacyNote" class="warning">予定・タスクの内容、メールアドレスなどを自動取得することはありません。パスワード、認証コード、機密情報、他人の個人情報を記載しないでください。コピーした文面は、窓口が案内された後にご自身で編集してください。</p>
+      <p id="supportPrivacyNote" class="warning">予定・タスクの内容、メールアドレスなどを自動取得することはありません。パスワード、認証コード、機密情報、他人の個人情報を記載しないでください。コピーした文面はご自身で編集し、相談内容に合った窓口で送信してください。アカウントやデータに関する個別の相談は非公開の窓口をご利用ください。</p>
       <noscript><p class="note">JavaScriptが無効の場合は、表示された文面を手動でコピーしてください。</p></noscript>
     </div>
   </section>

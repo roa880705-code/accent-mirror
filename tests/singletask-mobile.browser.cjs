@@ -918,7 +918,15 @@ test('support page prepares a deletion request without sending, accessing accoun
     const page=await context.newPage();
     page.on('pageerror',e=>errors.push(e.message));
     await page.goto(origin+'/support.html');
-    assert.match(await page.locator('.notice').textContent(),/準備中/);
+    assert.match(await page.locator('.notice').textContent(),/文面は送信されず/);
+    assert.equal(await page.locator('#publicContact').getAttribute('href'),'https://note.com/tachitecho/n/n955de4e77ca3');
+    assert.equal(await page.locator('#privateContact').getAttribute('href'),'https://note.com/tachitecho/message');
+    for(const id of ['publicContact','privateContact']){
+      const link=page.locator('#'+id);
+      assert.equal(await link.isVisible(),true);
+      assert.equal(await link.getAttribute('rel'),'noopener noreferrer');
+      assert((await link.boundingBox()).height>=44);
+    }
     assert.equal(await page.locator('form').count(),0);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
     await page.locator('#supportType').selectOption('delete');

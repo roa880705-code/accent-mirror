@@ -13,7 +13,10 @@ test('privacy notice is a clearly labeled standalone draft without executable tr
   assert.match(privacy,/現在の公開版の運用を示すものではありません/);
   assert.doesNotMatch(privacy,/<script\b|<iframe\b|<form\b|<img\b|<link\b|<style[^>]*>[^<]*url\(/i);
   assert.match(privacy,/href="\.\/"/);
-  assert.match(privacy,/運営者情報・連絡先：正式公開前に確定します/);
+  assert.match(privacy,/運営者の表示名：はち手帳/);
+  assert.match(privacy,/https:\/\/note\.com\/tachitecho\/n\/n955de4e77ca3/);
+  assert.match(privacy,/https:\/\/note\.com\/tachitecho\/message/);
+  assert.match(privacy,/公開コメントには個人情報を記載しないでください/);
 });
 
 test('notice is accessible on first use and agrees with disabled collection and separate profiles',()=>{
