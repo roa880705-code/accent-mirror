@@ -27,11 +27,11 @@
   --tab-tasklist-soft: #f1dde6;
   --tab-settings: #5c6558;
   --tab-settings-soft: #e3e5e0;
-  --daycycle-night: #d8d8dd;
-  --daycycle-morning: #f7ddc0;
-  --daycycle-day: #f8f0bf;
-  --daycycle-evening: #f3cfcf;
-  --daycycle-dusk: #ddccec;
+  --daycycle-night: #dfe1e4;
+  --daycycle-morning: #f5e6d4;
+  --daycycle-day: #f4efcf;
+  --daycycle-evening: #f2dede;
+  --daycycle-dusk: #e4ddee;
 }
 
 :root[data-theme="dark"] {
@@ -4075,4 +4075,240 @@ body.account-gated #printArea {
   background: var(--panel);
   color: var(--ink);
   border: 1px solid var(--panel-line);
+}
+
+/* --- daily-use UI refinement: preserve the compact paper-planner layout --- */
+@media screen {
+  .tab-btn {
+    min-height: 40px;
+    font-size: 0.8rem;
+  }
+  .tab-btn.active {
+    font-weight: 750;
+    box-shadow: inset 0 -2px 0 currentColor;
+  }
+
+  /* Normal-sized date navigation and a consistent Today shortcut. */
+  .calendar-header { gap: 6px; }
+  .calendar-header-nav {
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr) 40px auto;
+    gap: 4px;
+    text-align: center;
+  }
+  .calendar-month-label {
+    font-size: 0.92rem;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.25;
+    min-width: 0;
+    overflow-wrap: normal;
+  }
+  .calendar-nav-btn {
+    width: 40px;
+    height: 40px;
+    border-radius: 8px;
+    border: 1px solid var(--panel-line);
+    font-size: 1.2rem;
+  }
+  .calendar-today-btn {
+    appearance: none;
+    border: 1px solid var(--panel-line);
+    border-radius: 8px;
+    min-width: 48px;
+    min-height: 40px;
+    background: var(--card-bg);
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.8rem;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 4px 8px;
+  }
+  .timetable-toggle-btn, .someday-expand-all-btn, .drilldown-close-btn {
+    border-radius: 8px;
+    font-size: 0.75rem;
+    min-height: 34px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 8px;
+  }
+  .calendar .calendar-header-toggles .timetable-toggle-btn,
+  .monthly-calendar .calendar-header-toggles .timetable-toggle-btn {
+    min-height: 36px;
+  }
+  .calendar-today-btn:focus-visible,
+  .active-timer-bar button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .calendar-today-btn:hover { border-color: var(--accent); }
+
+  .calendar-unplanned-title {
+    font-size: 0.72rem;
+    color: var(--ink);
+  }
+  .calendar-unplanned-empty {
+    font-size: 0.72rem;
+    white-space: nowrap;
+  }
+  .calendar-unplanned:not(.calendar-subtask-row) {
+    padding: 4px 2px;
+    gap: 6px;
+  }
+  .calendar-unplanned .calendar-someday-add {
+    width: 44px;
+    height: 36px;
+    border-radius: 8px;
+    font-size: 1rem;
+  }
+
+  /* Empty trays keep their add action and a usable drop area. Do not
+     collapse the weekly day columns: each is an actual drag destination. */
+  .calendar-unplanned:not(.calendar-subtask-row):not(.grouped):has(> .calendar-unplanned-list:not([hidden]) > .calendar-unplanned-empty:only-child) {
+    padding: 1px 2px;
+    background: var(--paper);
+  }
+  .calendar-unplanned:not(.calendar-subtask-row):not(.grouped):has(> .calendar-unplanned-list:not([hidden]) > .calendar-unplanned-empty:only-child) > .calendar-someday-add {
+    height: 32px;
+  }
+  .calendar-unplanned:not(.calendar-subtask-row):not(.grouped):has(> .calendar-unplanned-list:not([hidden]) > .calendar-unplanned-empty:only-child) > .someday-expand-all-btn:not(.active) {
+    display: none;
+  }
+  .calendar-unplanned.drop-target:not(.calendar-subtask-row) {
+    background: var(--accent-soft) !important;
+  }
+
+  /* Empty task-list '+' buttons are otherwise indistinguishable on desktop. */
+  .tasklist-unified-list .calendar-someday-add {
+    width: 100%;
+    min-height: 44px;
+    height: auto;
+    gap: 6px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 0.82rem;
+  }
+  .tasklist-add-label { display: inline; }
+
+  .active-timer-bar[hidden] { display: none; }
+  .active-timer-bar {
+    flex: none;
+    display: grid;
+    gap: 4px;
+    max-height: min(140px, 20dvh);
+    overflow-y: auto;
+    padding: 1px;
+  }
+  .active-timer-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    border: 1px solid var(--live);
+    border-radius: 9px;
+    background: var(--live-soft);
+    padding: 2px;
+  }
+  .active-timer-link {
+    flex: 1;
+    min-width: 0;
+    min-height: 36px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink);
+    padding: 4px 6px;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .active-timer-status {
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: var(--live);
+    white-space: nowrap;
+  }
+  .active-timer-status::before {
+    content: "";
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 4px;
+    border-radius: 50%;
+    background: var(--live);
+    vertical-align: 1px;
+  }
+  .active-timer-label {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 0.82rem;
+    font-weight: 650;
+  }
+  .active-timer-time {
+    font-family: ui-monospace, "SF Mono", Consolas, monospace;
+    font-size: 0.91rem;
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .active-timer-stop {
+    flex: none;
+    min-width: 48px;
+    min-height: 36px;
+    padding: 4px 9px;
+    border-radius: 7px;
+    border: 1px solid var(--panel-line);
+    background: var(--card-bg);
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.76rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+}
+@media screen and (max-width: 600px) {
+  .tab-btn { min-height: 44px; font-size: 0.76rem; }
+  .calendar-header-nav { grid-template-columns: 44px minmax(0, 1fr) 44px auto; }
+  .calendar-nav-btn { width: 44px; height: 44px; }
+  .calendar-today-btn { min-height: 44px; min-width: 46px; }
+  /* The month keeps a single header row; week/day put their four
+     display/print actions on a second, evenly spaced row. */
+  .calendar .calendar-header { flex-wrap: wrap; gap: 3px; }
+  .calendar .calendar-header-nav { flex: 1 0 100%; }
+  .calendar .calendar-header-toggles {
+    flex: 1 0 100%;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    gap: 4px;
+  }
+  .calendar .calendar-header-toggles .timetable-toggle-btn {
+    min-height: 36px;
+    min-width: 0;
+    margin: 0;
+    padding: 4px 3px;
+  }
+  .monthly-calendar .calendar-header-toggles .timetable-toggle-btn {
+    padding: 4px 6px;
+    min-height: 40px;
+  }
+  .calendar .calendar-header-nav .calendar-month-label { font-size: 0.93rem; }
+  .monthly-calendar .calendar-month-label { font-size: 0.8rem; white-space: nowrap; }
+  .active-timer-row { gap: 2px; }
+  .active-timer-link { min-height: 40px; gap: 5px; padding: 4px; }
+  .active-timer-stop { min-height: 40px; min-width: 44px; padding: 4px 7px; }
+  .active-timer-status { font-size: 0.65rem; }
+  .active-timer-status::before { margin-right: 3px; width: 6px; height: 6px; }
+  .active-timer-label { font-size: 0.76rem; }
+  .active-timer-time { font-size: 0.83rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pages-track { transition: none; }
 }

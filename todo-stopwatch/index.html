@@ -14,7 +14,7 @@
   <button type="button" class="btn" id="accountGateLogout" hidden>ログアウト</button>
 </section>
 <div class="wrap">
-  <nav class="tabs" id="tabs">
+  <nav class="tabs" id="tabs" aria-label="画面の切り替え">
     <button class="tab-btn tab-settings" type="button" id="settingsTabBtn">設定<span class="tab-sync-badge" id="settingsSyncBadge" hidden></span></button>
     <button class="tab-btn tab-tasklist" type="button">タスク</button>
     <button class="tab-btn tab-monthly" type="button">月<span class="tab-undo-badge" id="monthlyUndoBadge" hidden>↺</span><span class="tab-redo-badge" id="monthlyRedoBadge" role="button" tabindex="0" hidden>↷</span></button>
@@ -22,6 +22,8 @@
     <button class="tab-btn tab-daily" type="button">日<span class="tab-undo-badge" id="dailyUndoBadge" hidden>↺</span><span class="tab-redo-badge" id="dailyRedoBadge" role="button" tabindex="0" hidden>↷</span></button>
     <button class="tab-btn tab-task" type="button">ログ</button>
   </nav>
+
+  <section id="activeTimerBar" class="active-timer-bar" aria-label="計測中のタスク" hidden></section>
 
   <header class="app-header">
     <div class="header-left">
@@ -171,6 +173,7 @@
               <button id="monthlyPrevBtn" class="calendar-nav-btn" type="button" aria-label="前の月">&#8249;</button>
               <span id="monthlyLabel" class="calendar-month-label"></span>
               <button id="monthlyNextBtn" class="calendar-nav-btn" type="button" aria-label="次の月">&#8250;</button>
+              <button type="button" class="calendar-today-btn" id="monthlyTodayBtn" aria-label="今月に戻る">今日</button>
             </div>
             <div class="calendar-header-toggles">
               <button type="button" class="timetable-toggle-btn print-toggle-btn" id="monthlyPrintBtn" title="この月をA4横向きで印刷">印刷</button>
@@ -212,6 +215,7 @@
               <button id="weeklyPrevBtn" class="calendar-nav-btn" type="button" aria-label="前の週">&#8249;</button>
               <span id="weeklyWeekLabel" class="calendar-month-label"></span>
               <button id="weeklyNextBtn" class="calendar-nav-btn" type="button" aria-label="次の週">&#8250;</button>
+              <button type="button" class="calendar-today-btn" id="weeklyTodayBtn" aria-label="今週に戻る">今日</button>
             </div>
             <div class="calendar-header-toggles">
               <button type="button" class="timetable-toggle-btn box-toggle-btn" id="weeklyUnscheduledToggleBtn" title="当日中欄の表示切替">当日中</button>
@@ -274,6 +278,7 @@
               <button id="calendarPrevBtn" class="calendar-nav-btn" type="button" aria-label="前の日">&#8249;</button>
               <span id="calendarWeekLabel" class="calendar-month-label"></span>
               <button id="calendarNextBtn" class="calendar-nav-btn" type="button" aria-label="次の日">&#8250;</button>
+              <button type="button" class="calendar-today-btn" id="calendarTodayBtn" aria-label="今日に戻る">今日</button>
             </div>
             <div class="calendar-header-toggles">
               <button type="button" class="timetable-toggle-btn" id="calendarTimetableToggleBtn" title="時間割の表示切替">時間割</button>
@@ -302,8 +307,8 @@
             </div>
             <div class="daily-right-col">
               <div class="calendar-week-header" id="calendarWeekHeader"></div>
-              <textarea id="briefingMemoInput" class="briefing-memo-input" placeholder="メモ" maxlength="200"></textarea>
-              <textarea id="dailyNotesInput" class="daily-notes-input" placeholder="メモ"></textarea>
+              <textarea id="briefingMemoInput" class="briefing-memo-input" placeholder="短いメモ" aria-label="短いメモ" maxlength="200"></textarea>
+              <textarea id="dailyNotesInput" class="daily-notes-input" placeholder="日次メモ" aria-label="日次メモ"></textarea>
             </div>
           </div>
           <div class="calendar-unplanned" id="calendarThisWeekBox">

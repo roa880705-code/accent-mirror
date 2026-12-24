@@ -1847,10 +1847,15 @@
     showSomedayBoxDailyToggle.checked = displaySettings.showSomedayBoxDaily;
     showUnscheduledBoxWeeklyToggle.checked = displaySettings.showUnscheduledBoxWeekly;
     weeklyThisWeekToggleBtn.classList.toggle("active", displaySettings.showThisWeekBoxWeekly);
+    weeklyThisWeekToggleBtn.setAttribute("aria-pressed", String(displaySettings.showThisWeekBoxWeekly));
     calendarThisWeekToggleBtn.classList.toggle("active", displaySettings.showThisWeekBoxDaily);
+    calendarThisWeekToggleBtn.setAttribute("aria-pressed", String(displaySettings.showThisWeekBoxDaily));
     weeklySomedayToggleBtn.classList.toggle("active", displaySettings.showSomedayBoxWeekly);
+    weeklySomedayToggleBtn.setAttribute("aria-pressed", String(displaySettings.showSomedayBoxWeekly));
     calendarSomedayToggleBtn.classList.toggle("active", displaySettings.showSomedayBoxDaily);
+    calendarSomedayToggleBtn.setAttribute("aria-pressed", String(displaySettings.showSomedayBoxDaily));
     weeklyUnscheduledToggleBtn.classList.toggle("active", displaySettings.showUnscheduledBoxWeekly);
+    weeklyUnscheduledToggleBtn.setAttribute("aria-pressed", String(displaySettings.showUnscheduledBoxWeekly));
   }
 
   function toggleDisplaySetting(key) {
@@ -6159,7 +6164,7 @@
     if (!tasks.length) {
       const empty = document.createElement("span");
       empty.className = "calendar-unplanned-empty";
-      empty.textContent = "最優先のタスクなし";
+      empty.textContent = "なし";
       calendarPriorityList.appendChild(empty);
       return;
     }
@@ -6500,7 +6505,7 @@
     if (!items.length) {
       const empty = document.createElement("span");
       empty.className = "calendar-unplanned-empty";
-      empty.textContent = "今週中のタスクなし";
+      empty.textContent = "なし";
       listEl.appendChild(empty);
       return;
     }
@@ -6569,7 +6574,7 @@
       if (!items.length) {
         const empty = document.createElement("span");
         empty.className = "calendar-unplanned-empty";
-        empty.textContent = "今週中のタスクなし";
+        empty.textContent = "なし";
         list.appendChild(empty);
         return;
       }
@@ -8880,6 +8885,7 @@
       dailyNotesInput.setSelectionRange(0, 0);
       renderPriorityBox();
       calendarTimetableToggleBtn.classList.toggle("active", isTimetableVisibleForDate(weekAnchor));
+      calendarTimetableToggleBtn.setAttribute("aria-pressed", String(isTimetableVisibleForDate(weekAnchor)));
     } else {
       calendarWeekLabel.textContent = `${start.getMonth() + 1}/${start.getDate()} 〜 ${end.getMonth() + 1}/${end.getDate()}`;
     }
@@ -9204,7 +9210,7 @@
       } else {
         const empty = document.createElement("span");
         empty.className = "calendar-unplanned-empty";
-        empty.textContent = "今日中のタスクなし";
+        empty.textContent = "なし";
         list.appendChild(empty);
       }
       calendarUnscheduledRow.appendChild(list);
@@ -9621,15 +9627,17 @@
     // out (they're flex:1 siblings that split whatever height is
     // available) — remeasure now and, if it moved, redraw every cell's
     // event count against the real number.
-    requestAnimationFrame(() => {
-      const rowEl = monthlyWeeks.querySelector(".monthly-week-row");
-      if (!rowEl) return;
-      const measured = rowEl.getBoundingClientRect().height;
-      if (measured > 0 && Math.abs(measured - monthlyRowH) > 1) {
-        monthlyRowH = measured;
-        refreshAllMonthlyContent();
-      }
-    });
+    requestAnimationFrame(measureMonthlyRows);
+  }
+
+  function measureMonthlyRows() {
+    const rowEl = monthlyWeeks.querySelector(".monthly-week-row");
+    if (!rowEl) return;
+    const measured = rowEl.getBoundingClientRect().height;
+    if (measured > 0 && Math.abs(measured - monthlyRowH) > 1) {
+      monthlyRowH = measured;
+      refreshAllMonthlyContent();
+    }
   }
 
   function shiftMonthlyMonth(delta) {
@@ -9651,6 +9659,33 @@
     renderMonthlyGrid();
   }
 
+  // Calendar Today buttons use the actual local day, not the previous
+  // selected date or the last synchronized date. Preserve other tab anchors.
+  function returnCalendarToToday(page) {
+    if (activePage !== page) return;
+    const today = todayStr();
+    if (page === MONTHLY_PAGE) {
+      monthAnchor = firstOfMonthStr(today);
+      renderMonthlyGrid();
+    } else if (page === WEEKLY_PAGE || page === DAILY_PAGE) {
+      selectedPlanId = null;
+      selectedDayDetail = null;
+      if (page === WEEKLY_PAGE) {
+        weekAnchor = weeklyWeekAnchor = mondayOfWeek(today);
+        viewScroll.weekly = null;
+      } else {
+        weekAnchor = dailyWeekAnchor = today;
+        viewScroll.daily = null;
+      }
+      calendarAutoScrollPending = true;
+      renderCalendar();
+    }
+    rememberViewNavigation();
+  }
+
+  document.getElementById("monthlyTodayBtn").addEventListener("click", () => returnCalendarToToday(MONTHLY_PAGE));
+  document.getElementById("weeklyTodayBtn").addEventListener("click", () => returnCalendarToToday(WEEKLY_PAGE));
+  document.getElementById("calendarTodayBtn").addEventListener("click", () => returnCalendarToToday(DAILY_PAGE));
   monthlyPrevBtn.addEventListener("click", () => shiftMonthlyMonth(-1));
   monthlyNextBtn.addEventListener("click", () => shiftMonthlyMonth(1));
 
@@ -9671,6 +9706,7 @@
     somedayExpandAllBtns.forEach((btn) => {
       btn.textContent = somedayExpandAll ? "たたむ" : "全展開";
       btn.classList.toggle("active", somedayExpandAll);
+      btn.setAttribute("aria-pressed", String(somedayExpandAll));
     });
   }
   somedayExpandAllBtns.forEach((btn) =>
@@ -9686,6 +9722,7 @@
     thisWeekExpandAllBtns.forEach((btn) => {
       btn.textContent = thisWeekExpandAll ? "たたむ" : "全展開";
       btn.classList.toggle("active", thisWeekExpandAll);
+      btn.setAttribute("aria-pressed", String(thisWeekExpandAll));
     });
   }
   thisWeekExpandAllBtns.forEach((btn) =>
@@ -10005,7 +10042,14 @@
       }
     }
     activePage = i;
-    tabBtns.forEach((b, idx) => b.classList.toggle("active", idx === i));
+    tabBtns.forEach((b, idx) => {
+      const active = idx === i;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-current", active ? "page" : "false");
+    });
+    // Off-screen pages remain laid out for the horizontal slide, but cannot
+    // receive keyboard focus or be exposed as active controls to assistive tech.
+    Array.from(pagesTrack.children).forEach((page, idx) => { page.inert = idx !== i; });
     updateHeaderForTab();
     updateUndoBadges();
   }
@@ -10312,10 +10356,73 @@
     goToDate(val);
   });
 
+  // --- current timer strip (all views, including historical log view) ---
+  const activeTimerBar = document.getElementById("activeTimerBar");
+  const activeTimerRows = new Map();
+
+  function renderActiveTimerBar() {
+    const running = allTrackedEntries().filter(({ item }) => item.running);
+    const runningItems = new Set(running.map(({ item }) => item));
+    for (const [item, row] of activeTimerRows) {
+      if (!runningItems.has(item)) {
+        row.node.remove();
+        activeTimerRows.delete(item);
+      }
+    }
+    for (const { item, fallback } of running) {
+      let row = activeTimerRows.get(item);
+      if (!row) {
+        const node = document.createElement("div");
+        node.className = "active-timer-row";
+        const link = document.createElement("button");
+        link.type = "button";
+        link.className = "active-timer-link";
+        const status = document.createElement("span");
+        status.className = "active-timer-status";
+        status.textContent = "計測中";
+        const label = document.createElement("span");
+        label.className = "active-timer-label";
+        const time = document.createElement("span");
+        time.className = "active-timer-time";
+        link.append(status, label, time);
+        link.addEventListener("click", () => {
+          if (activePage !== TASK_PAGE) goToPage(TASK_PAGE);
+          else if (!isLive()) goToDate(state.day);
+        });
+        const stop = document.createElement("button");
+        stop.type = "button";
+        stop.className = "active-timer-stop";
+        stop.textContent = "停止";
+        stop.addEventListener("click", () => {
+          // Verify this exact object is still live; never stop a different
+          // timer or write to a selected historical/draft date.
+          if (!allTrackedEntries().some(entry => entry.item === item && item.running)) return;
+          stopIfRunning(item);
+          saveState();
+          render();
+        });
+        node.append(link, stop);
+        activeTimerBar.appendChild(node);
+        row = { node, link, label, time, stop };
+        activeTimerRows.set(item, row);
+      }
+      const name = labelOf(item, fallback);
+      const formatted = formatTime(Math.max(0, currentElapsed(item)));
+      if (row.label.textContent !== name) {
+        row.label.textContent = name;
+        row.link.setAttribute("aria-label", name + "の計測中のログを開く");
+        row.stop.setAttribute("aria-label", name + "の計測を停止");
+      }
+      if (row.time.textContent !== formatted) row.time.textContent = formatted;
+    }
+    activeTimerBar.hidden = running.length === 0;
+  }
+
   // --- main render loop ---
 
   function render(opts) {
     const tickOnly = !!(opts && opts.tickOnly);
+    renderActiveTimerBar();
     let total = 0;
     state.items.forEach((item) => {
       total += currentElapsed(item);
@@ -10370,6 +10477,16 @@
   goToPage(initialPage, true); // 直近開いていたタブと当日中の閲覧位置を復元
   setupViewMemoryEvents(initialPage);
   writeViewMemory();
+  if (typeof ResizeObserver === "function") {
+    const layoutObserver = new ResizeObserver(() => {
+      measureMonthlyRows();
+      updateDailyCalScrollbar();
+      updateWeeklyCalScrollbar();
+      updateTasklistScrollbar();
+      repositionSomedayConnectors();
+    });
+    [document.getElementById("monthlyWeeksScroll"), dailyWeekBodyEl, weeklyWeekBodyEl, tasklistScrollArea].forEach(el => layoutObserver.observe(el));
+  }
 
   setInterval(() => {
     const rolled = rolloverIfNeeded();

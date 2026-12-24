@@ -36,7 +36,7 @@ after(async () => {
   if(server) await new Promise(resolve => server.close(resolve));
 });
 
-async function open(width, height=844, touch=true, colorScheme='light') {
+async function open(width, height=844, touch=true, colorScheme='light', tasks=family) {
   const context = await browser.newContext({ viewport: { width, height }, hasTouch:touch, isMobile:touch, colorScheme, timezoneId:'Asia/Tokyo' });
   await context.route('**/*', route => route.request().url().startsWith(origin + '/') ? route.continue() : route.abort());
   await context.addInitScript(data => {
@@ -45,7 +45,7 @@ async function open(width, height=844, touch=true, colorScheme='light') {
       localStorage.setItem('todoStopwatch:profile:v1:guest:todoStopwatch:someday:v1',JSON.stringify(data));
       localStorage.setItem('todoStopwatch:lastPage:v1','1');
     }
-  },family);
+  },tasks);
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   const errors=[];
@@ -181,6 +181,107 @@ test('a single parent on month/week/day can close its expanded children by tappi
       await children.waitFor({state:'hidden'});
       assert.equal(await modal(page).isVisible(),false);
     }
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
+async function switchTab(page, tab) {
+  await page.locator('.tab-'+tab).tap();
+  await page.waitForFunction(() => {
+    const p = document.querySelector('#pagesTrack > .page:not([inert])').getBoundingClientRect();
+    const v = document.getElementById('pages').getBoundingClientRect();
+    return Math.abs(p.left-v.left)<1 && Math.abs(p.width-v.width)<1;
+  });
+}
+const readView = page => page.evaluate(()=>JSON.parse(localStorage.getItem('todoStopwatch:viewMemory:v1')));
+const todayInfo = page => page.evaluate(()=>{
+  const fmt=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+  const now=new Date(), daily=fmt(now), week=new Date(now);
+  week.setDate(week.getDate()-(week.getDay()+6)%7);
+  return {daily,weekly:fmt(week),month:daily.slice(0,7)+'-01'};
+});
+
+test('Today returns only the active date range; compact headers fit 320px',async()=>{
+  const {page,context,errors}=await open(320,650,true,'light',[]);
+  try {
+    const today=await todayInfo(page);
+    for (const [tab,prefix,key] of [['monthly','monthly','month'],['weekly','weekly','weekly'],['daily','calendar','daily']]) {
+      await switchTab(page,tab);
+      const before=await readView(page);
+      const header=page.locator('#pagesTrack > .page:not([inert]) .calendar-header');
+      const sizes=await header.locator('button').evaluateAll(els=>els.map(e=>{
+        const r=e.getBoundingClientRect();return {x:r.left,y:r.top,r:r.right,b:r.bottom,w:r.width,h:r.height};
+      }));
+      assert(sizes.every(r=>r.x>=0&&r.r<=320&&r.h>=34&&r.w>=36),JSON.stringify(sizes));
+      await page.locator('#'+prefix+'PrevBtn').tap();
+      assert.notEqual((await readView(page))[key],today[key]);
+      await page.locator('#'+prefix+'TodayBtn').tap();
+      const after=await readView(page);
+      assert.equal(after[key],today[key]);
+      for(const other of ['month','weekly','daily'].filter(k=>k!==key))assert.equal(after[other],before[other]);
+      assert.equal(await page.locator('#pagesTrack > .page:not([inert])').count(),1);
+      if(tab==='monthly'){
+        const rows=await page.locator('#monthlyWeeks .monthly-week-row').evaluateAll(els=>els.map(e=>e.getBoundingClientRect().height));
+        assert(rows.length>=4&&rows.length<=6&&rows.every(h=>h>=50),JSON.stringify(rows));
+      }
+    }
+    const before=await page.locator('#calendarPriorityBox').evaluate(e=>e.getBoundingClientRect().height);
+    assert(before<=36,before);
+    await page.locator('#calendarPriorityAddBtn').tap();
+    await page.locator('#nameModalInput').fill('今日の重要タスク');
+    await page.locator('#nameModalOk').tap();
+    await page.locator('#calendarPriorityList').getByText('今日の重要タスク',{exact:true}).waitFor();
+    assert(await page.locator('#calendarPriorityBox').evaluate(e=>e.getBoundingClientRect().height)>before);
+    // Empty rows remain real, usable drop destinations, with working add buttons.
+    assert(await page.locator('#calendarUnscheduledRow').evaluate(e=>e.getBoundingClientRect().height)>=32);
+    await switchTab(page,'weekly');
+    assert(await page.locator('#weeklyUnscheduledRow').evaluate(e=>e.getBoundingClientRect().height)>=39);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
+test('running timer strip tracks independent regular and interruption timers, survives reload, stops the correct timer',async()=>{
+  const {page,context,errors}=await open(390,740,true,'dark',[]);
+  try{
+    const bar=page.locator('#activeTimerBar');
+    await bar.waitFor({state:'hidden'});
+    await switchTab(page,'task');
+    await page.locator('#list .add-row').tap();
+    await page.locator('#list .row-input').fill('資料を作る');
+    await page.locator('#list .row-toggle').tap();
+    await bar.getByRole('button',{name:'資料を作るの計測を停止'}).waitFor();
+    await page.locator('#sideworkCircle').tap();
+    assert.equal(await bar.locator('.active-timer-row').count(),2);
+    const first=await bar.locator('.active-timer-time').first().textContent();
+    await page.waitForFunction(time=>document.querySelector('.active-timer-time').textContent!==time,first);
+    for(const tab of ['settings','tasklist','monthly','weekly','daily']){
+      await switchTab(page,tab);
+      assert.equal(await bar.locator('.active-timer-row').count(),2);
+      assert(await bar.evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<innerHeight&&r.left>=0&&r.right<=innerWidth}));
+    }
+    await page.reload();
+    await page.locator('.tab-daily.active').waitFor();
+    assert.equal(await bar.locator('.active-timer-row').count(),2);
+    await bar.getByRole('button',{name:'資料を作るの計測を停止'}).tap();
+    assert.equal(await bar.locator('.active-timer-row').count(),1);
+    assert.equal(await page.locator('.tab-daily.active').count(),1);
+    const saved=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    assert.equal(saved.items[0].running,false);
+    assert.equal(saved.sidework.running,true);
+    assert(saved.segments.some(s=>s.label==='資料を作る'));
+    await bar.getByRole('button',{name:'割込の計測中のログを開く'}).tap();
+    await page.locator('.tab-task.active').waitFor();
+    // A live timer can be stopped while viewing a historical date; no draft timer changes.
+    const date=await todayInfo(page);
+    const past=await page.evaluate(()=>{const d=new Date();d.setDate(d.getDate()-1);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')});
+    await page.locator('#dayPicker').fill(past);
+    await bar.getByRole('button',{name:'割込の計測を停止'}).tap();
+    await bar.waitFor({state:'hidden'});
+    assert.equal(await page.locator('#dayPicker').inputValue(),past);
+    const end=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    assert.equal(end.day,date.daily);
+    assert.equal(end.sidework.running,false);
+    assert(end.segments.some(s=>s.label==='割込'));
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 });

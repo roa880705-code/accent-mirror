@@ -166,12 +166,14 @@ test('reopening log preserves its saved date, ordinary navigation to log still s
   const sandbox={SETTINGS_PAGE:0,TASKLIST_PAGE:1,MONTHLY_PAGE:2,WEEKLY_PAGE:3,DAILY_PAGE:4,TASK_PAGE:5,
     activePage:0,selectedPlanId:null,planDetailTargetOverride:null,tasklistPlanDetailContent:{},
     state:{day:TODAY},isCalendarPage:i=>i===3||i===4,goToDate:date=>calls.push(date),
-    tabBtns:Array.from({length:6},()=>({classList:{toggle(){}}})),updateHeaderForTab(){},updateUndoBadges(){},
-    pagesTrack:{style:{}},LAST_PAGE_KEY:'last',localStorage:{setItem(){}},captureActiveView(){},
+    tabBtns:Array.from({length:6},()=>({classList:{toggle(){}},setAttribute(k,v){this[k]=v}})),updateHeaderForTab(){},updateUndoBadges(){},
+    pagesTrack:{style:{},children:Array.from({length:6},()=>({inert:false}))},LAST_PAGE_KEY:'last',localStorage:{setItem(){}},captureActiveView(){},
     rememberViewNavigation(){}};
   vm.runInNewContext(section('  let weeklyEverShown = false;', '  function loadLastPage()'),sandbox);
   sandbox.goToPage(5,true);
   assert.deepEqual(calls,[]);
+  assert.deepEqual(sandbox.pagesTrack.children.map(p=>p.inert),[true,true,true,true,true,false]);
+  assert.equal(sandbox.tabBtns[5]["aria-current"],"page");
   sandbox.goToPage(2);
   sandbox.goToPage(5);
   assert.deepEqual(calls,[TODAY]);
