@@ -68,8 +68,30 @@ function createRecordingCorpus(dir){
   async function remove(id){return serial(async()=>{await get(id);if((await list()).some(r=>r.pairId===id))fail(409,"先に対応する日本語録音を削除してください。");await fs.rm(path.join(dir,id),{recursive:true,force:true});});}
   return {snapshot,get,save,audio,remove};
 }
+// Private operational receipt: do not include IDs, audio, notes, hashes, paths or credentials.
+function corpusReceipt(snapshot) {
+  const counts = PATTERNS.map(({id})=>({patternId:id,english:0,japanese:0}));
+  for (const r of snapshot.recordings) {
+    const count=counts.find(c=>c.patternId===r.patternId);
+    if (count && (r.kind==="english"||r.kind==="japanese")) count[r.kind]++;
+  }
+  return {total:snapshot.recordings.length,english:counts.reduce((n,c)=>n+c.english,0),
+    japanese:counts.reduce((n,c)=>n+c.japanese,0),completedPatterns:counts.filter(c=>c.english>0).length,
+    patternCount:PATTERNS.length,patterns:counts.filter(c=>c.english||c.japanese)};
+}
 function installRecordingCorpusRoutes(app,express,access,dir){
   const base="/api/lab/recording-corpus", store=createRecordingCorpus(dir);
+  // A deployment or restart also verifies the existing on-disk index.
+  // No extra calls to audio providers; the receipt is never exposed by a public API.
+  async function reportReceipt(reason) {
+    try {
+      const receipt=corpusReceipt(await store.snapshot());
+      console.info("[recording-corpus-receipt]", JSON.stringify({reason,...receipt}));
+    } catch(e) {
+      console.warn("[recording-corpus-receipt] unavailable", e.code||e.name);
+    }
+  }
+  void reportReceipt("startup");
   app.use(base,access.requireAccess);
   const route=fn=>async(req,res)=>{try{await fn(req,res);}catch(e){if(!e.status)console.error("Recording corpus operation failed:",e.code||e.name);res.status(e.status||500).json({error:e.status?e.message:"録音データの処理に失敗しました。"});}};
   app.get(base,route(async(_req,res)=>res.json(await store.snapshot())));
@@ -77,8 +99,10 @@ function installRecordingCorpusRoutes(app,express,access,dir){
   app.get(base+"/:id/audio",route(async(req,res)=>res.type("audio/wav").send(await store.audio(req.params.id))));
   app.put(base+"/:id",express.raw({type:"audio/wav",limit:"6mb"}),route(async(req,res)=>{
     let meta;try{meta=JSON.parse(decodeURIComponent(req.get("X-Corpus-Metadata")||""));}catch{fail(400,"録音条件を取得できません。");}
-    res.json(await store.save(req.params.id,meta,req.body));
+    const saved=await store.save(req.params.id,meta,req.body);
+    await reportReceipt("save");
+    res.json(saved);
   }));
-  app.delete(base+"/:id",route(async(req,res)=>{await store.remove(req.params.id);res.json({ok:true});}));
+  app.delete(base+"/:id",route(async(req,res)=>{await store.remove(req.params.id);await reportReceipt("delete");res.json({ok:true});}));
 }
-module.exports={createRecordingCorpus,installRecordingCorpusRoutes,PATTERNS,REFERENCE,wavInfo};
+module.exports={createRecordingCorpus,installRecordingCorpusRoutes,PATTERNS,REFERENCE,wavInfo,corpusReceipt};
