@@ -16,13 +16,13 @@ class El {
 }
 const all=(el,tag)=> (el.tag===tag?[el]:[]).concat(el.children.flatMap(c=>all(c,tag)));
 function harness(){
-  const root=new El('div'),body=new El('body'),deviceBtn=new El('button'),deviceMessage=new El('p'), downloads=[],revoked=[];
+  const root=new El('div'),conflictPanel=new El('div'),body=new El('body'),deviceBtn=new El('button'),deviceMessage=new El('p'), downloads=[],revoked=[];
   const appSync={recoveryArchive:(p,source)=>JSON.stringify({source,records:source==='snapshot'?p.rows:p.currentRows}),conflictArchive:()=>null};
-  const sandbox={snapshotDetail:root,window:{AppSync:appSync},document:{createElement:tag=>new El(tag),getElementById:id=>({deviceBackupBtn:deviceBtn,deviceBackupMessage:deviceMessage})[id]||null,body},
+  const sandbox={snapshotDetail:root,snapshotConflictPanel:conflictPanel,window:{AppSync:appSync,confirm:()=>false},document:{createElement:tag=>new El(tag),getElementById:id=>({deviceBackupBtn:deviceBtn,deviceBackupMessage:deviceMessage})[id]||null,body},
     Blob,URL:{createObjectURL:blob=>{downloads.push(blob);return 'blob:test';},revokeObjectURL:url=>revoked.push(url)},setTimeout:fn=>fn(),Intl,Date,todayStr:()=> '2026-12-24'};
   const a=source.indexOf('  const SNAPSHOT_KEY_LABELS ='); const b=source.indexOf('  async function loadSnapshotDetail(',a);
   assert(a>=0&&b>a);vm.runInNewContext(source.slice(a,b),sandbox);
-  return {root,body,deviceBtn,deviceMessage,downloads,revoked,sandbox,appSync};
+  return {root,conflictPanel,body,deviceBtn,deviceMessage,downloads,revoked,sandbox,appSync};
 }
 const fixture={snapshotDate:'2026-12-24',comparedAt:'2026-12-24T01:00:00Z',rows:[{key:'plans:v1',value:[{name:'以前の予定'}],captured_at:'2026-12-23T21:48:00Z'}],currentRows:[{key:'plans:v1',value:[{name:'現在の予定'}]}],changes:[{key:'plans:v1',status:'changed'}]};
 test('recovery UI shows capture time, difference and two explicit download controls; opening is read-only',async()=>{
@@ -90,4 +90,48 @@ test('switching to another comparison during preparation does not download the o
   finish({status:'prepared',archive:'{"restored":false}',plan:planFixture,unsent:[],deviceDifferences:[],syncBusy:false});
   await request;
   assert.equal(h.downloads.length,0);
+});
+
+const cleanPlan={actions:[{key:'plans:v1',action:'restore'}],invalid:[],incomplete:[]};
+test('restore UI only offers execute after a clean fresh download and explicit confirmation',async()=>{
+  const h=harness();let executions=0;
+  h.appSync.restorationEnabled=()=>true;
+  h.appSync.recoveryPlan=()=>cleanPlan;
+  h.appSync.prepareRecovery=async()=>({status:'prepared',archive:'{"restored":false}',plan:cleanPlan,unsent:[],deviceDifferences:[],syncBusy:false});
+  h.appSync.executeRecovery=async()=>{executions++;return {status:'restored'};};
+  h.sandbox.renderSnapshotDetail(fixture);
+  const execute=all(h.root,'button').find(b=>b.textContent.includes('この日のデータを復元'));
+  assert.equal(execute.hidden,true);
+  await execute.events.click();assert.equal(executions,0);
+  await all(h.root,'button').find(b=>b.textContent.includes('復元準備')).events.click();
+  assert.equal(execute.hidden,false);assert.equal(h.downloads.length,1);
+  await execute.events.click();assert.equal(executions,0);
+  h.sandbox.window.confirm=()=>true;
+  await execute.events.click();assert.equal(executions,1);assert.equal(execute.hidden,true);
+});
+test('restore UI does not offer execution with unsent data',async()=>{
+  const h=harness();
+  h.appSync.restorationEnabled=()=>true;h.appSync.recoveryPlan=()=>cleanPlan;
+  h.appSync.prepareRecovery=async()=>({status:'prepared',archive:'{}',plan:cleanPlan,unsent:['plans:v1'],deviceDifferences:[],syncBusy:false});
+  h.sandbox.renderSnapshotDetail(fixture);
+  await all(h.root,'button').find(b=>b.textContent.includes('復元準備')).events.click();
+  assert.equal(all(h.root,'button').find(b=>b.textContent.includes('この日のデータを復元')).hidden,true);
+});
+test('unknown response hides execution and provides separate status/cancellation action',async()=>{
+  const h=harness();let calls=0,resolves=0;
+  h.appSync.restorationEnabled=()=>true;h.appSync.recoveryPlan=()=>cleanPlan;
+  h.appSync.prepareRecovery=async()=>({status:'prepared',archive:'{}',plan:cleanPlan,unsent:[],deviceDifferences:[],syncBusy:false});
+  h.appSync.executeRecovery=async()=>{calls++;return {status:'unknown'};};
+  h.appSync.pendingRestoreRequests=()=>[{requestId:'request',snapshotDate:'2026-12-24'}];
+  h.appSync.resolveRecovery=async()=>{resolves++;return {status:'cancelled'};};
+  h.sandbox.window.confirm=()=>true;
+  h.sandbox.renderSnapshotDetail(fixture);
+  await all(h.root,'button').find(b=>b.textContent.includes('復元準備')).events.click();
+  const execute=all(h.root,'button').find(b=>b.textContent.includes('この日のデータを復元'));
+  await execute.events.click();
+  assert.equal(execute.hidden,true);
+  await execute.events.click();assert.equal(calls,1);
+  const resolve=all(h.conflictPanel,'button').find(b=>b.textContent.includes('結果を確認'));
+  await resolve.events.click();assert.equal(resolves,1);
+  assert.ok(all(h.conflictPanel,'p').some(p=>p.textContent.includes('遅れて処理されることもありません')));
 });

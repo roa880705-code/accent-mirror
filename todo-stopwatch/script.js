@@ -2362,7 +2362,8 @@
     const conflict = window.AppSync?.conflictArchive?.();
     let prior = null;
     try { prior = window.AppSync?.previousGenerationArchive?.(); } catch {}
-    if (!conflict && !prior) return;
+    const restoreEnabled = window.AppSync?.restorationEnabled?.();
+    if (!conflict && !prior && !restoreEnabled) return;
     snapshotConflictPanel.hidden = false;
     const message = document.createElement("p");
     message.className = "settings-section-note";
@@ -2374,6 +2375,76 @@
     if (prior) {
       snapshotNote(snapshotConflictPanel, "同期方式の更新や復元前の端末データが残っています。新しいクラウドに自動送信されることはありません。");
       snapshotConflictPanel.appendChild(recoveryDownloadButton("以前の端末データを保存", () => window.AppSync.previousGenerationArchive(), "singletask-previous-device-data.json", message));
+    }
+    if (restoreEnabled) {
+      let pendingRequests = [];
+      try { pendingRequests = window.AppSync.pendingRestoreRequests(); }
+      catch { snapshotNote(snapshotConflictPanel, "復元結果の確認情報を読み込めません。"); }
+      for (const request of pendingRequests) {
+        snapshotNote(snapshotConflictPanel, `復元結果が未確認です（${request.snapshotDate || "日付不明"}）。`);
+        const resolve = document.createElement("button");
+        resolve.type = "button";
+        resolve.className = "btn snapshot-download-btn";
+        resolve.textContent = "結果を確認（未実行なら中止）";
+        resolve.addEventListener("click", async () => {
+          if (resolve.disabled) return;
+          resolve.disabled = true;
+          message.textContent = "復元結果を確認しています…";
+          try {
+            const result = await window.AppSync.resolveRecovery(request.requestId);
+            if (result.status === "restored") {
+              resolve.hidden = true;
+              message.textContent = "復元は完了しています。必要に応じて最新の画面へ切り替えます。";
+            } else if (result.status === "cancelled") {
+              resolve.hidden = true;
+              message.textContent = "復元は実行されていません。遅れて処理されることもありません。";
+            } else {
+              message.textContent = "まだ確認できません。通信状態を確認し、再度結果を確認してください。";
+            }
+          } catch { message.textContent = "復元結果を確認できませんでした。"; }
+          finally { resolve.disabled = false; }
+        });
+        snapshotConflictPanel.appendChild(resolve);
+      }
+      const history = document.createElement("button");
+      history.type = "button";
+      history.className = "btn snapshot-download-btn";
+      history.textContent = "復元直前のクラウド控えを確認";
+      const historyList = document.createElement("div");
+      history.addEventListener("click", async () => {
+        if (history.disabled) return;
+        history.disabled = true;
+        historyList.innerHTML = "";
+        message.textContent = "控えの一覧を取得しています…";
+        try {
+          const rows = await window.AppSync.listRestoreBackups();
+          if (!window.AppSync.restorationEnabled()) return;
+          if (!rows) { message.textContent = "控えを取得できませんでした。"; return; }
+          message.textContent = rows.length ? "" : "保存されている復元直前の控えはありません。";
+          for (const row of rows) {
+            const download = document.createElement("button");
+            download.type = "button";
+            download.className = "btn snapshot-download-btn";
+            const date = new Date(row.createdAt);
+            const label = Number.isFinite(date.getTime()) ? date.toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"}) : "日時不明";
+            download.textContent = `${label} の控えを保存（復元先: ${row.snapshotDate}）`;
+            download.addEventListener("click", async () => {
+              if (download.disabled) return;
+              download.disabled = true;
+              try {
+                const json = await window.AppSync.restoreBackupArchive(row.requestId);
+                if (!window.AppSync.restorationEnabled()) return;
+                message.textContent = downloadRecoveryFile(json,`singletask-before-restore-${row.requestId}.json`)
+                  ? "控えの保存を開始しました。保存先をご確認ください。" : "控えを取得できませんでした。";
+              } catch { message.textContent = "控えの保存に失敗しました。"; }
+              finally { download.disabled = false; }
+            });
+            historyList.appendChild(download);
+          }
+        } catch { message.textContent = "控えを取得できませんでした。"; }
+        finally { history.disabled = false; }
+      });
+      snapshotConflictPanel.append(history,historyList);
     }
     snapshotConflictPanel.appendChild(message);
   }
@@ -2410,7 +2481,7 @@
       actions.appendChild(recoveryDownloadButton("比較時のクラウドデータを保存", () => window.AppSync.recoveryArchive(preview, "current"), `singletask-current-${preview.comparedAt.slice(0, 10)}.json`, message));
     }
     snapshotDetail.appendChild(actions);
-    snapshotNote(snapshotDetail, "保存ファイルには予定・メモなどの個人情報が含まれます。安全な場所に保管してください。自動復元・上書きは行いません。");
+    snapshotNote(snapshotDetail, "保存ファイルには予定・メモなどの個人情報が含まれます。安全な場所に保管してください。ファイルの保存だけでデータが上書きされることはありません。");
     snapshotDetail.appendChild(message);
     const plan = window.AppSync.recoveryPlan?.(preview);
     if (plan) {
@@ -2433,12 +2504,52 @@
       prepButton.type = "button";
       prepButton.className = "btn snapshot-download-btn";
       prepButton.textContent = "再確認して復元準備の控えを保存";
+      const executeButton = document.createElement("button");
+      executeButton.type = "button";
+      executeButton.className = "btn snapshot-download-btn";
+      executeButton.textContent = "確認してこの日のデータを復元";
+      executeButton.hidden = true;
+      const executeMessage = document.createElement("p");
+      executeMessage.className = "settings-section-note";
+      executeMessage.setAttribute("role", "status");
+      executeButton.addEventListener("click", async () => {
+        if (executeButton.hidden || executeButton.disabled || renderVersion !== snapshotRenderVersion ||
+            !window.AppSync.restorationEnabled?.()) return;
+        const yes = window.confirm(`${preview.snapshotDate} のバックアップから ${restoreKeys.length} 種類の項目を復元します。現在のクラウドデータは直前の控えとして保存されます。履歴にない項目は保持します。過去のタイマーは停止した状態に戻ります。保存済みの控えを確認しましたか？`);
+        if (!yes) return;
+        executeButton.disabled = true;
+        prepButton.disabled = true;
+        executeMessage.textContent = "復元しています。通信が切れても再実行せず、結果を確認してください。";
+        try {
+          const result = await window.AppSync.executeRecovery(preview,true);
+          if (renderVersion !== snapshotRenderVersion) return;
+          if (result.status === "restored") {
+            executeButton.hidden = true;
+            executeMessage.textContent = "復元が完了しました。最新のデータを読み込みます。";
+          } else if (result.status === "unknown") {
+            executeButton.hidden = true;
+            executeMessage.textContent = "復元結果が未確認です。再実行せず、バックアップ履歴の「結果を確認」を押してください。";
+            renderConflictPanel();
+          } else if (result.status === "changed" && result.preview) {
+            renderSnapshotDetail(result.preview,"比較後にデータが変わりました。最新の比較内容をご確認ください。復元していません。");
+          } else {
+            executeButton.hidden = true;
+            executeMessage.textContent = result.status === "active-timer" ? "計測中のタイマーを停止してから、再準備してください。復元していません。" :
+              "データや同期状態が変わったか、復元できない状態です。再確認してください。復元していません。";
+          }
+        } catch {
+          executeButton.hidden = true;
+          executeMessage.textContent = "復元結果が未確認です。再実行せず、バックアップ履歴を開き直してください。";
+        } finally { executeButton.disabled = false; prepButton.disabled = false; }
+      });
       const prepMessage = document.createElement("p");
       prepMessage.className = "settings-section-note";
       prepMessage.setAttribute("role", "status");
       prepButton.addEventListener("click", async () => {
         if (prepButton.disabled) return;
         prepButton.disabled = true;
+        executeButton.hidden = true;
+        executeMessage.textContent = "";
         prepMessage.textContent = "最新のデータを確認しています…";
         try {
           const result = await window.AppSync.prepareRecovery(preview);
@@ -2462,6 +2573,10 @@
           prepMessage.textContent = (saved ? "控えの保存を開始しました。保存先をご確認ください。"
             : "控えを保存できませんでした。") + (issues.length ? ` 復元前の注意: ${issues.join("。")}。` : "") +
             " 復元はまだ実行していません。";
+          if (saved && !issues.length && restoreKeys.length && window.AppSync.restorationEnabled?.()) {
+            executeButton.hidden = false;
+            executeMessage.textContent = "過去のタイマーは停止し、記録済みの計測時間・区間のみを復元します。未確定の計測分は含みません。";
+          }
         } catch {
           if (renderVersion === snapshotRenderVersion) prepMessage.textContent = "準備に失敗しました。もう一度お試しください。";
         } finally {
@@ -2469,6 +2584,7 @@
         }
       });
       planBlock.append(prepButton, prepMessage);
+      if (window.AppSync.restorationEnabled?.()) planBlock.append(executeButton,executeMessage);
       snapshotDetail.appendChild(planBlock);
     }
     const statusNames = { same: "一致", changed: "変更あり", "backup-only": "履歴のみ", "current-only": "現在のみ" };

@@ -22,7 +22,7 @@ const deferred = () => {
   return { resolve, promise };
 };
 
-function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOUNT, readErrors = [], writeErrors = [], firstRead = null, sessionError = null, snapshots = [], snapshotPageSize = 1000, snapshotFailPage = 0, beforeWrite = null, failConflictSave = false, rawLocal = false, initialized = true, signOutError = null, sharedStorage = null, generationProtocol = false, generationState = {value:"0"}, rpcReadErrors = [], beforeRpcWrite = null } = {}) {
+function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOUNT, readErrors = [], writeErrors = [], firstRead = null, sessionError = null, snapshots = [], snapshotPageSize = 1000, snapshotFailPage = 0, beforeWrite = null, failConflictSave = false, rawLocal = false, initialized = true, signOutError = null, sharedStorage = null, generationProtocol = false, generationState = {value:"0"}, rpcReadErrors = [], beforeRpcWrite = null, restoreProtocol = false, restoreRpc = null, failRestoreMarker = false } = {}) {
   let now = 1798000000000;
   let idCounter = 1;
   let authHandler;
@@ -30,7 +30,7 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
   let reads = 0;
   let snapshotReads = 0;
   const writes = [];
-  const rpcWrites = [];
+  const rpcWrites = [], restoreCalls = [];
   const remoteRows = sharedRemote || new Map(remote.map(r => [r.key, r]));
   // Existing logical fixture data represents a previously initialized
   // profile. New account/legacy tests can use exact physical storage.
@@ -49,6 +49,7 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
     key: index => [...localRows.keys()][index] ?? null,
     getItem: key => localRows.has(key) ? localRows.get(key) : null,
     setItem: (key,value) => {
+      if (failRestoreMarker && key.includes(':restore-request:')) throw new Error('quota exceeded');
       if (failConflictSave && key.startsWith('todoStopwatch:syncConflicts:')) throw new Error('quota exceeded');
       localRows.set(key, String(value));
     },
@@ -74,6 +75,12 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
         const error=rpcReadErrors.shift();
         if (error) return {error,data:null};
         return {error:null,data:{generation:generationState.value,rows:JSON.parse(JSON.stringify([...remoteRows.values()]))}};
+      }
+      if (name.startsWith('singletask_restore_') || name === 'singletask_resolve_restore_v2') {
+        assert.ok(restoreProtocol);
+        restoreCalls.push({name,args:JSON.parse(JSON.stringify(args||{}))});
+        assert.ok(restoreRpc);
+        return restoreRpc(name,args,remoteRows,generationState,localRows);
       }
       assert.equal(name,'singletask_write_v2');
       rpcWrites.push(JSON.parse(JSON.stringify(args)));
@@ -153,7 +160,7 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
   };
   const window = {
     supabase: { createClient: () => client },
-    crypto: { randomUUID: () => 'mock-device' },
+    crypto: { randomUUID: () => restoreProtocol?'10000000-0000-4000-8000-000000000001':'mock-device' },
     addEventListener: (event, fn) => listeners.set(event, fn),
   };
   const context = vm.createContext({
@@ -165,11 +172,13 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
     setInterval: (fn,delay) => { const id=idCounter++; intervals.set(id,{fn,delay}); return id; },
     clearInterval: id => intervals.delete(id),
   });
-  vm.runInContext(generationProtocol?source.replace("const SYNC_GENERATION_PROTOCOL = false;","const SYNC_GENERATION_PROTOCOL = true;"):source, context, { filename: appPath });
+  let code=generationProtocol?source.replace("const SYNC_GENERATION_PROTOCOL = false;","const SYNC_GENERATION_PROTOCOL = true;"):source;
+  if(restoreProtocol) code=code.replace("const RESTORE_EXECUTION_ENABLED = false;","const RESTORE_EXECUTION_ENABLED = true;");
+  vm.runInContext(code, context, { filename: appPath });
   const drain = async () => { for (let i=0;i<20;i++) await Promise.resolve(); };
   return {
     status, badge, retry, signButton, gate,gateStatus,classes,listeners,
-    localStorage:window.AppDataStorage, rawStorage:localStorage, document, window, writes, rpcWrites, timers, intervals,
+    localStorage:window.AppDataStorage, rawStorage:localStorage, document, window, writes, rpcWrites, restoreCalls, timers, intervals,
     get reads(){ return reads; }, get reloads(){ return reloads; },
     get snapshotReads(){ return snapshotReads; },
     ready: () => window.AppSyncReady,
@@ -894,4 +903,115 @@ test('V2 RPC write failure retains local edit and never attempts a direct write'
   assert.equal(h.localStorage.getItem(LOCAL),'["local edit"]');
   assert.ok(JSON.parse(h.localStorage.getItem(META))[KEY].editedAt);
   assert.match(h.status.textContent,/接続できません/);
+});
+
+const restoreID='10000000-0000-4000-8000-000000000001';
+const restoreSetup={generationProtocol:true,restoreProtocol:true,snapshots:validRecoveryRows,remote:[row(currentPlans)]};
+test('actual restore remains disabled by default and explicit confirmation is required',async()=>{
+  const disabled=harness({...restoreSetup,restoreProtocol:false});
+  await disabled.ready();
+  assert.equal(disabled.window.AppSync.restorationEnabled(),false);
+  assert.equal((await disabled.window.AppSync.executeRecovery(await disabled.window.AppSync.getRecoveryPreview(recoveryDate),true)).status,'blocked');
+  const enabled=harness(restoreSetup);await enabled.ready();
+  const preview=await enabled.window.AppSync.getRecoveryPreview(recoveryDate);
+  assert.equal((await enabled.window.AppSync.executeRecovery(preview,false)).status,'blocked');
+  assert.equal(enabled.restoreCalls.length,0);
+});
+test('confirmed restore sends exact compared rows and persists request identity before RPC, then gates old generation',async()=>{
+  const h=harness({...restoreSetup,restoreRpc:async(name,args,rows,state,local)=>{
+    assert.equal(name,'singletask_restore_v2');
+    assert.equal(args.p_confirmed,true);assert.equal(args.p_generation,'0');
+    assert.equal(args.p_snapshot_date,recoveryDate);assert.equal(args.p_request_id,restoreID);
+    assert.deepEqual(JSON.parse(JSON.stringify(args.p_expected_current))[0].value,currentPlans);
+    assert.equal(args.p_expected_snapshot.length,3);
+    assert.ok([...local.keys()].some(k=>k.endsWith('restore-request:'+restoreID)));
+    state.value='1';
+    return {data:{status:'restored',requestId:restoreID,generation:'1'},error:null};
+  }});
+  await h.ready();
+  const preview=await h.window.AppSync.getRecoveryPreview(recoveryDate);
+  const result=await h.window.AppSync.executeRecovery(preview,true);
+  assert.equal(result.status,'restored');assert.equal(h.restoreCalls.length,1);
+  assert.equal(h.gate.hidden,false);
+  assert.equal(h.rawStorage.getItem(generationPrefix(ACCOUNT,'0')+LOCAL),JSON.stringify(currentPlans));
+  assert.ok(!Object.keys(h.localEntries()).some(k=>k.includes(':restore-request:')));
+  assert.equal(h.writes.length,0);assert.equal(h.rpcWrites.length,0);
+});
+test('changed comparison and unsent local changes prevent sending restoration request',async()=>{
+  const remote=new Map([[KEY,row(currentPlans)]]);
+  const h=harness({...restoreSetup,sharedRemote:remote});
+  await h.ready();
+  const preview=await h.window.AppSync.getRecoveryPreview(recoveryDate);
+  remote.set(KEY,row({changed:true}));
+  assert.equal((await h.window.AppSync.executeRecovery(preview,true)).status,'changed');
+  remote.set(KEY,row(currentPlans));
+  h.edit({unsent:true});
+  assert.equal((await h.window.AppSync.executeRecovery(preview,true)).status,'blocked');
+  assert.equal(h.restoreCalls.length,0);
+});
+test('active current timer blocks restoration, including from a historical non-timer backup',async()=>{
+  const timer={day:'2026-12-24',items:[{running:true}],sidework:{},interrupt:{},chore:{}};
+  // Include timer snapshot so the related group is complete.
+  const snapshots=[...validRecoveryRows,{user_id:ACCOUNT.user.id,snapshot_date:recoveryDate,key:'v6',value:{...timer,items:[{running:false}]},captured_at:'2026-12-23T15:05:00Z'}];
+  const h=harness({...restoreSetup,snapshots,remote:[row(currentPlans),row(timer,'v6')]});
+  await h.ready();
+  const result=await h.window.AppSync.executeRecovery(await h.window.AppSync.getRecoveryPreview(recoveryDate),true);
+  assert.equal(result.status,'active-timer');assert.equal(h.restoreCalls.length,0);
+});
+test('lost restore response leaves marker, pauses sends and permits explicit cancellation but never retries original mutation',async()=>{
+  const h=harness({...restoreSetup,restoreRpc:async(name,args)=>{
+    if(name==='singletask_restore_v2') throw new Error('connection lost');
+    assert.equal(name,'singletask_resolve_restore_v2');
+    return {data:{status:'cancelled',requestId:args.p_request_id},error:null};
+  }});
+  await h.ready();
+  const preview=await h.window.AppSync.getRecoveryPreview(recoveryDate);
+  assert.equal((await h.window.AppSync.executeRecovery(preview,true)).status,'unknown');
+  assert.equal(h.window.AppSync.pendingRestoreRequests().length,1);
+  assert.equal((await h.window.AppSync.executeRecovery(preview,true)).status,'blocked');
+  h.edit({localAfter:true});
+  assert.equal(h.rpcWrites.length,0);
+  assert.equal((await h.window.AppSync.resolveRecovery(restoreID)).status,'cancelled');
+  assert.equal(h.window.AppSync.pendingRestoreRequests().length,0);
+  assert.deepEqual(h.restoreCalls.map(call=>call.name),['singletask_restore_v2','singletask_resolve_restore_v2']);
+  await h.runTimeout(8000);
+  assert.equal(h.rpcWrites.length,1);
+});
+test('lost completed response survives reload and status check does not repeat restore',async()=>{
+  const state={value:'0'},storage=new Map(),remote=new Map([[KEY,row(currentPlans)]]);
+  const h=harness({...restoreSetup,generationState:state,sharedStorage:storage,sharedRemote:remote,restoreRpc:async()=>{
+    state.value='1';remote.set(KEY,row({restored:true}));throw new Error('response lost after commit');
+  }});
+  await h.ready();
+  assert.equal((await h.window.AppSync.executeRecovery(await h.window.AppSync.getRecoveryPreview(recoveryDate),true)).status,'unknown');
+  const h2=harness({...restoreSetup,generationState:state,sharedStorage:storage,sharedRemote:remote,restoreRpc:async(name,args)=>{
+    assert.equal(name,'singletask_resolve_restore_v2');
+    return {data:{status:'restored',requestId:args.p_request_id,generation:'1'},error:null};
+  }});
+  await h2.ready();
+  assert.equal(h2.window.AppSync.pendingRestoreRequests().length,1);
+  assert.equal((await h2.window.AppSync.resolveRecovery(restoreID)).status,'restored');
+  assert.equal(h2.window.AppSync.pendingRestoreRequests().length,0);
+  assert.deepEqual(JSON.parse(h2.localStorage.getItem(LOCAL)),{restored:true});
+  assert.equal(h2.restoreCalls.length,1);
+});
+test('failure to save restore request marker prevents any server mutation',async()=>{
+  const h=harness({...restoreSetup,failRestoreMarker:true});await h.ready();
+  const result=await h.window.AppSync.executeRecovery(await h.window.AppSync.getRecoveryPreview(recoveryDate),true);
+  assert.equal(result.status,'blocked');assert.equal(h.restoreCalls.length,0);
+});
+test('server recheck rejects comparison racing after client preparation and clears terminal marker',async()=>{
+  const h=harness({...restoreSetup,restoreRpc:async(name,args)=>({data:{status:'changed',requestId:args.p_request_id},error:null})});
+  await h.ready();
+  const result=await h.window.AppSync.executeRecovery(await h.window.AppSync.getRecoveryPreview(recoveryDate),true);
+  assert.equal(result.status,'changed');assert.equal(h.window.AppSync.pendingRestoreRequests().length,0);
+  assert.equal(h.gate.hidden,true);
+});
+test('restore archive refuses account mismatch and cannot be retrieved after sign-out',async()=>{
+  const h=harness({...restoreSetup,restoreRpc:async(name,args)=>({data:{accountId:'other-account',requestId:args.p_request_id,beforeRows:[]},error:null})});
+  await h.ready();
+  assert.equal(await h.window.AppSync.restoreBackupArchive(restoreID),null);
+  h.auth('SIGNED_OUT',null);
+  assert.equal(await h.window.AppSync.restoreBackupArchive(restoreID),null);
+  assert.equal(h.restoreCalls.length,1);
 });

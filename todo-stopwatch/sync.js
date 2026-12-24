@@ -15,6 +15,8 @@
   // Development-only until the database RPCs and cutover are verified
   // with disposable data. Never silently fall back to direct table writes.
   const SYNC_GENERATION_PROTOCOL = false;
+  const RESTORE_EXECUTION_ENABLED = false;
+  let restoreInFlight = false;
   const LOCAL_KEY_MAP = {
     "v6": "todoStopwatch:v6",
     "history:v1": "todoStopwatch:history:v1",
@@ -140,6 +142,53 @@
       if (validGeneration(value) && (latest === null || BigInt(value) > BigInt(latest))) latest = value;
     }
     return latest;
+  }
+
+  const validRestoreId = id => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+  function restoreEnabled() {
+    return SYNC_GENERATION_PROTOCOL && RESTORE_EXECUTION_ENABLED && accountMatchesScope() && scopeGeneration !== null;
+  }
+
+  function restoreRequestPrefix() {
+    return generationAccountPrefix() + "restore-request:";
+  }
+
+  function pendingRestoreRequests() {
+    if (!restoreEnabled()) return [];
+    const base = restoreRequestPrefix(), records = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (typeof key !== "string" || !key.startsWith(base)) continue;
+      const id = key.slice(base.length);
+      if (!validRestoreId(id)) continue;
+      try {
+        const record = JSON.parse(localStorage.getItem(key));
+        records.push({ requestId: id, snapshotDate: record?.snapshotDate || null });
+      } catch { records.push({ requestId: id, snapshotDate: null }); }
+    }
+    return records;
+  }
+
+  function restorePausesWrites() {
+    if (!restoreEnabled()) return false;
+    try { return restoreInFlight || pendingRestoreRequests().length > 0; }
+    catch { return true; } // fail closed if local recovery markers cannot be read
+  }
+
+  function restoreResultReload(generation) {
+    if (!validGeneration(generation)) return;
+    // A status query may report a completed *earlier* restore. Only reload
+    // when a newer generation was observed, never regress the local scope.
+    if (scopeGeneration !== null && BigInt(generation) > BigInt(scopeGeneration)) {
+      try { acceptCloudGeneration(generation); } catch {}
+      requestAccountReload("復元が完了しました。復元後のデータを読み込みます。");
+    }
+  }
+
+  function runningTimer(value) {
+    if (!value || typeof value !== "object") return false;
+    return [value.sidework, value.interrupt, value.chore, ...(Array.isArray(value.items) ? value.items : [])]
+      .some(item => item?.running === true);
   }
 
   function acceptCloudGeneration(generation) {
@@ -413,6 +462,11 @@
       }
     }
     if (accountMatchesScope()) {
+      if (restorePausesWrites()) {
+        state = "warning";
+        message = restoreInFlight ? "復元処理中です。端末の変更は送信せず保持します。" :
+          "復元の結果を確認してください。設定のバックアップ履歴から確認するまで端末の変更を送信しません。";
+      }
       try {
         if (readConflictCopies(session.user.id).length) {
           if (state === "ready") state = "warning";
@@ -450,7 +504,7 @@
   }
 
   async function upsertKey(syncKey, value, editedAtSnapshot) {
-    if (!client || !accountMatchesScope() || value === undefined) return false;
+    if (!client || !accountMatchesScope() || value === undefined || restorePausesWrites()) return false;
     const userId = session.user.id;
     try {
       const known = SYNC_GENERATION_PROTOCOL ? cachedGeneration() : null;
@@ -576,7 +630,7 @@
   async function pushKey(syncKey) {
     if (timers[syncKey]) clearTimeout(timers[syncKey]);
     delete timers[syncKey];
-    if (!accountMatchesScope() || initialSyncNeeded ||
+    if (!accountMatchesScope() || initialSyncNeeded || restorePausesWrites() ||
         !Object.prototype.hasOwnProperty.call(pending, syncKey)) return;
     if (inFlightPushes[syncKey]) {
       schedulePush(syncKey);
@@ -609,7 +663,7 @@
   }
 
   function schedulePush(syncKey, delay = PUSH_THROTTLE_MS) {
-    if (initialSyncNeeded || !accountMatchesScope() || timers[syncKey]) return;
+    if (initialSyncNeeded || !accountMatchesScope() || timers[syncKey] || restorePausesWrites()) return;
     timers[syncKey] = setTimeout(() => pushKey(syncKey), delay);
   }
 
@@ -937,7 +991,7 @@
 
   async function checkForRemoteUpdates() {
     if (!configured || !accountMatchesScope()) return;
-    if (syncInFlight || backgroundCheckInFlight) return;
+    if (syncInFlight || backgroundCheckInFlight || restoreInFlight) return;
     backgroundCheckInFlight = true;
     renderSyncStatus();
     try {
@@ -1300,7 +1354,7 @@
           changes.push({ key, status });
         }
       }
-      return { userId, snapshotDate, rows, currentRows, changes, comparedAt: new Date().toISOString() };
+      return { userId, generation: scopeGeneration, snapshotDate, rows, currentRows, changes, comparedAt: new Date().toISOString() };
     },
     recoveryPlan(preview) {
       if (!accountMatchesScope() || !preview || session.user.id !== preview.userId ||
@@ -1332,7 +1386,8 @@
           Object.prototype.hasOwnProperty.call(inFlightPushes, key) || hasUnsyncedLocalEdit(key));
         const deviceDifferences = deviceRows.filter(row => row.parseError || !cloud.has(row.key) ||
           canonicalJson(row.value) !== canonicalJson(cloud.get(row.key))).map(row => row.key);
-        const syncBusy = authChecking || initialSyncNeeded || syncError || !!syncInFlight || backgroundCheckInFlight;
+        const syncBusy = authChecking || initialSyncNeeded || syncError || !!syncInFlight || backgroundCheckInFlight ||
+          (restoreEnabled() && pendingRestoreRequests().length > 0);
         const conflicts = readConflictCopies(userId);
         const pendingRows = Object.entries(pending).map(([key, value]) => ({ key, value }));
         const archive = JSON.stringify({
@@ -1348,6 +1403,94 @@
         log("recovery preparation failed", err);
         return { status: "unavailable" };
       }
+    },
+    restorationEnabled: restoreEnabled,
+    pendingRestoreRequests,
+    // Explicit, non-retrying mutation; the server compares the exact
+    // displayed data again in the same transaction as backup + restoration.
+    async executeRecovery(preview, confirmed) {
+      if (!restoreEnabled() || confirmed !== true || restoreInFlight || !preview ||
+          preview.userId !== scopeUserId || preview.generation !== scopeGeneration) return { status: "blocked" };
+      const userId = scopeUserId, generation = scopeGeneration;
+      let marker = null, dispatched = false;
+      try {
+        if (pendingRestoreRequests().length || !hasEstablishedProfile()) return { status: "blocked" };
+        restoreInFlight = true;
+        renderSyncStatus();
+        // Re-check data and device state without ever flushing edits.
+        const prepared = await window.AppSync.prepareRecovery(preview);
+        if (!accountMatchesScope() || scopeUserId !== userId || scopeGeneration !== generation) return { status: "blocked" };
+        if (prepared.status !== "prepared") return prepared;
+        if (prepared.plan.invalid.length || prepared.plan.incomplete.length ||
+            prepared.unsent.length || prepared.deviceDifferences.length || prepared.syncBusy ||
+            pendingRestoreRequests().length) return { status: "blocked" };
+        if (!prepared.plan.actions.some(row => row.action === "restore")) return { status: "no-changes" };
+        if (runningTimer(preview.currentRows.find(row => row.key === "v6")?.value)) return { status: "active-timer" };
+        const id = window.crypto?.randomUUID?.();
+        if (!validRestoreId(id)) return { status: "blocked" };
+        // Persist BEFORE calling RPC, to survive lost response, navigation or reload.
+        marker = restoreRequestPrefix() + id;
+        localStorage.setItem(marker, JSON.stringify({ requestId: id, snapshotDate: preview.snapshotDate, generation }));
+        dispatched = true;
+        const { data, error } = await client.rpc("singletask_restore_v2", {
+          p_request_id: id, p_generation: generation, p_snapshot_date: preview.snapshotDate,
+          p_expected_current: preview.currentRows, p_expected_snapshot: preview.rows, p_confirmed: true,
+        });
+        if (error || !accountMatchesScope() || scopeUserId !== userId || !data || data.requestId !== id) return { status: "unknown" };
+        if (data.status === "restored" && (!validGeneration(data.generation) || BigInt(data.generation) !== BigInt(generation) + 1n)) return { status: "unknown" };
+        if (!["restored", "changed", "invalid", "blocked", "no-changes", "active-timer", "cancelled"].includes(data.status)) return { status: "unknown" };
+        localStorage.removeItem(marker);
+        if (data.status === "restored") restoreResultReload(data.generation);
+        return { status: data.status };
+      } catch (err) {
+        log("restore execution failed", err);
+        return { status: dispatched ? "unknown" : "blocked" };
+      } finally {
+        restoreInFlight = false;
+        Object.keys(pending).forEach(key => schedulePush(key));
+        renderSyncStatus();
+      }
+    },
+    // Never retry the original write on uncertain response. Explicitly
+    // confirm success OR cancel a not-yet-executed request on the server.
+    async resolveRecovery(requestId) {
+      if (!restoreEnabled() || restoreInFlight || !validRestoreId(requestId) ||
+          !pendingRestoreRequests().some(row => row.requestId === requestId)) return {status:"blocked"};
+      const userId = scopeUserId, marker = restoreRequestPrefix() + requestId;
+      restoreInFlight = true;
+      renderSyncStatus();
+      try {
+        const { data, error } = await client.rpc("singletask_resolve_restore_v2", {p_request_id:requestId});
+        if (error || !accountMatchesScope() || scopeUserId !== userId || data?.requestId !== requestId ||
+            !["restored","cancelled"].includes(data.status) || (data.status==="restored" && !validGeneration(data.generation))) return {status:"unknown"};
+        localStorage.removeItem(marker);
+        if (data.status === "restored") restoreResultReload(data.generation);
+        return {status:data.status};
+      } catch { return {status:"unknown"}; }
+      finally {
+        restoreInFlight = false;
+        Object.keys(pending).forEach(key => schedulePush(key));
+        renderSyncStatus();
+      }
+    },
+    async listRestoreBackups() {
+      if (!restoreEnabled()) return null;
+      const userId = scopeUserId;
+      try {
+        const {data,error} = await client.rpc("singletask_restore_history_v2");
+        if (error || !accountMatchesScope() || scopeUserId !== userId || !Array.isArray(data)) return null;
+        return data.filter(row => validRestoreId(row.requestId));
+      } catch { return null; }
+    },
+    async restoreBackupArchive(requestId) {
+      if (!restoreEnabled() || !validRestoreId(requestId)) return null;
+      const userId = scopeUserId;
+      try {
+        const {data,error} = await client.rpc("singletask_restore_archive_v2",{p_request_id:requestId});
+        if (error || !accountMatchesScope() || scopeUserId !== userId || data?.accountId !== userId ||
+            data.requestId !== requestId || !Array.isArray(data.beforeRows)) return null;
+        return JSON.stringify(data,null,2);
+      } catch { return null; }
     },
     recoveryArchive(preview, source) {
       // Never create an archive for a previously signed-in account.
