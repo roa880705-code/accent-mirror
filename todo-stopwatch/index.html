@@ -12,6 +12,7 @@
   <p id="accountGateMessage" role="status">ログイン状態を確認しています…</p>
   <button type="button" class="btn" id="accountGateRetry">再読み込み</button>
   <button type="button" class="btn" id="accountGateLogout" hidden>ログアウト</button>
+  <a class="privacy-link" href="./privacy.html">プライバシーポリシー（案）</a>
 </section>
 <div class="wrap">
   <nav class="tabs" id="tabs" aria-label="画面の切り替え">
@@ -24,7 +25,7 @@
   </nav>
 
   <aside class="beginner-guide-intro" id="beginnerGuideIntro" hidden aria-label="はじめての使い方">
-    <span>シングルの使い方を、かんたんに紹介します。</span>
+    <span>予定・タスク・時間記録の使い方を、5ステップで紹介します。</span>
     <div class="beginner-guide-intro-actions">
       <button type="button" class="beginner-guide-primary" id="beginnerGuideStart">使い方を見る</button>
       <button type="button" class="beginner-guide-secondary" id="beginnerGuideSkip">あとで</button>
@@ -53,12 +54,14 @@
           <button type="button" class="beginner-guide-settings-btn" id="beginnerGuideSettingsBtn">
             <span>はじめての使い方</span><span aria-hidden="true">›</span>
           </button>
+          <a class="settings-privacy-link" href="./privacy.html"><span>プライバシーポリシー（案）</span><span aria-hidden="true">›</span></a>
           <details class="settings-section">
             <summary class="settings-section-title">アカウント</summary>
             <button id="syncBtn" class="btn btn-sync" type="button" hidden></button>
             <button id="syncRetryBtn" class="btn btn-sync-retry" type="button" hidden>今すぐ同期</button>
             <p id="syncStatus" class="settings-section-note" role="status" aria-live="polite" hidden></p>
-            <p class="settings-section-note">ログインしたアカウントと未ログイン時のデータは別々に保存されます。</p>
+            <p class="settings-section-note">ログインしたアカウントと未ログイン時のデータは別々に保存されます。GoogleカレンダーやGmailとは連携しません。</p>
+            <a class="privacy-link" href="./privacy.html">Googleログインとデータの取り扱い</a>
             <p id="legacyDataNotice" class="settings-section-note" hidden>旧版の端末データは所有者を確認できないため、削除せず別に保護しています。自動移行・同期は行いません。</p>
           </details>
           <details class="settings-section">
@@ -405,7 +408,13 @@
     <h2 id="beginnerGuideTitle" tabindex="-1">予定を見渡す</h2>
     <div class="beginner-guide-body" id="beginnerGuideBody">
       <section data-guide-step="予定を見渡す">
-        <p>月・週・日の3つの画面で、予定を大きく見渡したり、今日の時間配分を確認したりできます。</p>
+        <p>シングルは、やることを整理し、時間を決めて、実際に取り組んだ時間を記録する手帳アプリです。</p>
+        <ol class="beginner-guide-routine">
+          <li><strong>朝</strong> 「日」で今日の予定を確認</li>
+          <li><strong>作業中</strong> タスクを1つ選び、時間を計測</li>
+          <li><strong>夜</strong> 「ログ」で使った時間を振り返る</li>
+        </ol>
+        <p class="beginner-guide-tip">ログインせずに試せます。複数端末で使うなら、大切なデータの入力前に「設定」→「アカウント」でGoogleログインしましょう。</p>
         <div class="beginner-guide-calendar-demo" aria-label="月、週、日の画面">
           <div><strong>月</strong><span>全体を確認</span></div>
           <div><strong>週</strong><span>1週間を計画</span></div>
@@ -414,14 +423,14 @@
         <p>月の画面で日付をタップすると、その日の画面へ。「今日」で現在の日付・週・月に戻れます。</p>
       </section>
       <section data-guide-step="やることを整理する" hidden>
-        <p>「タスク」でやることをまとめて確認できます。「日」の最優先・今日中、または「タスク」の今週中・いつかの追加ボタンから登録しましょう。</p>
+        <p>まず「日」の最優先・今日中にある「＋」から、今日やりたいことを1つ登録しましょう。「タスク」では期限ごとのやることをまとめて見られます。</p>
         <dl class="beginner-guide-categories">
           <dt>最優先</dt><dd>今日の最重要タスク</dd>
           <dt>今日中</dt><dd>今日やること</dd>
           <dt>今週中</dt><dd>今週やること</dd>
           <dt>いつか</dt><dd>日程が未定のこと</dd>
         </dl>
-        <p>大きなタスクは、子タスクに分けられます。月・週・日で展開した子タスクは、欄の見出しや閉じるボタンで閉じられます。</p>
+        <p>大きなタスクは、タップして「子タスク追加」から分けられます。月・週・日の子タスクは、展開した欄の見出しや閉じるボタンで閉じられます。</p>
         <div class="beginner-guide-demo">
           <p class="beginner-guide-note">操作例：実際のタスクには追加されません。</p>
           <button type="button" id="beginnerGuideDemoParent" class="beginner-guide-demo-parent" aria-controls="beginnerGuideDemoChildren" aria-expanded="false">
@@ -438,19 +447,29 @@
           <div><span>10:00</span><strong>打ち合わせ</strong></div>
           <div><span>11:00</span><span>空き時間</span></div>
         </div>
-        <p>時間未定のタスクを時間軸にドラッグして予定にすることもできます。予定をタップすると詳細が開きます。</p>
+        <p>時間未定のタスクを長押しし、時間軸にドラッグして予定にすることもできます。予定を軽くタップすると詳細が開きます。</p>
+        <p class="beginner-guide-tip">まずは、最優先のタスクに30分など、取り組む時間を1つだけ確保してみましょう。</p>
       </section>
       <section data-guide-step="取り組んだ時間を記録する" hidden>
         <p>「ログ」の「＋ タスクの追加」からタスクを作り、「開始」「停止」で実際に取り組んだ時間を記録できます。</p>
-        <div class="beginner-guide-log-demo" aria-label="計測画面の例">
-          <span>資料を作成</span><strong>00:25:00</strong><span class="beginner-guide-log-stop">停止</span>
+        <div class="beginner-guide-demo beginner-guide-timer-demo">
+          <p class="beginner-guide-note">練習用タイマー（実際の記録には残りません）</p>
+          <div class="beginner-guide-log-demo" aria-label="練習用の計測画面">
+            <span>資料を作成</span>
+            <strong id="beginnerGuideDemoTime" role="timer" aria-label="練習用の経過時間">00:00:00</strong>
+            <button type="button" id="beginnerGuideDemoTimer" class="beginner-guide-primary">開始</button>
+          </div>
+          <p id="beginnerGuideDemoStatus" class="beginner-guide-note" role="status">開始を押してみましょう。</p>
         </div>
         <p>記録は「内訳」「履歴」で振り返れます。計測中は他の画面でも計測中のタスクを確認できます。</p>
       </section>
       <section data-guide-step="安心して使い続ける" hidden>
         <p>「設定」→「アカウント」からGoogleアカウントでログインすると、同じアカウントの端末間でデータを同期できます。</p>
         <p class="beginner-guide-tip">ログイン前とログイン後のデータは別々です。複数端末で使うなら、大切な予定を登録する前にログインしましょう。</p>
-        <p>「バックアップ履歴」では保存済みデータを確認できます。Safariの共有メニューからホーム画面に追加すると、毎日開きやすくなります。</p>
+        <p>「設定」→「アカウント」で同期状況を確認できます。通信に失敗した場合は「今すぐ同期」を試してください。</p>
+        <p>「設定」→「バックアップ履歴」で、保存済みデータの確認や復旧用ファイルの保存ができます。ファイルには入力した内容が含まれるため、安全な場所に保管してください。</p>
+        <p>iPhone・iPadではSafariの共有メニューからホーム画面に追加すると、毎日開きやすくなります。</p>
+        <p>データの取り扱いは「設定」のプライバシーポリシーをご覧ください。</p>
         <p class="beginner-guide-note">このガイドは「設定」からいつでも開けます。</p>
       </section>
     </div>

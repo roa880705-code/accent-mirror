@@ -21,7 +21,7 @@ const expected = family.slice(0, 6).map(t => t.label);
 
 before(async () => {
   server = http.createServer((req, res) => {
-    const files = {'/':'index.html','/style.css':'style.css','/script.js':'script.js','/sync.js':'sync.js'};
+    const files = {'/':'index.html','/privacy.html':'privacy.html','/style.css':'style.css','/script.js':'script.js','/sync.js':'sync.js'};
     const file = files[req.url];
     if (!file) return res.writeHead(404).end();
     res.setHeader('Content-Type', file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'application/javascript' : 'text/html; charset=UTF-8');
@@ -359,6 +359,24 @@ test('first-run guide: five steps, sample-only interactions, readable small dark
         await page.locator('#beginnerGuidePrev').tap();
         assert.equal(await page.locator('#beginnerGuideCount').textContent(),'1 / 5');
         await page.locator('#beginnerGuideNext').tap();
+      }
+      if(step===4){
+        const button=page.locator('#beginnerGuideDemoTimer');
+        const time=page.locator('#beginnerGuideDemoTime');
+        assert.equal(await time.textContent(),'00:00:00');
+        await button.tap();
+        assert.equal(await button.textContent(),'停止');
+        await page.waitForFunction(()=>document.getElementById('beginnerGuideDemoTime').textContent!=='00:00:00');
+        await button.tap();
+        assert.equal(await button.textContent(),'もう一度');
+        const stopped=await time.textContent();
+        await page.waitForTimeout(1100);
+        assert.equal(await time.textContent(),stopped);
+        await button.tap();
+        await page.locator('#beginnerGuideNext').tap();
+        assert.equal(await time.textContent(),'00:00:00');
+        await page.locator('#beginnerGuidePrev').tap();
+        assert.equal(await button.textContent(),'開始');
       }
       await page.locator('#beginnerGuideNext').tap();
     }
@@ -833,4 +851,52 @@ test('usage UI is hidden by default, then requires consent and server admin auth
     assert.deepEqual(a.errors,[]);
     assert.deepEqual(b.errors,[]);
   }finally{await a.context.close();if(b)await b.context.close();}
+});
+
+test('standalone privacy draft is readable without auth, network SDK, or local data', async()=>{
+  const context=await browser.newContext({viewport:{width:320,height:650},isMobile:true,hasTouch:true,colorScheme:'dark'});
+  const external=[],errors=[];
+  await context.route('**/*',route=>{
+    if(route.request().url().startsWith(origin+'/'))return route.continue();
+    external.push(route.request().url());
+    return route.abort();
+  });
+  try {
+    const page=await context.newPage();
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.goto(origin+'/privacy.html');
+    assert.match(await page.locator('h1').textContent(),/プライバシーポリシー（案）/);
+    assert.match(await page.locator('.draft').textContent(),/現在の公開版の運用を示すものではありません/);
+    assert.equal(await page.locator('script').count(),0);
+    assert.equal(await page.evaluate(()=>localStorage.length),0);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+    assert.equal(await page.locator('nav a').count(),7);
+    await page.locator('nav a[href="#contact"]').tap();
+    await page.waitForFunction(()=>location.hash==='#contact');
+    assert.equal(await page.locator('#contact').isVisible(),true);
+    assert.deepEqual(external,[]);
+    assert.deepEqual(errors,[]);
+    await page.locator('footer a[href="./"]').tap();
+    await page.locator('.tab-daily.active').waitFor();
+  }finally{await context.close();}
+});
+
+test('privacy links work before login from Settings and the account-safety gate',async()=>{
+  const {page,context,errors}=await openFresh(390,740);
+  try {
+    await page.locator('#beginnerGuideSkip').tap();
+    await switchTab(page,'settings');
+    await page.locator('.settings-privacy-link').tap();
+    await page.waitForURL('**/privacy.html');
+    await page.locator('main > a[href="./"]').tap();
+    await page.locator('.tab-settings.active').waitFor();
+    await page.evaluate(()=>{
+      document.body.classList.add('account-gated');
+      document.getElementById('accountGate').hidden=false;
+    });
+    await page.locator('#accountGate a[href="./privacy.html"]').tap();
+    await page.waitForURL('**/privacy.html');
+    assert.equal(await page.locator('h1').isVisible(),true);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
 });

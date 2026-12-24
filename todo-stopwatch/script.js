@@ -2028,7 +2028,6 @@
     { date: "2026-09-15", text: "「今週中」タスクも、未完了のまま週をまたいだら(日曜日から月曜日になるタイミングで)直前の週の分だけ自動的に今週の欄へ引き継がれるようにしました(「最優先」「今日中」の日またぎ引き継ぎと同じ考え方です)。これまでは引き継ぎが無く、週が変わると前の週に残ったまま画面に出てこなくなっていました。" },
     { date: "2026-09-14", text: "端末がスリープ/バックグラウンドから復帰した際、その間に他端末が日付をまたいで正しく進めていた内容(いつかタスクの復元、最優先/今日中タスクの引き継ぎなど)を、スリープ前の古い内容で誤って上書きしてしまうことがある不具合を修正しました。これが原因で、いつかタスクが重複したり、最優先/今日中タスクが日をまたいで引き継がれていないように見えることがありました。" },
     { date: "2026-09-12", text: "他の端末で追加・変更した内容を、タブを開いたままにしていても数十秒ごと・タブに戻ってきたタイミングで自動的に取り込むようにしました(入力中の場合は邪魔しないよう見送ります)。以前は同じタブを開きっぱなしのままだと、再読み込みするまで他端末の更新が反映されませんでした。" },
-    { date: "2026-09-11", text: "設定ページの一番下に「開発者用」欄を追加しました(パスワードで保護)。アクセス端末数、直近7日/30日以内にアクセスした台数、合計編集回数、端末ごとの初回/最終アクセス日時・利用期間・編集回数を確認できます。" },
     { date: "2026-09-11", text: "複数端末でのGoogle同期で、しばらく開いたままにした端末の「最優先」「今日中」タスクが、他の端末で追加した内容を取り込めず古いままになってしまう不具合を修正しました。" },
     { date: "2026-09-10", text: "ログページから「いつか」欄を排除しました。「いつか」タスクの確認・追加・編集は、タスクページ・ウィークリー・デイリー・マンスリーから引き続き行えます。" },
     { date: "2026-09-10", text: "ウィークリー/デイリーの時間軸の右端に、スクロール位置が常に分かる縦スクロールバーを追加しました(タスクページと同じ方式です)。つまみを直接ドラッグしてスクロールすることもできます。" },
@@ -2122,6 +2121,9 @@
     { q: "バッファ(移動時間)とは何ですか?どう設定しますか?", a: "予定の前後に確保しておきたい移動時間などの余白です。予定をタップして詳細を開くと「バッファ」欄があり、前後それぞれ何分か入力できます。不要になったら「クリア」で一括で外せます。" },
     { q: "時限・時間割の設定はどこでしますか?", a: "設定ページの「時限表示」でコマ(時限)ごとの時刻・記号・表示位置を登録し、「時間割」で曜日ごとの科目名を入力します。ウィークリー/デイリーの「時間割」ボタンで、その日の表示オン/オフを切り替えられます。" },
     { q: "他の端末でも同じデータを見られますか?", a: "「設定」の「アカウント」からGoogleでログインすると、同じアカウントのデータを他の端末でも確認できます。ログイン前のゲスト領域のデータは別に保存され、自動でアカウントに移行しません。複数端末で使うなら、大切な予定を登録する前にログインしましょう。" },
+    { q: "Googleカレンダーの予定を読み込めますか?", a: "現在はGoogleログインを本人確認と端末間の同期にのみ使用します。GoogleカレンダーやGmailの内容は読み込みません。" },
+    { q: "ログインしないと使えませんか?", a: "ログインなしでも使えます。データはこのブラウザ内に保存されます。ブラウザのデータを削除すると失われる場合があります。ゲストとログイン後のデータは別々で、自動移行しません。" },
+    { q: "同期できない場合やデータが見つからない場合は?", a: "同じGoogleアカウントでログインしているか、通信状態や設定の同期表示を確認し、「今すぐ同期」を試してください。慌ててブラウザのデータを消さず、「バックアップ履歴」から今の端末データの保存や履歴の確認を行ってください。" },
     { q: "うっかり操作を間違えたら元に戻せますか?", a: "直前の操作は「元に戻す」で取り消せます(対応する操作の直後に表示されるボタン、または該当ページのUndo操作から)。誤って削除・移動してしまった場合はすぐに試してみてください。" },
   ];
 
@@ -10406,11 +10408,50 @@
     const demo = document.getElementById("beginnerGuideDemoParent");
     const demoChildren = document.getElementById("beginnerGuideDemoChildren");
     const demoArrow = document.getElementById("beginnerGuideDemoArrow");
+    const demoTimer = document.getElementById("beginnerGuideDemoTimer");
+    const demoTime = document.getElementById("beginnerGuideDemoTime");
+    const demoStatus = document.getElementById("beginnerGuideDemoStatus");
     const steps = Array.from(body.querySelectorAll("[data-guide-step]"));
     const wrap = document.querySelector(".wrap");
     let step = 0;
     let opener = null;
     let previousInert = false;
+    // A self-contained practice timer. Never touch app data, sync, real
+    // timer state or the measurement history; stop on every exit.
+    let demoStartedAt = null;
+    let demoInterval = null;
+    const showDemoTime = elapsed => {
+      const seconds = Math.floor(Math.max(0, elapsed) / 1000);
+      demoTime.textContent = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+        .map(x => String(x).padStart(2, "0")).join(":");
+    };
+    const resetDemoTimer = () => {
+      if (demoInterval !== null) clearInterval(demoInterval);
+      demoInterval = null;
+      demoStartedAt = null;
+      showDemoTime(0);
+      demoTimer.textContent = "開始";
+      demoStatus.textContent = "開始を押してみましょう。";
+    };
+    demoTimer.addEventListener("click", () => {
+      if (modal.hidden || gated() || steps[step].hidden) return;
+      if (demoStartedAt !== null) {
+        showDemoTime(performance.now() - demoStartedAt);
+        clearInterval(demoInterval);
+        demoInterval = null;
+        demoStartedAt = null;
+        demoTimer.textContent = "もう一度";
+        demoStatus.textContent = "練習終了。実際の記録には保存されていません。";
+      } else {
+        demoStartedAt = performance.now();
+        showDemoTime(0);
+        demoTimer.textContent = "停止";
+        demoStatus.textContent = "計測中… 停止を押すと止まります。";
+        demoInterval = setInterval(() => {
+          if (demoStartedAt !== null) showDemoTime(performance.now() - demoStartedAt);
+        }, 100);
+      }
+    });
     const gated = () => document.body.classList.contains("account-gated");
     const setDemoExpanded = expanded => {
       demo.setAttribute("aria-expanded", String(expanded));
@@ -10425,6 +10466,7 @@
       rememberOffer();
     };
     const showStep = i => {
+      resetDemoTimer();
       step = i;
       steps.forEach((section, idx) => { section.hidden = idx !== i; });
       title.textContent = steps[i].dataset.guideStep;
@@ -10446,6 +10488,7 @@
     };
     const closeGuide = () => {
       if (modal.hidden) return;
+      resetDemoTimer();
       modal.hidden = true;
       wrap.inert = previousInert;
       if (!gated() && !previousInert) {

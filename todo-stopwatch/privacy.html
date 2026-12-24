@@ -1,34 +1,132 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>プライバシーポリシー | Schedule for Single Task ～シングルタスクのためのスケジュール～</title>
-<style>
-  body { font-family: sans-serif; max-width: 640px; margin: 40px auto; padding: 0 16px; line-height: 1.8; color: #202821; }
-  h1 { font-size: 1.4rem; }
-  h2 { font-size: 1.1rem; margin-top: 2em; }
-</style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="color-scheme" content="light dark">
+  <title>プライバシーポリシー（案） | シングル</title>
+  <style>
+    :root { color-scheme: light dark; --paper:#f7f7f2; --ink:#252825; --muted:#525952; --card:#fff; --line:#d7dcd4; --accent:#245e49; --soft:#edf4ef; --notice:#fff3d9; --notice-ink:#5f430b; }
+    @media(prefers-color-scheme:dark) { :root { --paper:#171b18; --ink:#eff3ef; --muted:#b9c4bb; --card:#232923; --line:#414b43; --accent:#9cdbba; --soft:#27382e; --notice:#3d3220; --notice-ink:#ffe0a3; } }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.8 -apple-system,BlinkMacSystemFont,"Hiragino Kaku Gothic ProN","Yu Gothic",Meiryo,sans-serif; overflow-wrap:anywhere; }
+    main { max-width:760px; margin:0 auto; padding:24px clamp(16px,4vw,36px) 56px; }
+    a { color:var(--accent); text-underline-offset:3px; }
+    a:focus-visible { outline:2px solid var(--accent); outline-offset:4px; }
+    .back { display:inline-flex; align-items:center; min-height:44px; font-weight:700; }
+    header { padding:16px 0 20px; border-bottom:1px solid var(--line); }
+    .brand { margin:0; color:var(--accent); font-size:.83rem; font-weight:700; }
+    h1 { margin:4px 0 8px; font-size:clamp(1.45rem,5vw,2rem); line-height:1.4; letter-spacing:.01em; }
+    h2 { margin:0 0 12px; font-size:1.13rem; line-height:1.55; }
+    p,ul,dl { margin:0 0 12px; }
+    p:last-child,ul:last-child,dl:last-child { margin-bottom:0; }
+    ul { padding-left:1.35em; }
+    li+li { margin-top:6px; }
+    .draft { margin:20px 0; padding:12px 16px; background:var(--notice); color:var(--notice-ink); border-radius:8px; font-size:.9rem; }
+    .summary { padding:18px; background:var(--soft); border-radius:10px; }
+    .summary ul { margin:0; }
+    .contents { margin:24px 0; padding:16px 18px; background:var(--card); border:1px solid var(--line); border-radius:10px; }
+    .contents ul { margin:0; }
+    section { padding:24px 0; border-bottom:1px solid var(--line); scroll-margin-top:12px; }
+    dl { display:grid; grid-template-columns:minmax(0,1fr); gap:4px; }
+    dt { font-weight:700; }
+    dd { margin:0 0 10px; color:var(--muted); }
+    footer { margin-top:24px; color:var(--muted); font-size:.9rem; }
+    @media(min-width:560px) { dl { grid-template-columns:9rem minmax(0,1fr); gap:10px 16px; } dd { margin:0; } }
+  </style>
 </head>
 <body>
-<h1>プライバシーポリシー</h1>
-<p>「Schedule for Single Task ～シングルタスクのためのスケジュール～」(以下「本アプリ」)は個人開発のタスク管理アプリです。本ポリシーは、本アプリが取得する情報とその取り扱いについて説明します。</p>
-
-<h2>取得する情報</h2>
-<p>本アプリはGoogleアカウントによる任意のログイン機能を提供しています。ログインした場合、Googleアカウントのメールアドレスを、複数デバイス間でのデータ同期のためのユーザー識別にのみ使用します。</p>
-<p>ログインした場合、本アプリ内で入力したタスク名・時間記録などのデータを、同期のためSupabase社のデータベースに保存します。</p>
-<p>ログインの有無にかかわらず、本アプリの利用状況を把握する目的で、氏名・メールアドレスなど個人を特定できる情報を一切含まない匿名のアクセス記録(ランダムに生成された端末ID、アクセス日時、大まかな編集回数)をSupabase社のデータベースに記録しています。この匿名記録から特定の個人を識別することはできません。</p>
-
-<h2>情報の利用目的</h2>
-<p>取得した情報は、(1)ログインしたご本人のデータを複数のデバイス間で同期する目的、および(2)本アプリの利用状況(継続的に使われているか等)を大まかに把握し改善に役立てる目的にのみ使用します。第三者への提供や広告目的での利用は一切行いません。</p>
-
-<h2>データの削除</h2>
-<p>保存されたデータの削除をご希望の場合は、下記の連絡先までご連絡ください。</p>
-
-<h2>お問い合わせ</h2>
-<p>本ポリシーに関するお問い合わせは roa880705@gmail.com までお願いします。</p>
-
-<h2>改定</h2>
-<p>本ポリシーは予告なく変更される場合があります。</p>
+<main>
+  <a class="back" href="./" aria-label="シングルのアプリに戻る">‹ アプリに戻る</a>
+  <header>
+    <p class="brand">シングル — Schedule for Singletask</p>
+    <h1>プライバシーポリシー（案）</h1>
+    <p>予定やタスクを安心して管理していただくため、情報の取得・利用・保存方法について説明します。</p>
+  </header>
+  <aside class="draft" role="note"><strong>公開前の確認用</strong><br>これは開発版の公開予定仕様に基づく案です。現在の公開版の運用を示すものではありません。正式公開前に運営者情報、問い合わせ窓口、保存・削除の運用、利用統計の設定を確認します。</aside>
+  <div class="summary">
+    <h2>最初に知っておいてほしいこと</h2>
+    <ul>
+      <li>Googleログインは任意です。ログインしなくても、このブラウザ内で利用できます。</li>
+      <li>Googleログインは本人確認と端末間の同期のために利用し、GoogleカレンダーやGmailの内容は取り込みません。</li>
+      <li>予定・タスクの内容を利用統計や広告のために使用しない設計です。</li>
+      <li>クラウドへの同期やバックアップと、端末内の保存は別の仕組みです。</li>
+    </ul>
+  </div>
+  <nav class="contents" aria-label="目次">
+    <h2>目次</h2>
+    <ul>
+      <li><a href="#information">取得する情報・利用目的</a></li>
+      <li><a href="#storage">保存場所と保存期間</a></li>
+      <li><a href="#usage">利用統計</a></li>
+      <li><a href="#providers">外部サービス・第三者提供</a></li>
+      <li><a href="#security">安全管理と利用上の注意</a></li>
+      <li><a href="#rights">情報の確認・削除等のご相談</a></li>
+      <li><a href="#contact">運営者・問い合わせ窓口</a></li>
+    </ul>
+  </nav>
+  <section id="information">
+    <h2>取得する情報・利用目的</h2>
+    <dl>
+      <dt>アカウント情報</dt>
+      <dd>Googleログインを選んだ場合、認証サービスは許可された範囲でアカウント識別子、メールアドレス、基本プロフィール（表示名や画像など）を受け取ることがあります。アプリでは本人の識別、ログイン表示、端末間同期のために使用します。Googleのパスワードはアプリで入力・取得しません。</dd>
+      <dt>入力されたデータ</dt>
+      <dd>予定、タスク、計測時間・履歴、メモ、時間割、表示設定など。画面表示、保存、同期、復旧用データの作成に使用します。</dd>
+      <dt>端末内の情報</dt>
+      <dd>ブラウザのローカルストレージ等に入力データ、ログイン状態、同期のための情報、最後に開いた画面、操作ガイドの表示状態などを保存します。</dd>
+      <dt>通信関連の情報</dt>
+      <dd>サイトの配信、認証、データの保存に利用するサービスでは、配信・障害対策・不正利用防止等のためIPアドレス、アクセス日時、ブラウザ情報などが処理・記録される場合があります。</dd>
+    </dl>
+  </section>
+  <section id="storage">
+    <h2>保存場所と保存期間</h2>
+    <p>未ログイン時の予定やタスクは、使用中のブラウザに保存されます。ブラウザのデータ削除・端末の変更などにより、利用できなくなることがあります。</p>
+    <p>ログイン時は、同じアカウントの端末間で同期するために、Supabaseのデータベースにも保存します。未ログイン時のデータはアカウントへ自動移行しません。ログアウトだけでは保存済みデータは削除されません。</p>
+    <p>クラウドでは毎日0:05頃（日本時間）に保存済みデータのバックアップを作成し、最大90日分保持する設定です。通信障害等により、最新データや毎日のバックアップが必ず存在するとは限りません。端末やクラウドから削除した情報が、バックアップ等に一定期間残る場合があります。</p>
+    <p>復旧用ファイルとして書き出したデータは、利用者自身の端末で管理してください。運営側の管理対象となるデータの削除・保存期間の詳細は、正式公開前に運用を確定します。</p>
+  </section>
+  <section id="usage">
+    <h2>利用統計</h2>
+    <p>新しい利用統計の収集は、開発版では停止しています。将来有効にする場合は、ログインした利用者が「設定」で協力を選んだときのみ、アカウント単位でその日の利用・編集操作の有無を記録する予定です。</p>
+    <p>識別子は重複集計の防止に使用し、管理画面には集計値のみを表示します。予定やメモの内容、メールアドレス、端末IDはこの利用統計のために送信しません。設定は初期OFFで、端末・ブラウザごとに変更できます。協力を停止すると以後の送信を止め、すでに記録された情報は最長90日間保存する運用を予定しています。</p>
+    <p>旧方式の利用統計については、新方式へ移行する前にアクセス停止と既存記録の取り扱いを確認します。</p>
+  </section>
+  <section id="providers">
+    <h2>外部サービス・第三者提供</h2>
+    <p>アプリの提供に必要な範囲で、以下の外部サービスを利用します。各サービスにおける情報の取り扱いはリンク先もご確認ください。</p>
+    <dl>
+      <dt><a href="https://policies.google.com/privacy">Google</a></dt>
+      <dd>Googleアカウントによる認証。</dd>
+      <dt><a href="https://supabase.com/privacy">Supabase</a></dt>
+      <dd>認証、データベース、同期・バックアップ用の基盤。</dd>
+      <dt><a href="https://www.cloudflare.com/privacypolicy/">Cloudflare</a></dt>
+      <dd>一般公開版のサイト配信・通信の保護。</dd>
+      <dt><a href="https://www.jsdelivr.com/terms/privacy-policy">jsDelivr</a></dt>
+      <dd>認証・同期用ライブラリの配信。</dd>
+    </dl>
+    <p>外部サービスの利用に伴い、情報が国外で処理・保存される場合があります。保存地域や委託先の取り扱いは公開前に確認します。</p>
+    <p>取得した情報を販売したり、広告配信のために提供したりする用途は予定していません。サービス提供に必要な外部委託、法令に基づく対応などを除き、本人の同意なく目的外の第三者提供を行わない方針です。</p>
+  </section>
+  <section id="security">
+    <h2>安全管理と利用上の注意</h2>
+    <p>HTTPSによる通信、アカウントごとのデータ分離、アクセス権限の制限により情報の保護に努めます。ただし、通信や端末の故障、不正利用等によるリスクを完全になくすことはできません。</p>
+    <p>共用端末を利用した後はログアウトし、端末に保存した復旧用ファイルの管理にもご注意ください。個人のパスワード、機密情報、第三者の個人情報など、管理上特別な配慮が必要な情報の入力はお控えください。</p>
+  </section>
+  <section id="rights">
+    <h2>情報の確認・削除等のご相談</h2>
+    <p>ご自身の入力データはアプリで確認・編集できます。「設定」内の「バックアップ履歴」から、保存済みデータを復旧用ファイルとして書き出せる場合があります。</p>
+    <p>アカウントやクラウドデータの一括削除は、現在のアプリ画面から直接実行できません。情報の開示、訂正、削除、利用停止、苦情などの申し出は、正式公開時に案内する窓口で受け付ける予定です。本人確認のうえ、法令やデータの保存状況に応じて対応します。Google側の連携解除だけでは、アプリの保存済みデータは削除されません。</p>
+  </section>
+  <section id="contact">
+    <h2>運営者・問い合わせ窓口</h2>
+    <p>運営者情報・連絡先：正式公開前に確定します。</p>
+    <p>ポリシーを変更する際は、このページで変更内容と適用日をお知らせする予定です。</p>
+  </section>
+  <footer>
+    <p>公開前の案・適用日未確定</p>
+    <a class="back" href="./">‹ アプリに戻る</a>
+  </footer>
+</main>
 </body>
 </html>
