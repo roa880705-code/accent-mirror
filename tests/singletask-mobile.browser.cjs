@@ -21,7 +21,7 @@ const expected = family.slice(0, 6).map(t => t.label);
 
 before(async () => {
   server = http.createServer((req, res) => {
-    const files = {'/':'index.html','/privacy.html':'privacy.html','/style.css':'style.css','/script.js':'script.js','/sync.js':'sync.js'};
+    const files = {'/':'index.html','/privacy.html':'privacy.html','/support.html':'support.html','/support.js':'support.js','/style.css':'style.css','/script.js':'script.js','/sync.js':'sync.js'};
     const file = files[req.url];
     if (!file) return res.writeHead(404).end();
     res.setHeader('Content-Type', file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'application/javascript' : 'text/html; charset=UTF-8');
@@ -897,6 +897,70 @@ test('privacy links work before login from Settings and the account-safety gate'
     await page.locator('#accountGate a[href="./privacy.html"]').tap();
     await page.waitForURL('**/privacy.html');
     assert.equal(await page.locator('h1').isVisible(),true);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
+test('support page prepares a deletion request without sending, accessing accounts, or writing browser data',async()=>{
+  const context=await browser.newContext({viewport:{width:320,height:650},isMobile:true,hasTouch:true,colorScheme:'dark'});
+  const external=[],errors=[],requests=[];
+  await context.route('**/*',route=>{
+    const url=route.request().url();
+    requests.push({method:route.request().method(),url});
+    if(url.startsWith(origin+'/'))return route.continue();
+    external.push(url);return route.abort();
+  });
+  await context.addInitScript(()=>{
+    window.fixtureCopied=[];
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.fixtureCopied.push(text);}}});
+  });
+  try{
+    const page=await context.newPage();
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.goto(origin+'/support.html');
+    assert.match(await page.locator('.notice').textContent(),/準備中/);
+    assert.equal(await page.locator('form').count(),0);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+    await page.locator('#supportType').selectOption('delete');
+    const value=await page.locator('#supportTemplate').inputValue();
+    assert.match(value,/希望する削除範囲/);
+    assert.match(value,/運営者からの本人確認/);
+    assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
+    assert.equal(await page.evaluate(()=>window.fixtureCopied.length),0);
+    await page.locator('#supportCopy').tap();
+    await page.waitForFunction(()=>document.getElementById('copyStatus').textContent.includes('送信は行われていません'));
+    assert.deepEqual(await page.evaluate(()=>window.fixtureCopied),[value]);
+    await page.locator('#supportType').selectOption('data');
+    assert.match(await page.locator('#supportTemplate').inputValue(),/希望する対応/);
+    assert.equal(await page.locator('#copyStatus').textContent(),'');
+    await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw new Error('fixture denial');}}}));
+    await page.locator('#supportCopy').tap();
+    await page.waitForFunction(()=>document.getElementById('copyStatus').textContent.includes('手動でコピー'));
+    assert.deepEqual(external,[]);
+    assert(requests.every(r=>r.method==='GET'));
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
+test('support page is reachable from Settings, privacy notice and account-safety gate',async()=>{
+  const {page,context,errors}=await openFresh(390,740);
+  try{
+    await page.locator('#beginnerGuideSkip').tap();
+    await switchTab(page,'settings');
+    await page.locator('.settings-support-link').tap();
+    await page.waitForURL('**/support.html');
+    await page.locator('footer a[href="./privacy.html"]').tap();
+    await page.waitForURL('**/privacy.html');
+    await page.locator('#contact a[href="./support.html"]').tap();
+    await page.waitForURL('**/support.html');
+    await page.locator('main > a[href="./"]').tap();
+    await page.locator('.tab-settings.active').waitFor();
+    await page.evaluate(()=>{
+      document.body.classList.add('account-gated');
+      document.getElementById('accountGate').hidden=false;
+    });
+    await page.locator('#accountGate a[href="./support.html"]').tap();
+    await page.waitForURL('**/support.html');
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 });

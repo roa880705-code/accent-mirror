@@ -66,6 +66,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f tests/singletask-restore-db.sql
           bash tests/singletask-restore-concurrency.sh
           psql -X -v ON_ERROR_STOP=1 -f tests/singletask-usage-db.sql
+          psql -X -v ON_ERROR_STOP=1 -f tests/singletask-deletion-db.sql
 
   browser-tests:
     name: Real Chromium mobile and desktop (offline fixtures)

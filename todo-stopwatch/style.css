@@ -4457,19 +4457,19 @@ body.account-gated #printArea {
 }
 
 /* Independent privacy notice, available without a signed-in account. */
-.privacy-link, .settings-privacy-link {
+.privacy-link, .settings-privacy-link, .settings-support-link {
   color: var(--ink);
   text-underline-offset: 3px;
   font-size: .85rem;
   line-height: 1.5;
 }
 .privacy-link { display: inline-flex; align-items: center; min-height: 44px; }
-.settings-privacy-link {
+.settings-privacy-link, .settings-support-link {
   display: flex; align-items:center; justify-content:space-between; gap:8px;
   min-height:44px; padding:8px 12px; border:1px solid var(--panel-line);
   border-radius:8px; background:var(--card-bg); text-decoration:none; font-weight:700;
 }
-.privacy-link:focus-visible, .settings-privacy-link:focus-visible {
+.privacy-link:focus-visible, .settings-privacy-link:focus-visible, .settings-support-link:focus-visible {
   outline:2px solid var(--tab-daily); outline-offset:2px;
 }
 .beginner-guide-routine { margin:0 0 12px; padding:10px 12px 10px 30px; border-radius:8px; background:var(--panel); }
