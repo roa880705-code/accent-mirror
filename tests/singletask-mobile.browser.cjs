@@ -285,3 +285,115 @@ test('running timer strip tracks independent regular and interruption timers, su
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 });
+
+async function openFresh(width, height, colorScheme = 'light') {
+  const context = await browser.newContext({
+    viewport:{width,height}, hasTouch:true, isMobile:true,
+    timezoneId:'Asia/Tokyo',colorScheme
+  });
+  await context.route('**/*', route => route.request().url().startsWith(origin + '/') ? route.continue() : route.abort());
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  const errors=[];
+  page.on('pageerror',err=>errors.push(err.message));
+  await page.goto(origin);
+  await page.locator('.tab-daily.active').waitFor();
+  return {page,context,errors};
+}
+const guide = p => p.locator('#beginnerGuideModal');
+const intro = p => p.locator('#beginnerGuideIntro');
+
+test('fresh browser gets a non-blocking invitation once; skipping allows manual reopening',async()=>{
+  const {page,context,errors}=await openFresh(320,650);
+  try {
+    await intro(page).waitFor({state:'visible'});
+    assert.equal(await guide(page).isVisible(),false);
+    assert.equal(await page.locator('.wrap').evaluate(el=>el.inert),false);
+    await switchTab(page,'weekly');
+    await page.locator('#beginnerGuideSkip').tap();
+    await intro(page).waitFor({state:'hidden'});
+    await page.reload();
+    await page.locator('.tab-weekly.active').waitFor();
+    assert.equal(await intro(page).isVisible(),false);
+    assert.equal(await guide(page).isVisible(),false);
+    await switchTab(page,'settings');
+    await page.locator('#beginnerGuideSettingsBtn').tap();
+    await guide(page).waitFor({state:'visible'});
+    assert.equal(await page.locator('#beginnerGuideCount').textContent(),'1 / 5');
+    await page.locator('#beginnerGuideClose').tap();
+    assert.equal(await guide(page).isVisible(),false);
+    assert.equal(await page.locator('#beginnerGuideSettingsBtn').evaluate(el=>document.activeElement===el),true);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
+test('first-run guide: five steps, sample-only interactions, readable small dark layout, safety gate',async()=>{
+  const {page,context,errors}=await openFresh(320,650,'dark');
+  try {
+    const dataKey='todoStopwatch:v6';
+    await page.waitForFunction(key=>window.AppDataStorage.getItem(key)!==null,dataKey);
+    const snapshot=()=>page.evaluate(()=>Object.fromEntries(
+      ['v6','plans:v1','someday:v1','drafts:v1','priorityTasks:v1','thisWeekTasks:v1','history:v1']
+        .map(key=>[key,window.AppDataStorage.getItem('todoStopwatch:'+key)])));
+    const before=await snapshot();
+    await page.locator('#beginnerGuideStart').tap();
+    await guide(page).waitFor({state:'visible'});
+    assert.equal(await page.locator('.wrap').evaluate(el=>el.inert),true);
+    assert.equal(await page.locator('#beginnerGuidePrev').isDisabled(),true);
+    assert.equal(await page.locator('#beginnerGuideTitle').evaluate(el=>document.activeElement===el),true);
+    for (let step=1;step<=5;step++){
+      assert.equal(await page.locator('#beginnerGuideCount').textContent(),step+' / 5');
+      assert.equal(await guide(page).locator('[data-guide-step]:not([hidden])').count(),1);
+      const rects=await guide(page).locator('#beginnerGuideClose,#beginnerGuidePrev,#beginnerGuideNext').evaluateAll(els=>els.map(el=>{
+        const r=el.getBoundingClientRect();return {x:r.x,y:r.y,right:r.right,bottom:r.bottom,h:r.height};
+      }));
+      assert(rects.every(r=>r.x>=0&&r.y>=0&&r.right<=320&&r.bottom<=650&&r.h>=44),JSON.stringify(rects));
+      if(step===2){
+        const parent=page.locator('#beginnerGuideDemoParent');
+        const children=page.locator('#beginnerGuideDemoChildren');
+        await parent.tap();
+        assert.equal(await parent.getAttribute('aria-expanded'),'true');
+        assert.equal(await children.isVisible(),true);
+        await parent.tap();
+        assert.equal(await children.isVisible(),false);
+        await page.locator('#beginnerGuidePrev').tap();
+        assert.equal(await page.locator('#beginnerGuideCount').textContent(),'1 / 5');
+        await page.locator('#beginnerGuideNext').tap();
+      }
+      await page.locator('#beginnerGuideNext').tap();
+    }
+    await guide(page).waitFor({state:'hidden'});
+    assert.equal(await page.locator('.wrap').evaluate(el=>el.inert),false);
+    assert.equal(await intro(page).isVisible(),false);
+    assert.deepEqual(await snapshot(),before);
+    await switchTab(page,'settings');
+    await page.locator('#beginnerGuideSettingsBtn').tap();
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await page.locator('#beginnerGuideNext').evaluate(el=>document.activeElement===el),true);
+    await page.keyboard.press('Tab');
+    assert.equal(await page.locator('#beginnerGuideClose').evaluate(el=>document.activeElement===el),true);
+    await page.keyboard.press('Escape');
+    await guide(page).waitFor({state:'hidden'});
+    await page.locator('#beginnerGuideSettingsBtn').tap();
+    // Simulate only the local gate visibility: never contact a real account.
+    await page.evaluate(()=>document.body.classList.add('account-gated'));
+    await page.waitForFunction(()=>document.getElementById('beginnerGuideModal').hidden && !document.querySelector('.wrap').inert);
+    await page.evaluate(()=>document.body.classList.remove('account-gated'));
+    assert.equal(await guide(page).isVisible(),false);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
+test('established users are not interrupted by an automatic guide',async()=>{
+  const {page,context,errors}=await open(390);
+  try {
+    assert.equal(await intro(page).isVisible(),false);
+    assert.equal(await guide(page).isVisible(),false);
+    assert.equal(await page.evaluate(()=>localStorage.getItem('todoStopwatch:beginnerGuide:v1')),null);
+    await switchTab(page,'settings');
+    await page.locator('#beginnerGuideSettingsBtn').tap();
+    await guide(page).waitFor({state:'visible'});
+    await page.locator('#beginnerGuideClose').tap();
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});

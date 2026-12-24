@@ -23,6 +23,14 @@
     <button class="tab-btn tab-task" type="button">ログ</button>
   </nav>
 
+  <aside class="beginner-guide-intro" id="beginnerGuideIntro" hidden aria-label="はじめての使い方">
+    <span>シングルの使い方を、かんたんに紹介します。</span>
+    <div class="beginner-guide-intro-actions">
+      <button type="button" class="beginner-guide-primary" id="beginnerGuideStart">使い方を見る</button>
+      <button type="button" class="beginner-guide-secondary" id="beginnerGuideSkip">あとで</button>
+    </div>
+  </aside>
+
   <section id="activeTimerBar" class="active-timer-bar" aria-label="計測中のタスク" hidden></section>
 
   <header class="app-header">
@@ -42,6 +50,9 @@
     <div class="pages-track" id="pagesTrack">
       <section class="page">
         <div class="settings-page">
+          <button type="button" class="beginner-guide-settings-btn" id="beginnerGuideSettingsBtn">
+            <span>はじめての使い方</span><span aria-hidden="true">›</span>
+          </button>
           <details class="settings-section">
             <summary class="settings-section-title">アカウント</summary>
             <button id="syncBtn" class="btn btn-sync" type="button" hidden></button>
@@ -376,6 +387,71 @@
       </section>
     </div>
   </div>
+</div>
+
+<div class="modal-backdrop beginner-guide-backdrop" id="beginnerGuideModal" hidden>
+  <section class="modal-box beginner-guide-modal" role="dialog" aria-modal="true" aria-labelledby="beginnerGuideTitle">
+    <div class="beginner-guide-header">
+      <span id="beginnerGuideCount" class="beginner-guide-count" aria-live="polite">1 / 5</span>
+      <button type="button" class="beginner-guide-secondary" id="beginnerGuideClose">閉じる</button>
+    </div>
+    <h2 id="beginnerGuideTitle" tabindex="-1">予定を見渡す</h2>
+    <div class="beginner-guide-body" id="beginnerGuideBody">
+      <section data-guide-step="予定を見渡す">
+        <p>月・週・日の3つの画面で、予定を大きく見渡したり、今日の時間配分を確認したりできます。</p>
+        <div class="beginner-guide-calendar-demo" aria-label="月、週、日の画面">
+          <div><strong>月</strong><span>全体を確認</span></div>
+          <div><strong>週</strong><span>1週間を計画</span></div>
+          <div><strong>日</strong><span>時間を配分</span></div>
+        </div>
+        <p>月の画面で日付をタップすると、その日の画面へ。「今日」で現在の日付・週・月に戻れます。</p>
+      </section>
+      <section data-guide-step="やることを整理する" hidden>
+        <p>「タスク」で、いつ取り組むかに合わせて分類しましょう。各欄の「＋」から追加できます。</p>
+        <dl class="beginner-guide-categories">
+          <dt>最優先</dt><dd>今日の最重要タスク</dd>
+          <dt>今日中</dt><dd>今日やること</dd>
+          <dt>今週中</dt><dd>今週やること</dd>
+          <dt>いつか</dt><dd>日程が未定のこと</dd>
+        </dl>
+        <p>大きなタスクは、子タスクに分けられます。月・週・日で展開した子タスクは、欄の見出しや閉じるボタンで閉じられます。</p>
+        <div class="beginner-guide-demo">
+          <p class="beginner-guide-note">操作例：実際のタスクには追加されません。</p>
+          <button type="button" id="beginnerGuideDemoParent" class="beginner-guide-demo-parent" aria-controls="beginnerGuideDemoChildren" aria-expanded="false">
+            <span>記事を書く</span><span id="beginnerGuideDemoArrow" aria-hidden="true">▾</span>
+          </button>
+          <ul id="beginnerGuideDemoChildren" hidden><li>構成を考える</li><li>下書きを作る</li></ul>
+          <p class="beginner-guide-note">タップして開閉してみましょう。</p>
+        </div>
+      </section>
+      <section data-guide-step="時間を決める" hidden>
+        <p>週・日の画面で、時間軸の空きスペースを長押しすると、新しい予定を作れます。</p>
+        <div class="beginner-guide-time-demo">
+          <div><span>09:00</span><strong>資料を作成</strong></div>
+          <div><span>10:00</span><strong>打ち合わせ</strong></div>
+          <div><span>11:00</span><span>空き時間</span></div>
+        </div>
+        <p>時間未定のタスクを時間軸にドラッグして予定にすることもできます。予定をタップすると詳細が開きます。</p>
+      </section>
+      <section data-guide-step="取り組んだ時間を記録する" hidden>
+        <p>「ログ」の「＋ タスクの追加」からタスクを作り、「開始」「停止」で実際に取り組んだ時間を記録できます。</p>
+        <div class="beginner-guide-log-demo" aria-label="計測画面の例">
+          <span>資料を作成</span><strong>00:25:00</strong><span class="beginner-guide-log-stop">停止</span>
+        </div>
+        <p>記録は「内訳」「履歴」で振り返れます。計測中は他の画面でも計測中のタスクを確認できます。</p>
+      </section>
+      <section data-guide-step="安心して使い続ける" hidden>
+        <p>「設定」→「アカウント」からGoogleアカウントでログインすると、同じアカウントの端末間でデータを同期できます。</p>
+        <p class="beginner-guide-tip">ログイン前とログイン後のデータは別々です。複数端末で使うなら、大切な予定を登録する前にログインしましょう。</p>
+        <p>「バックアップ履歴」では保存済みデータを確認できます。Safariの共有メニューからホーム画面に追加すると、毎日開きやすくなります。</p>
+        <p class="beginner-guide-note">このガイドは「設定」からいつでも開けます。</p>
+      </section>
+    </div>
+    <div class="beginner-guide-footer">
+      <button type="button" id="beginnerGuidePrev" class="beginner-guide-secondary" disabled>戻る</button>
+      <button type="button" id="beginnerGuideNext" class="beginner-guide-primary">次へ</button>
+    </div>
+  </section>
 </div>
 
 <div class="modal-backdrop" id="nameModal" hidden>

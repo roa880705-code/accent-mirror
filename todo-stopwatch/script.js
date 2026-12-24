@@ -10463,6 +10463,117 @@
     }
   }
 
+  // UI-only onboarding. The preference belongs to this browser, not a
+  // signed-in profile, and must never be added to the sync key map.
+  function initBeginnerGuide() {
+    const GUIDE_KEY = "todoStopwatch:beginnerGuide:v1";
+    const intro = document.getElementById("beginnerGuideIntro");
+    const modal = document.getElementById("beginnerGuideModal");
+    const title = document.getElementById("beginnerGuideTitle");
+    const count = document.getElementById("beginnerGuideCount");
+    const body = document.getElementById("beginnerGuideBody");
+    const prev = document.getElementById("beginnerGuidePrev");
+    const next = document.getElementById("beginnerGuideNext");
+    const demo = document.getElementById("beginnerGuideDemoParent");
+    const demoChildren = document.getElementById("beginnerGuideDemoChildren");
+    const demoArrow = document.getElementById("beginnerGuideDemoArrow");
+    const steps = Array.from(body.querySelectorAll("[data-guide-step]"));
+    const wrap = document.querySelector(".wrap");
+    let step = 0;
+    let opener = null;
+    let previousInert = false;
+    const gated = () => document.body.classList.contains("account-gated");
+    const setDemoExpanded = expanded => {
+      demo.setAttribute("aria-expanded", String(expanded));
+      demoChildren.hidden = !expanded;
+      demoArrow.textContent = expanded ? "▴" : "▾";
+    };
+    const rememberOffer = () => {
+      try { localStorage.setItem(GUIDE_KEY, "offered"); } catch {}
+    };
+    const dismissIntro = () => {
+      intro.hidden = true;
+      rememberOffer();
+    };
+    const showStep = i => {
+      step = i;
+      steps.forEach((section, idx) => { section.hidden = idx !== i; });
+      title.textContent = steps[i].dataset.guideStep;
+      count.textContent = (i + 1) + " / " + steps.length;
+      prev.disabled = i === 0;
+      next.textContent = i === steps.length - 1 ? "使い始める" : "次へ";
+      body.scrollTop = 0;
+      title.focus({preventScroll: true});
+    };
+    const openGuide = event => {
+      if (gated() || !modal.hidden) return;
+      opener = event.currentTarget;
+      previousInert = wrap.inert;
+      dismissIntro();
+      setDemoExpanded(false);
+      modal.hidden = false;
+      wrap.inert = true;
+      showStep(0);
+    };
+    const closeGuide = () => {
+      if (modal.hidden) return;
+      modal.hidden = true;
+      wrap.inert = previousInert;
+      if (!gated() && !previousInert) {
+        const target = opener && opener.getClientRects().length
+          ? opener : document.querySelector(".tab-btn.active");
+        target?.focus({preventScroll: true});
+      }
+      opener = null;
+    };
+    document.getElementById("beginnerGuideStart").addEventListener("click", openGuide);
+    document.getElementById("beginnerGuideSettingsBtn").addEventListener("click", openGuide);
+    document.getElementById("beginnerGuideSkip").addEventListener("click", () => {
+      dismissIntro();
+      document.querySelector(".tab-btn.active")?.focus({preventScroll: true});
+    });
+    document.getElementById("beginnerGuideClose").addEventListener("click", closeGuide);
+    prev.addEventListener("click", () => { if (step > 0) showStep(step - 1); });
+    next.addEventListener("click", () => {
+      if (step === steps.length - 1) closeGuide();
+      else showStep(step + 1);
+    });
+    demo.addEventListener("click", () => setDemoExpanded(demoChildren.hidden));
+    modal.addEventListener("keydown", event => {
+      if (modal.hidden || gated()) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeGuide();
+      } else if (event.key === "Tab") {
+        const buttons = Array.from(modal.querySelectorAll("button:not(:disabled)"))
+          .filter(button => button.getClientRects().length);
+        const current = buttons.indexOf(document.activeElement);
+        if (buttons.length && (current < 0 ||
+            (event.shiftKey && current === 0) ||
+            (!event.shiftKey && current === buttons.length - 1))) {
+          event.preventDefault();
+          buttons[event.shiftKey ? buttons.length - 1 : 0].focus();
+        }
+      }
+    });
+    // Never obscure a subsequent account-safety gate.
+    new MutationObserver(() => {
+      if (gated()) {
+        intro.hidden = true;
+        closeGuide();
+      }
+    }).observe(document.body, {attributes: true, attributeFilter: ["class"]});
+    try {
+      // Do not interrupt existing users. Test before goToPage writes LAST_PAGE_KEY.
+      if (!gated() && localStorage.getItem(LAST_PAGE_KEY) === null &&
+          localStorage.getItem(GUIDE_KEY) === null) {
+        rememberOffer();
+        intro.hidden = false;
+      }
+    } catch {}
+  }
+
   migratePriorityTasksToItems();
   unlinkOrphanedPlanIds();
   rolloverIfNeeded();
@@ -10474,6 +10585,7 @@
   buildRows();
   render();
   renderHistory();
+  initBeginnerGuide();
   goToPage(initialPage, true); // 直近開いていたタブと当日中の閲覧位置を復元
   setupViewMemoryEvents(initialPage);
   writeViewMemory();

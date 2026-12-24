@@ -4312,3 +4312,177 @@ body.account-gated #printArea {
 @media (prefers-reduced-motion: reduce) {
   .pages-track { transition: none; }
 }
+
+/* Optional, device-local first-run guide. Uses the app's existing palette. */
+.beginner-guide-intro[hidden],
+.beginner-guide-body [hidden] {
+  display: none !important;
+}
+.beginner-guide-intro {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  flex: none;
+  padding: 8px 10px;
+  background: var(--card-bg);
+  border: 1px solid var(--panel-line);
+  border-radius: 10px;
+  font-size: .8rem;
+  line-height: 1.45;
+}
+.beginner-guide-intro > span { flex: 1 1 170px; }
+.beginner-guide-intro-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.beginner-guide-primary,
+.beginner-guide-secondary,
+.beginner-guide-settings-btn,
+.beginner-guide-demo-parent {
+  min-height: 44px;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  border-radius: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--panel-line);
+}
+.beginner-guide-primary {
+  background: var(--tab-daily-soft);
+  color: var(--ink);
+  border-color: var(--tab-daily);
+}
+.beginner-guide-secondary {
+  background: var(--card-bg);
+  color: var(--muted);
+}
+.beginner-guide-secondary:disabled { opacity: .5; cursor: default; }
+.beginner-guide-intro button:focus-visible,
+.beginner-guide-settings-btn:focus-visible,
+.beginner-guide-modal button:focus-visible {
+  outline: 2px solid var(--tab-daily);
+  outline-offset: 2px;
+}
+.beginner-guide-settings-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  width: 100%;
+  background: var(--tab-daily-soft);
+  color: var(--ink);
+  text-align: left;
+  font-size: .85rem;
+}
+.beginner-guide-backdrop { z-index: 60; padding: 12px; }
+.beginner-guide-modal {
+  width: min(100%, 420px);
+  max-height: calc(100vh - 24px);
+  max-height: calc(100dvh - 24px);
+  padding: 16px;
+  gap: 12px;
+  min-height: 0;
+  overflow: hidden;
+}
+.beginner-guide-header, .beginner-guide-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+}
+.beginner-guide-count { font-size: .8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.beginner-guide-modal h2 { font-size: 1.12rem; flex: none; }
+.beginner-guide-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-size: .875rem;
+  line-height: 1.65;
+}
+.beginner-guide-body p { margin: 0 0 12px; }
+.beginner-guide-body p:last-child { margin-bottom: 0; }
+.beginner-guide-footer button { flex: 1; font-size: .9rem; }
+.beginner-guide-calendar-demo {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.beginner-guide-calendar-demo div {
+  padding: 10px 3px;
+  text-align: center;
+  border-radius: 8px;
+  background: var(--tab-monthly-soft);
+}
+.beginner-guide-calendar-demo div:nth-child(2) { background: var(--tab-weekly-soft); }
+.beginner-guide-calendar-demo div:nth-child(3) { background: var(--tab-daily-soft); }
+.beginner-guide-calendar-demo strong, .beginner-guide-calendar-demo span { display: block; }
+.beginner-guide-calendar-demo strong { font-size: 1.2rem; }
+.beginner-guide-calendar-demo span { font-size: .69rem; }
+.beginner-guide-categories {
+  display: grid;
+  grid-template-columns: max-content minmax(0,1fr);
+  gap: 6px 12px;
+  margin: 0 0 12px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--panel);
+}
+.beginner-guide-categories dt { font-weight: 700; }
+.beginner-guide-categories dd { margin: 0; }
+.beginner-guide-demo {
+  padding: 10px;
+  border: 1px solid var(--panel-line);
+  border-radius: 8px;
+}
+.beginner-guide-demo .beginner-guide-note { font-size: .75rem; color: var(--muted); margin: 0 0 8px; }
+.beginner-guide-demo .beginner-guide-note:last-child { margin: 8px 0 0; }
+.beginner-guide-demo-parent {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--tab-tasklist-soft);
+  color: var(--ink);
+}
+.beginner-guide-demo ul { margin: 8px 0 0 12px; padding-left: 24px; border-left: 2px solid var(--tab-tasklist); }
+.beginner-guide-time-demo {
+  margin-bottom: 12px;
+  background: var(--paper);
+  border: 1px solid var(--panel-line);
+  border-radius: 8px;
+  padding: 8px;
+}
+.beginner-guide-time-demo div {
+  display: grid;
+  grid-template-columns: 52px 1fr;
+  gap: 6px;
+  align-items: center;
+  min-height: 38px;
+  border-bottom: 1px solid var(--line);
+}
+.beginner-guide-time-demo div:last-child { border: none; }
+.beginner-guide-time-demo div > span { font-size: .78rem; color: var(--muted); }
+.beginner-guide-time-demo strong { background: var(--tab-daily-soft); padding: 5px; border-radius: 5px; }
+.beginner-guide-log-demo {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  border: 1px solid var(--panel-line);
+  border-radius: 8px;
+  padding: 10px;
+  margin-bottom: 12px;
+}
+.beginner-guide-log-demo strong { font-variant-numeric: tabular-nums; }
+.beginner-guide-log-stop { background: var(--live-soft); padding: 4px 7px; border-radius: 6px; color: var(--ink); }
+.beginner-guide-tip { padding: 10px; border-radius: 8px; background: var(--tab-weekly-soft); }
+.beginner-guide-body .beginner-guide-note { font-size: .75rem; color: var(--muted); }
+@media print {
+  .beginner-guide-intro, .beginner-guide-backdrop { display: none !important; }
+}
