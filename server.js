@@ -78,6 +78,7 @@ app.get("/api/contrast-sets", (_req, res) => {
 
 app.get("/api/validation-session", validationAccess.status);
 app.post("/api/validation-session", validationAccess.login);
+require("./src/services/recordingCorpus").installRecordingCorpusRoutes(app, express, validationAccess, path.join(LOG_DIR, "recording-corpus-v1"));
 
 app.get("/api/validation-logs", validationAccess.requireAccess, async (req, res) => {
   try {

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>録音データ収集 | Accent Mirror Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#edf3f0;color:#1d302b;font:16px/1.6 system-ui,sans-serif}main{max-width:720px;margin:auto;padding:18px 16px 56px}header{margin:12px 0 20px}h1{font-size:27px;line-height:1.25;margin:8px 0}h2{font-size:20px;margin:0 0 12px}p{margin:8px 0}.card{background:#fff;border:1px solid #dae4de;border-radius:20px;padding:20px;margin:14px 0;box-shadow:0 3px 12px #243b3010}.muted{color:#52665d;font-size:14px}a{color:#28674e}button,input,textarea,select{font:inherit}button{border:1px solid #c8d9cf;border-radius:12px;background:#edf4ef;color:#214a39;font-weight:650;padding:12px;min-height:48px;cursor:pointer}button.primary{background:#23674d;color:white;border-color:#23674d}button.recording{background:#a02f39;color:white;border-color:#a02f39}button:disabled{opacity:.48;cursor:default}input,textarea,select{background:white;border:1px solid #b9cbc0;border-radius:10px;padding:12px;width:100%;color:#21332b;font-size:16px}label{display:block;font-weight:650;margin:10px 0 5px}textarea{resize:vertical;min-height:75px}audio{width:100%;margin:10px 0}.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1}.full{width:100%}progress{width:100%;height:12px;accent-color:#23674d}#phrase{font-size:28px;font-weight:750;line-height:1.3;margin:12px 0}#instruction{background:#f0f7f2;padding:13px;border-radius:12px}#status{min-height:26px;color:#36614e;overflow-wrap:anywhere}.take{border-top:1px solid #dce5dd;padding:14px 0 4px}.take button{font-size:14px}.take .meta{font-weight:650}.danger{color:#a02f39}.selected{color:#23674d}ul{padding-left:20px}[hidden]{display:none!important}
+</style>
+<script src="/recording-lab.js" defer></script>
+</head>
+<body><main>
+<a href="/?lab=1" id="back">← 通常のLabに戻る</a>
+<header><div class="muted">Accent Mirror Lab</div><h1>録音データ収集</h1><p>同じ英文を、発音の癖を一つずつ変えて記録します。</p></header>
+<section class="card" id="auth"><h2>検証ログ管理キーで接続</h2><form id="login"><label for="key">管理キー</label><input id="key" type="password" autocomplete="current-password" required><button class="primary full" type="submit" style="margin-top:12px">接続する</button></form><p id="authStatus" role="status" class="muted"></p></section>
+<div id="content" hidden>
+<section class="card">
+<div class="row"><h2>収集状況</h2><button id="refresh" style="flex:0 0 auto">更新</button></div>
+<strong id="progressText">読み込み中</strong><progress id="progress" value="0" max="1"></progress>
+<p class="muted" id="quota"></p><p class="muted">まず自然な発音を1回保存し、続けて気になる癖を録音します。各パターンは複数回保存できます。</p>
+</section>
+<section class="card">
+<h2>録音する</h2>
+<label for="pattern">発音パターン</label><select id="pattern"></select>
+<div class="row" style="margin-top:8px"><button id="prev">前のパターン</button><button id="next">次の未収集</button></div>
+<p id="phrase"></p><p id="translation" class="muted"></p><p id="instruction"></p>
+<label for="kind">録音する音声</label><select id="kind"><option value="english">英語（検証用）</option><option value="japanese">日本語（理想のミラー・任意）</option></select>
+<div id="pairArea" hidden><label for="pair">対応する英語録音</label><select id="pair"></select></div>
+<label for="note">メモ（任意）</label><textarea id="note" maxlength="500" placeholder="例：help の語尾だけを弱くした"></textarea>
+<button id="record" class="primary full">録音を開始</button>
+<p id="status" role="status" aria-live="polite">録音は最大30秒です。</p>
+<div id="draft" hidden><audio id="preview" controls playsinline></audio><div class="row"><button id="discard">録り直す</button><button id="save" class="primary">この録音を保存</button></div></div>
+<p class="muted">収集時はAIの診断・音声生成は行いません。保存した音声は開発者用のサーバー領域に残ります。ご自身の声のみ記録してください。</p>
+</section>
+<section class="card"><h2>保存済みの録音</h2><p class="muted">現在選択中のパターン。再分析は必要なときだけ通常のLabで行えます。</p><div id="takes"></div></section>
+</div></main></body></html>

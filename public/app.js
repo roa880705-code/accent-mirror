@@ -2468,6 +2468,56 @@ $("validationNote")?.addEventListener("input", queueValidationSave);
 $("validationLoginForm")?.addEventListener("submit", loginValidation);
 $("validationRetryButton")?.addEventListener("click", () => loadServerValidationLogs().catch(error => setValidationSyncStatus(error.message)));
 window.addEventListener("online", () => loadServerValidationLogs().catch(error => setValidationSyncStatus(error.message)));
+$("openRecordingCorpus").onclick = () => {
+  if (labBusy || activeRecorder) return;
+  if (latestAttempt?.labPlan && !queueValidationSave()) return;
+  location.assign("/recording-lab.html");
+};
+async function importCorpusRecording() {
+  const params = new URLSearchParams(location.search);
+  const id = params.get("corpus");
+  if (!id && params.get("lab") !== "1") return;
+  setPracticeViewMode("lab");
+  showPracticeScreen();
+  if (!id) return;
+  const index = contrastSets.findIndex(set => set.id === "lab-could");
+  if (index < 0) throw new Error("録音収集用の英文がありません。");
+  selectContrastSet(index);
+  setLabBusy(true);
+  try {
+  const session = await fetch("/api/validation-session", {cache:"no-store"}).then(r=>r.json());
+  if (!session.authenticated) {
+    $("localStatus").textContent = "管理キーで接続後、ページを再読み込みしてください。";
+    return;
+  }
+  const response = await fetch("/api/lab/recording-corpus/" + encodeURIComponent(id), {cache:"no-store"});
+  if (!response.ok) throw new Error("保存済み録音を取得できませんでした。");
+  const record = await response.json();
+  if (record.kind !== "english") throw new Error("英語の録音を選んでください。");
+  const corpus = await fetch("/api/lab/recording-corpus", {cache:"no-store"}).then(r=>r.json());
+  const pattern = corpus.patterns.find(p=>p.id===record.patternId);
+  const audio = await fetch("/api/lab/recording-corpus/" + encodeURIComponent(id) + "/audio", {cache:"no-store"});
+  if (!audio.ok) throw new Error("録音音声を取得できませんでした。");
+  const wavBlob = await audio.blob(), buffer=await wavBlob.arrayBuffer(), view=new DataView(buffer);
+  const rate=view.getUint32(24,true), samples=new Float32Array((buffer.byteLength-44)/2);
+  for(let i=0;i<samples.length;i++) samples[i]=view.getInt16(44+i*2,true)/32768;
+  clearResult();
+  $("labCondition").value=record.patternId==="natural"?"natural":"single";
+  $("labIntended").value=[pattern?.label,pattern?.location,record.note].filter(Boolean).join(" ／ ");
+  labRecordingPlan={...readLabPlan(),corpusRecordingId:record.id,corpusPatternId:record.patternId};
+  lastRecording={wavBlob,features:analyzePcm(samples,rate),durationMs:record.durationMs};
+  $("audioPlayback").src=URL.createObjectURL(wavBlob);
+  $("audioPlayback").className="audio";
+  $("rmsValue").textContent=lastRecording.features.rmsScore??"--";
+  $("muffledProxy").textContent=lastRecording.features.muffledProxy??"--";
+  $("localStatus").textContent="保存済み録音を読み込みました。再生して確認し、Azure診断を押してください。";
+  validationAuthenticated=true;
+  renderLabControls();
+  params.delete("corpus");params.delete("lab");
+  history.replaceState(null,"",location.pathname+(params.size?"?"+params.toString():""));
+  scrollToRecordSection();
+  } finally { setLabBusy(false); }
+}
 $("recordLocalButton").onclick = localRecord;
 $("modelVoiceButton").onclick = playModelVoice;
 $("azureButton").onclick = azureDiagnose;
@@ -2493,9 +2543,10 @@ initializeComparisonPanel();
 loadFriendCount();
 renderFriendCount();
 renderHomeCrowd();
-loadContrastSets().catch((error) => {
+loadContrastSets().then(importCorpusRecording).catch((error) => {
   console.error(error);
   $("contrastButtons").textContent = error.message;
+  if (new URLSearchParams(location.search).has("corpus")) $("localStatus").textContent = error.message;
 });
 loadMirrorProfile();
 saveMirrorProfile();
