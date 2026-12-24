@@ -5844,7 +5844,7 @@
         somedayChoiceMemoBtn.removeEventListener("click", onMemo);
         somedayChoiceDeleteBtn.removeEventListener("click", onDelete);
         somedayChoiceCancelBtn.removeEventListener("click", onCancel);
-        somedayChoiceModal.removeEventListener("mousedown", onBackdrop);
+        somedayChoiceModal.removeEventListener("pointerdown", onBackdrop);
         resolve(result);
       }
       function onEdit() {
@@ -5879,7 +5879,9 @@
       somedayChoiceMemoBtn.addEventListener("click", onMemo);
       somedayChoiceDeleteBtn.addEventListener("click", onDelete);
       somedayChoiceCancelBtn.addEventListener("click", onCancel);
-      somedayChoiceModal.addEventListener("mousedown", onBackdrop);
+      // Use a new physical press, not the compatibility mousedown generated
+      // by the same touch release which opened this modal.
+      somedayChoiceModal.addEventListener("pointerdown", onBackdrop);
     });
   }
 
@@ -6622,6 +6624,9 @@
   function startTasklistChipDrag(e, chip, listEl, onTapLikeRelease, onReorderCommit) {
     if (e.button !== undefined && e.button !== 0) return;
     e.stopPropagation();
+    // A touch release opens the editor itself. Suppress compatibility mouse
+    // events that could hit the newly opened backdrop rather than this chip.
+    if (e.pointerType === "touch") e.preventDefault();
     if (tasklistScrollMomentumCancel) {
       tasklistScrollMomentumCancel();
       tasklistScrollMomentumCancel = null;
@@ -6733,7 +6738,7 @@
     }
   }
 
-  function onTasklistChipDragEnd() {
+  function onTasklistChipDragEnd(event) {
     if (!tasklistReorderCtx) return;
     const ctx = tasklistReorderCtx;
     document.removeEventListener("pointermove", onTasklistChipDragMove);
@@ -6749,7 +6754,7 @@
 
     if (ctx.phase === "pending") {
       ctx.chip.classList.remove("armed");
-      ctx.onTapLikeRelease();
+      if (event?.type !== "pointercancel") ctx.onTapLikeRelease();
       return;
     }
 

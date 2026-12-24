@@ -87,8 +87,19 @@ for (const width of [320, 390, 430]) {
 test('mobile tap/edit/add/complete/reload retain real tree structure', async()=>{
   const {page,context,errors}=await open(390);
   try {
+    // Capture actual events on the first root tap to diagnose an editor
+    // opening and then closing in the same touch gesture.
+    await page.evaluate(() => {
+      window.fixtureTapEvents = [];
+      const record = e => window.fixtureTapEvents.push([e.type,e.target.id || e.target.className,e.pointerType || '',e.detail,
+        document.getElementById('somedayChoiceModal').hidden]);
+      for(const name of ['pointerdown','pointerup','pointercancel','mousedown','mouseup','click']) document.addEventListener(name,record,true);
+      new MutationObserver(records => records.forEach(r => window.fixtureTapEvents.push(['modal hidden changed',r.oldValue, r.target.hidden])))
+        .observe(document.getElementById('somedayChoiceModal'),{attributes:true,attributeFilter:['hidden'],attributeOldValue:true});
+    });
     await chip(page,family[0].label).tap();
-    await modal(page).waitFor();
+    try { await modal(page).waitFor(); }
+    catch(error) { console.log('Synthetic root tap trace:',JSON.stringify(await page.evaluate(()=>window.fixtureTapEvents))); throw error; }
     await cancel(page);
     await chip(page,family[3].label).tap();
     await modal(page).waitFor();
@@ -151,4 +162,25 @@ test('all six tabs open on small screens (light and dark)', async()=>{
       assert.deepEqual(errors,[]);
     }finally{await context.close();}
   }
+});
+
+test('a single parent on month/week/day can close its expanded children by tapping background or Close', async()=>{
+  const {page,context,errors}=await open(390,844,true);
+  try{
+    for(const [tab,prefix] of [['monthly','monthly'],['weekly','weekly'],['daily','calendar']]){
+      await page.locator('.tab-'+tab).tap();
+      const root=page.locator('#'+prefix+'UnplannedList [data-someday-id="r"]');
+      const children=page.locator('#'+prefix+'SubtaskBox');
+      await root.tap();
+      await children.waitFor({state:'visible'});
+      await page.locator('#'+prefix+'UnplannedBox > .calendar-unplanned-title').tap();
+      await children.waitFor({state:'hidden'});
+      await root.tap();
+      await children.waitFor({state:'visible'});
+      await children.getByRole('button',{name:'子タスクの展開を閉じる'}).tap();
+      await children.waitFor({state:'hidden'});
+      assert.equal(await modal(page).isVisible(),false);
+    }
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
 });
