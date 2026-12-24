@@ -1629,6 +1629,7 @@ function buildLengthAndPronunciationSignals(words) {
         signals.push("could-vowel-long");
         events.push({
           key: "could:vowel-long",
+          phone: longestVowel.phone,
           type: "length",
           word: word.original,
           label: "Could の母音が長め",
@@ -2541,7 +2542,8 @@ function buildPhonemeTimeline(words, meaningJapanese) {
       // 英単語がどの日本語ミラーの「役割(role)」に対応するかの静的な対応表。
       // voiceScript.segments[].role と突き合わせることで、フロントエンドが
       // 英語原文とミラー読み上げ文の対応箇所を色分けできるようにする。
-      roles: japaneseRolesForEnglishWord(word.word, meaningJapanese)
+      roles: japaneseRolesForEnglishWord(word.word, meaningJapanese),
+      semanticAlignment: Boolean(phraseAlignment(meaningJapanese))
     };
   });
 }
@@ -2620,8 +2622,8 @@ function soundClassForPhone(phone) {
 function buildSoundSignature(words) {
   const weakPhones = [];
   const allPhones = [];
-  (words || []).forEach((word) => {
-    (word.phones || []).forEach((phone) => {
+  (words || []).forEach((word, wordIndex) => {
+    (word.phones || []).forEach((phone, phoneIndex) => {
       const phoneName = String(phone.phone || "");
       const score = phoneScoreValue(phone);
       allPhones.push({
@@ -2636,6 +2638,7 @@ function buildSoundSignature(words) {
       });
       if (score >= 72) return;
       weakPhones.push({
+        wordIndex, phoneIndex,
         word: word.word,
         original: word.original || word.word,
         phone: phoneName,
@@ -2751,28 +2754,59 @@ function vowelPhoneCountForWord(word) {
   return (word?.phones || []).filter((phone) => isVowelPhone(phone.phone)).length;
 }
 
-function syllablePositionForPhone(word, phoneName) {
+// The position is relative to the corresponding word (or a verified idiom),
+// not to the entire English sentence. Use phone centres rather than edges, so
+// e.g. the two internal phones of a four-phone word both fall in the middle.
+function syllablePositionForPhone(word, phoneName, phoneIndex, phraseWords = null) {
   const phones = word?.phones || [];
-  if (!phones.length) return { scope: "word", fraction: 0.5, slot3: null, syllables: 1 };
-  const vowelCount = Math.max(1, vowelPhoneCountForWord(word));
-  if (vowelCount <= 1) return { scope: "whole", fraction: 0.5, slot3: null, syllables: vowelCount };
+  const syllables = Math.max(1, vowelPhoneCountForWord(word));
+  const unknown = { scope: "word", fraction: 0.5, slot3: null, syllables, positionKnown: false };
+  if (!phones.length) return unknown;
+  const target = String(phoneName || "").toLowerCase();
+  const hits = phones.map((phone, index) => String(phone.phone || "").toLowerCase() === target ? index : -1).filter((i) => i >= 0);
+  const index = Number.isInteger(phoneIndex) && phoneIndex >= 0 && phoneIndex < phones.length
+    && (!target || hits.includes(phoneIndex)) ? phoneIndex : hits.length === 1 ? hits[0] : -1;
+  if (index < 0) return unknown;
 
-  const targetPhone = String(phoneName || "").toLowerCase();
-  const phoneIndex = Math.max(0, phones.findIndex((phone) => String(phone.phone || "").toLowerCase() === targetPhone));
-  const index = phoneIndex >= 0 ? phoneIndex : Math.floor(phones.length / 2);
-  const fraction = phones.length <= 1 ? 0.5 : Math.max(0, Math.min(1, index / (phones.length - 1)));
+  let before = 0, total = phones.length;
+  if (phraseWords) {
+    const wordIndex = phraseWords.indexOf(word);
+    if (wordIndex < 0 || phraseWords.some((w) => !w.phones?.length)) return unknown;
+    before = phraseWords.slice(0, wordIndex).reduce((sum, w) => sum + w.phones.length, 0);
+    total = phraseWords.reduce((sum, w) => sum + w.phones.length, 0);
+  }
+  const fraction = (before + index + 0.5) / total;
   return {
-    scope: "syllable",
-    fraction,
-    slot3: Math.max(0, Math.min(2, Math.floor(fraction * 3))),
-    syllables: vowelCount
+    scope: "syllable", fraction, slot3: Math.min(2, Math.floor(fraction * 3)),
+    syllables, positionKnown: true, phoneIndex: index, positionUnit: phraseWords ? "idiom" : "word"
   };
 }
 
 function phoneNameFromPronunciationEvent(event) {
   const key = String(event?.key || "");
-  const match = key.match(/^[^:]+:([a-zɑɪʊəɛæɔɜʌθðʃʒŋ]+)-/i);
-  return match ? match[1] : "";
+  const explicit = key.match(/:(?:final-weak|final-vowel-long|phonics-trace):([^:]+)$/u);
+  if (explicit) return explicit[1];
+  const direct = key.match(/^[^:]+:(?:final-)?([a-zɑɪʊəɛæɔɜʌθðʃʒŋ]+)-(?:weak|vowel-added|check)$/iu);
+  return direct ? direct[1] : "";
+}
+
+// For known idioms, locate an individual phone within the entire idiom, not
+// within the sentence. Never infer a position if an occurrence is ambiguous.
+function semanticPhonePosition(word, event, words, meaningJapanese) {
+  const part = phraseAlignment(meaningJapanese)?.find((p) => p.englishWords.includes(String(word?.word || "").toLowerCase()));
+  const name = event.phone || phoneNameFromPronunciationEvent(event);
+  let phoneIndex = event.phoneIndex;
+  if (!Number.isInteger(phoneIndex) && word?.phones?.length) {
+    if (event.type === "initial-consonant") phoneIndex = 0;
+    if (event.type === "final-consonant" || event.type === "linking" || /:final-vowel-long:/.test(event.key || "")) phoneIndex = word.phones.length - 1;
+  }
+  let phraseWords = null;
+  if (part?.positionWords) {
+    const matches = words.map((w, index) => part.positionWords.every((value, offset) => words[index + offset]?.word === value) ? index : -1).filter((i) => i >= 0);
+    if (matches.length !== 1) return { scope: "word", fraction: 0.5, slot3: null, syllables: 1, positionKnown: false };
+    phraseWords = words.slice(matches[0], matches[0] + part.positionWords.length);
+  }
+  return syllablePositionForPhone(word, name, phoneIndex, phraseWords);
 }
 
 // r/l など、聞き間違えると別の実在単語になる紛らわしい単語ペア。
@@ -2807,19 +2841,34 @@ const CONFUSABLE_WORD_PAIRS = {
 
 // Explicit bilingual alignment: a shared source of truth for diagnosis and audio.
 const VERIFIED_PHRASE_ALIGNMENT = {
+  "手伝ってもらえますか？": [
+    { text: "手伝って", role: "request-action", englishWords: ["help"], slots: ["て", "つだ", "って"] },
+    // me is implicit in this Japanese translation; do not assign it arbitrarily.
+    { text: "もらえますか？", role: "request-ending", englishWords: ["could", "you"], slots: ["もら", "えま", "すか？"] }
+  ],
+  "手伝ってください。": [
+    { text: "手伝って", role: "request-action", englishWords: ["help"], slots: ["て", "つだ", "って"] },
+    { text: "ください。", role: "request-ending", englishWords: ["please"], slots: ["く", "だ", "さい。"] }
+  ],
+  "帰りにそれを取ってきてもらえますか？": [
+    { text: "帰りに", role: "time", englishWords: ["on", "your", "way", "home"], positionWords: ["on", "your", "way", "home"], slots: ["か", "えり", "に"] },
+    { text: "それを", role: "request-object", englishWords: ["it"], slots: ["そ", "れ", "を"] },
+    { text: "取ってきて", role: "request-action", englishWords: ["pick", "up"], positionWords: ["pick", "it", "up"], slots: ["と", "って", "きて"] },
+    { text: "もらえますか？", role: "request-ending", englishWords: ["could", "you"], slots: ["もら", "えま", "すか？"] }
+  ],
   "こんにちは、はじめまして。": [
-    { text: "こんにちは、", role: "greeting-opening", englishWords: ["hi"] },
-    { text: "はじめまして。", role: "greeting-introduction", englishWords: ["nice", "to", "meet", "you"] }
+    { text: "こんにちは、", role: "greeting-opening", englishWords: ["hi"], slots: ["こん", "に", "ちは、"] },
+    { text: "はじめまして。", role: "greeting-introduction", englishWords: ["nice", "to", "meet", "you"], positionWords: ["nice", "to", "meet", "you"], slots: ["はじ", "めま", "して。"] }
   ],
   "私はここに住んでいます。": [
-    { text: "私は", role: "subject", englishWords: ["i"] },
-    { text: "ここに", role: "time", englishWords: ["here"] },
-    { text: "住んでいます。", role: "predicate", englishWords: ["live"] }
+    { text: "私は", role: "subject", englishWords: ["i"], slots: ["わ", "た", "しは"] },
+    { text: "ここに", role: "time", englishWords: ["here"], slots: ["こ", "こ", "に"] },
+    { text: "住んでいます。", role: "predicate", englishWords: ["live"], slots: ["すん", "でい", "ます。"] }
   ],
   "私はここを去ります。": [
-    { text: "私は", role: "subject", englishWords: ["i"] },
-    { text: "ここを", role: "time", englishWords: ["here"] },
-    { text: "去ります。", role: "predicate", englishWords: ["leave"] }
+    { text: "私は", role: "subject", englishWords: ["i"], slots: ["わ", "た", "しは"] },
+    { text: "ここを", role: "time", englishWords: ["here"], slots: ["こ", "こ", "を"] },
+    { text: "去ります。", role: "predicate", englishWords: ["leave"], slots: ["さ", "り", "ます。"] }
   ]
 };
 
@@ -3043,19 +3092,23 @@ function buildMirrorLocalEvents({ meaning, words, speechFeatures, soundSignature
         ? wordRoles
         : japaneseRolesForEnglishWord(eventWord, meaningJapanese);
 
+    const location = word && (event.type !== "linking" || (aligned && targetRoles.length === 1 && eventWords.every((w) => japaneseRolesForEnglishWord(w, meaningJapanese).includes(targetRoles[0])))) ? semanticPhonePosition(word, event, words, meaningJapanese) : { scope: "phrase", fraction: 0.5, slot3: null, syllables: 1 };
+    const hasPhoneEvidence = Boolean(event.phone || phoneNameFromPronunciationEvent(event)
+      || Number.isInteger(event.phoneIndex) || ["initial-consonant", "final-consonant"].includes(event.type));
     localEvents.push({
       id: `event-${index + 1}-${event.key || issueType}`,
       source: "pronunciationEvents",
       issueType,
       word: event.word || null,
       key: event.key || null,
+      words: eventWords,
       timeRangeMs: word ? timeRangeMsForWord(word) : null,
-      syllablePosition: word ? syllablePositionForPhone(word, event.phone || phoneNameFromPronunciationEvent(event)) : { scope: "phrase", fraction: 0.5, slot3: null, syllables: 1 },
+      syllablePosition: location,
       severity: event.level || (event.strength === "strong" ? "high" : "low"),
       ...(event.basis === "model-relative-duration" ? { strength: event.strength } : {}),
       confidence: event.confidence || (event.strength === "strong" ? "medium" : "low"),
-      // New duration events require a verified alignment; legacy rules are unchanged.
-      voiceEligible: event.voiceEligible !== false && (event.basis !== "model-relative-duration" || Boolean(aligned && word && targetRoles.length)),
+      // Duration candidates require a verified alignment. A verified mapping with missing phone evidence stays analysis-only.
+      voiceEligible: event.voiceEligible !== false && (!aligned || !eventWord || (targetRoles.length > 0 && (!hasPhoneEvidence || location.positionKnown))) && (event.basis !== "model-relative-duration" || Boolean(aligned && word && targetRoles.length)),
       basis: event.basis || null,
       durationEvidence: event.durationEvidence || null,
       targetRoles,
@@ -3066,7 +3119,10 @@ function buildMirrorLocalEvents({ meaning, words, speechFeatures, soundSignature
   });
 
   (soundSignature?.weakPhones || []).slice(0, 8).forEach((phone, index) => {
+    const aligned = phraseAlignment(meaningJapanese);
+    const location = semanticPhonePosition(words[phone.wordIndex] || byWord.get(String(phone.word || "").toLowerCase()), phone, words, meaningJapanese);
     const alreadyCovered = localEvents.some((event) => String(event.word || "").toLowerCase() === String(phone.word || "").toLowerCase()
+      && (!aligned || (location.positionKnown && event.syllablePosition?.phoneIndex === location.phoneIndex))
       && ["consonant_or_phonics", "subtle_phonics_trace", "liquid_confusion", "katakana_delivery"].includes(event.issueType));
     if (alreadyCovered) return;
     const issueType = phone.class === "vowel" ? "vowel_weakness" : phone.class === "liquid" ? "liquid_confusion" : "consonant_or_phonics";
@@ -3077,10 +3133,10 @@ function buildMirrorLocalEvents({ meaning, words, speechFeatures, soundSignature
       word: phone.original || phone.word,
       phone: phone.phone,
       timeRangeMs: null,
-      syllablePosition: syllablePositionForPhone(byWord.get(String(phone.word || "").toLowerCase()), phone.phone),
+      syllablePosition: location,
       severity: Number(phone.score ?? 100) < 45 ? "high" : Number(phone.score ?? 100) < 62 ? "medium" : "low",
       confidence: Number.isFinite(phone.durationMs) && phone.durationMs > 0 ? "medium" : "low",
-      voiceEligible: !phraseAlignment(meaningJapanese) || (Number.isFinite(phone.durationMs) && phone.durationMs > 0),
+      voiceEligible: !aligned || (location.positionKnown && japaneseRolesForEnglishWord(phone.word, meaningJapanese).length > 0 && Number.isFinite(phone.durationMs) && phone.durationMs > 0),
       targetRoles: japaneseRolesForEnglishWord(phone.word, meaningJapanese),
       englishEvidence: `${phone.original || phone.word} の ${phone.phone} は score ${phone.score}で、はっきり聞こえるとみなす基準72を下回っています。${phone.class} の弱さとして扱う候補です。`,
       mirrorAction: phone.class === "vowel"
@@ -3152,6 +3208,8 @@ function buildMirrorLocalEvents({ meaning, words, speechFeatures, soundSignature
       katakanaHeavyWords.forEach((heavyWord) => {
         const sourceWord = byWord.get(heavyWord);
         const wordRoles = [...japaneseRolesForEnglishWord(heavyWord, meaningJapanese)];
+        const precise = localEvents.some((event) => String(event.word || "").toLowerCase() === heavyWord
+          && event.issueType === "katakana_delivery" && event.syllablePosition?.positionKnown && eventCanAffectMirrorVoice(event));
         localEvents.push({
           id: `katakana-delivery-${heavyWord}`,
           source: "soundSignature",
@@ -3161,7 +3219,8 @@ function buildMirrorLocalEvents({ meaning, words, speechFeatures, soundSignature
           syllablePosition: { scope: "phrase", fraction: 0.5, slot3: null, syllables: 1 },
           severity: "medium",
           confidence: "medium",
-          targetRoles: wordRoles.length ? wordRoles : ["request-action", "request-ending", "predicate", "predicate-ending", "object", "request-object"],
+          voiceEligible: !phraseAlignment(meaningJapanese) || (!precise && wordRoles.length > 0),
+          targetRoles: wordRoles.length || phraseAlignment(meaningJapanese) ? wordRoles : ["request-action", "request-ending", "predicate", "predicate-ending", "object", "request-object"],
           englishEvidence: `${sourceWord?.original || heavyWord} の母音や語尾が日本語的に残り、カタカナ英語寄りに聞こえる候補です。`,
           mirrorAction: "子音欠落ではなく、母音つき・粒立ち・短い区切りとして日本語ミラーに反映する。",
           preserveMeaning: true
@@ -3197,7 +3256,7 @@ function mirrorActionAsCompletedStatement(mirrorAction) {
 // (検出根拠)と mirrorAction(反映内容)は元々イベントごとに個別に書かれた
 // 具体的な日本語文のため、新たに別の定型文マップを作るのではなく、これらを
 // そのまま組み合わせて説明文にする。
-function buildTopQuirkExplanations(mirrorLocalEvents, voiceScript) {
+function buildTopQuirkExplanations(mirrorLocalEvents, voiceScript, meaningJapanese) {
   const segments = Array.isArray(voiceScript?.segments) ? voiceScript.segments : [];
   const events = (mirrorLocalEvents?.events || [])
     .filter((event) => !event.global && event.englishEvidence)
@@ -3207,7 +3266,7 @@ function buildTopQuirkExplanations(mirrorLocalEvents, voiceScript) {
   const seen = new Set();
   const top = [];
   for (const event of events) {
-    const dedupeKey = `${event.issueType}:${String(event.word || "global").toLowerCase()}`;
+    const dedupeKey = `${event.issueType}:${String(event.word || "global").toLowerCase()}:${event.syllablePosition?.slot3 ?? "whole"}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
     top.push(event);
@@ -3218,8 +3277,20 @@ function buildTopQuirkExplanations(mirrorLocalEvents, voiceScript) {
     const matches = segments.filter((seg) => (event.targetRoles || []).length
       && roleMatchesTarget(seg.role, event.targetRoles)
       && eventMatchesRoleSyllable(event, seg.role));
-    const japaneseSegmentText = matches.map((seg) => seg.sourceText || seg.text || "").join("");
-    const locationLabel = event.word ? `"${event.word}"` : "文全体";
+    // Analysis-only candidates can still display a proposed precise slot without
+    // needlessly splitting the actual audio script.
+    const aligned = phraseAlignment(meaningJapanese);
+    const japaneseSegmentText = matches.map((seg) => {
+      if (!syllableSlotFromRole(seg.role) && event.syllablePosition?.positionKnown) {
+        const part = aligned?.find((p) => p.role === seg.role);
+        if (part?.slots?.length) return part.slots[event.syllablePosition.slot3] || "";
+      }
+      return seg.sourceText || seg.text || "";
+    }).join("");
+    const position = event.syllablePosition;
+    const positionLabel = Number.isInteger(position?.slot3) ? ["前半", "中盤", "終盤"][position.slot3] : "";
+    const labelWord = event.word || (event.words?.length ? event.words.join(" ") : "");
+    const locationLabel = labelWord ? `"${labelWord}"${positionLabel ? "（" + (position.positionUnit === "idiom" ? "熟語の" : "語内の") + positionLabel + "）" : ""}` : "文全体";
     const voiceEligible = eventCanAffectMirrorVoice(event) && matches.length > 0;
     const hasOnlyWholeSentence = event.word && matches.every((seg) => seg.role === "sentence");
     const actionSentence = event.mirrorAction || "";
@@ -3233,6 +3304,7 @@ function buildTopQuirkExplanations(mirrorLocalEvents, voiceScript) {
       word: event.word || null,
       severity: event.severity,
       japaneseSegmentText,
+      positionLabel,
       voiceEligible,
       targetRoles: matches.map((seg) => seg.role),
       explanation
@@ -3273,7 +3345,7 @@ function voicePitchFromTimeline(mirrorTimeline, fallbackPitch) {
 function splitMeaningForVoice(meaningJapanese) {
   const text = String(meaningJapanese || "");
   const aligned = phraseAlignment(text);
-  if (aligned) return aligned.map(({ text, role }) => ({ text, role }));
+  if (aligned) return aligned.map(({ text, role, slots }) => ({ text, role, semanticSlots: slots }));
   if (text.includes("塩を取ってもらえ")) {
     return [
       { text: "塩を", role: "request-object" },
@@ -3734,6 +3806,11 @@ function splitForLocalSyllableMapping(parts, transferPlan) {
         role: `${role}-syllable-${index + 1}of${total}`
       }));
     };
+
+    const positioned = (transferPlan?.localEvents?.events || []).some((event) => eventCanAffectMirrorVoice(event)
+      && event.syllablePosition?.scope === "syllable" && roleMatchesTarget(role, event.targetRoles || []));
+    if (!positioned) { expanded.push(part); return; }
+    if (part.semanticSlots?.length) { pushSlots(part.semanticSlots); return; }
 
     if (text === "もらえますか？") {
       pushSlots(["もらえ", "ます", "か？"]);
@@ -4269,6 +4346,7 @@ function segmentArticulationForRole(baseArticulation, role, transferPlan) {
   }
   if (!affectedRoles.size) return baseArticulation;
   const value = String(role || "");
+  if (syllableSlotFromRole(value)) return localEventsForRole(transferPlan, role, ["consonant_or_phonics", "vowel_weakness", "liquid_confusion"]).length ? baseArticulation : "clear";
   const isAffected = [...affectedRoles].some((affected) => value.includes(affected));
   return isAffected ? baseArticulation : "clear";
 }
@@ -4527,10 +4605,10 @@ function timelineToVoiceScript({ meaning, mirrorTimeline, voicePlan, speechFeatu
   const linking = hasTimelineLinking(mirrorTimeline);
   const transferPlan = buildAccentTransferPlan({ speechFeatures, mirrorTimeline, voicePlan, soundSignature, mirrorLocalEvents, expressivenessScale });
   const parts = splitForPitchContour(
-    splitForLocalSyllableMapping(
-      splitForSegmentedDelivery(splitMeaningForVoice(meaning.japanese), transferPlan),
+    splitForSegmentedDelivery(splitForLocalSyllableMapping(
+      splitMeaningForVoice(meaning.japanese),
       transferPlan
-    ),
+    ), transferPlan),
     transferPlan
   );
   const baseRate = voicePlan?.rate || "-4%";
@@ -4575,6 +4653,8 @@ function timelineToVoiceScript({ meaning, mirrorTimeline, voicePlan, speechFeatu
       const accentText = applyAccentTransferToVoiceText(part.text, segmentArticulation, transferPlan, part.role);
       const segmentKatakanaDelivery = hasKatakanaDeliveryForRole(transferPlan, part.role);
       const isFinalSegment = index === parts.length - 1;
+      const internalSlotBoundary = !isFinalSegment && syllableSlotFromRole(part.role)
+        && part.role.replace(/-syllable-\d+of\d+$/, "") === parts[index + 1].role.replace(/-syllable-\d+of\d+$/, "");
       const finalText = applyIntonationPunctuation(accentText, index, parts, transferPlan);
       return {
         text: finalText,
@@ -4593,7 +4673,7 @@ function timelineToVoiceScript({ meaning, mirrorTimeline, voicePlan, speechFeatu
         }),
         volume: segmentVolumeForArticulation(baseVolume, segmentArticulation),
         articulation: segmentArticulation,
-        breakAfterMs: index < parts.length - 1
+        breakAfterMs: internalSlotBoundary ? (segmentKatakanaDelivery ? 90 : 0) : index < parts.length - 1
           ? fastDelivery
             ? Math.min(340, Math.max(transferPlan.hasSegmentedDelivery ? 240 : 0, transferPlan.hasPause ? Math.round(transferPause * 0.8) : 0))
             : Math.max(segmentKatakanaDelivery ? 90 : 0, transferPlan.hasPause ? transferPause : 0, index === 0 ? pauseAfterFirst : 0, weakBreak, slowSegmentPause)
@@ -5017,7 +5097,7 @@ function generateJapaneseMirror({ contrastSet, wordDiagnostics, modelDurationEve
     voiceScript,
     mirrorTimeline,
     mirrorLocalEvents,
-    topQuirks: buildTopQuirkExplanations(mirrorLocalEvents, voiceScript),
+    topQuirks: buildTopQuirkExplanations(mirrorLocalEvents, voiceScript, meaning.japanese),
     soundSignature,
     deviationModel,
     speechFeatures,
