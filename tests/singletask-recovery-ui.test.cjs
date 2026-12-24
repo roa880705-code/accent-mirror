@@ -56,3 +56,38 @@ test('device backup button downloads without needing the cloud, then displays a 
   assert.equal(h.downloads.length,1);
   assert.match(h.deviceMessage.textContent,/データがありません/);
 });
+
+const planFixture={actions:[{key:'plans:v1',action:'restore'},{key:'history:v1',action:'keep'}],invalid:[],incomplete:['history:v1']};
+test('recovery preparation lists actions and saves a fresh safety package only on demand',async()=>{
+  const h=harness();
+  h.appSync.recoveryPlan=()=>planFixture;
+  h.appSync.prepareRecovery=async()=>({status:'prepared',archive:'{"restored":false}',plan:planFixture,unsent:['plans:v1'],deviceDifferences:[],syncBusy:false});
+  h.sandbox.renderSnapshotDetail(fixture);
+  assert.equal(h.downloads.length,0);
+  assert.ok(all(h.root,'p').some(p=>p.textContent.includes('現在のまま保持: 履歴')));
+  const button=all(h.root,'button').find(b=>b.textContent.includes('復元準備'));
+  await button.events.click();
+  assert.equal(h.downloads.length,1);assert.equal(JSON.parse(await h.downloads[0].text()).restored,false);
+  assert.match(h.body.children[0].download,/singletask-pre-restore-2026-12-24/);
+  assert.ok(all(h.root,'p').some(p=>p.textContent.includes('未送信の変更')&&p.textContent.includes('復元はまだ実行していません')));
+});
+test('stale preparation replaces the comparison and requires a new explicit click',async()=>{
+  const h=harness();h.appSync.recoveryPlan=()=>planFixture;
+  const fresh={...fixture,comparedAt:'2026-12-24T02:00:00Z'};
+  h.appSync.prepareRecovery=async()=>({status:'changed',preview:fresh});
+  h.sandbox.renderSnapshotDetail(fixture);
+  await all(h.root,'button').find(b=>b.textContent.includes('復元準備')).events.click();
+  assert.equal(h.downloads.length,0);
+  assert.ok(all(h.root,'p').some(p=>p.textContent.includes('比較後にデータが変わりました')));
+});
+test('switching to another comparison during preparation does not download the old package',async()=>{
+  const h=harness();h.appSync.recoveryPlan=()=>planFixture;
+  let finish;
+  h.appSync.prepareRecovery=()=>new Promise(resolve=>{finish=resolve;});
+  h.sandbox.renderSnapshotDetail(fixture);
+  const request=all(h.root,'button').find(b=>b.textContent.includes('復元準備')).events.click();
+  h.sandbox.renderSnapshotDetail({...fixture,snapshotDate:'2026-12-23'});
+  finish({status:'prepared',archive:'{"restored":false}',plan:planFixture,unsent:[],deviceDifferences:[],syncBusy:false});
+  await request;
+  assert.equal(h.downloads.length,0);
+});

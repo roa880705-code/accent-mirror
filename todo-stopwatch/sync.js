@@ -203,6 +203,66 @@
     });
   }
 
+  // A restore must treat related categories as one set: task IDs, timer
+  // records, and timetable period IDs cross these storage boundaries.
+  const RECOVERY_GROUPS = [
+    ["v6", "history:v1", "drafts:v1", "plans:v1", "someday:v1", "priorityTasks:v1", "thisWeekTasks:v1"],
+    ["timetable:v1", "periodSettings:v1"],
+  ];
+  const objectValue = value => value !== null && typeof value === "object" && !Array.isArray(value);
+  function recoveryShapeMatches(key, value) {
+    if (key === "v6") return objectValue(value) && typeof value.day === "string" &&
+      Array.isArray(value.items) && ["sidework", "interrupt", "chore"].every(k => objectValue(value[k]));
+    if (["history:v1", "someday:v1"].includes(key)) return Array.isArray(value);
+    if (key === "dayTitles:v1") return Array.isArray(value) || objectValue(value);
+    if (key === "periodSettings:v1") return objectValue(value) && Array.isArray(value.periods);
+    if (key === "calendarHourRange:v1") return objectValue(value) &&
+      Number.isFinite(value.startMin) && Number.isFinite(value.endMin) && value.endMin - value.startMin >= 60;
+    return objectValue(value);
+  }
+
+  // Only compare known row fields, independent of API ordering. Including
+  // version stamps detects an intervening edit even when its value matches.
+  function recoveryRowsEqual(a, b, timestampKey) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    const index = new Map(b.map(row => [row.key, row]));
+    return index.size === b.length && a.every(row => {
+      const other = index.get(row.key);
+      return other && row[timestampKey] === other[timestampKey] &&
+        canonicalJson(row.value) === canonicalJson(other.value);
+    });
+  }
+
+  function makeRecoveryPlan(preview) {
+    const snapshot = new Map(preview.rows.map(row => [row.key, row.value]));
+    const current = new Set(preview.currentRows.map(row => row.key));
+    const actions = preview.changes.map(({ key, status }) => {
+      const known = Object.prototype.hasOwnProperty.call(LOCAL_KEY_MAP, key);
+      let action = "keep";
+      if (!known) action = current.has(key) ? "keep-unknown" : "skip-unknown";
+      else if (snapshot.has(key) && !recoveryShapeMatches(key, snapshot.get(key))) action = "invalid";
+      else if (status === "changed" || status === "backup-only") action = "restore";
+      else if (status === "same") action = "same";
+      return { key, action };
+    });
+    const invalid = actions.filter(row => row.action === "invalid").map(row => row.key);
+    const incomplete = RECOVERY_GROUPS.flatMap(group =>
+      group.some(key => actions.some(row => row.key === key && row.action === "restore")) ?
+        group.filter(key => current.has(key) && !snapshot.has(key)) : []);
+    return { actions, invalid, incomplete };
+  }
+
+  function readRecoveryDeviceRows() {
+    const records = [];
+    for (const [key, localKey] of Object.entries(LOCAL_KEY_MAP)) {
+      const raw = profileStorage.getItem(localKey);
+      if (raw === null) continue;
+      try { records.push({ key, value: JSON.parse(raw) }); }
+      catch { records.push({ key, raw, parseError: true }); }
+    }
+    return records;
+  }
+
   function loadMeta() {
     try {
       return JSON.parse(profileStorage.getItem(SYNC_META_KEY)) || {};
@@ -521,7 +581,7 @@
     const out = Object.create(null);
     data.forEach((row) => {
       if (!row || typeof row.key !== "string" || !Object.prototype.hasOwnProperty.call(row, "value") ||
-          !Number.isFinite(new Date(row.updated_at).getTime())) throw new Error("Invalid cloud row");
+          !Number.isFinite(new Date(row.updated_at).getTime()) || Object.prototype.hasOwnProperty.call(out, row.key)) throw new Error("Invalid cloud row");
       out[row.key] = { value: row.value, updated_at: row.updated_at };
     });
     return out;
@@ -981,17 +1041,7 @@
     // the cloud account; no network call or localStorage change.
     deviceArchive() {
       if (!scopeChosen || scopeMismatch || !hasEstablishedProfile()) return null;
-      const records = [];
-      for (const [key, localKey] of Object.entries(LOCAL_KEY_MAP)) {
-        const raw = profileStorage.getItem(localKey);
-        if (raw === null) continue;
-        try {
-          records.push({ key, value: JSON.parse(raw) });
-        } catch {
-          // Keep malformed bytes too, rather than silently dropping them.
-          records.push({ key, raw, parseError: true });
-        }
-      }
+      const records = readRecoveryDeviceRows();
       if (!records.length) return null;
       return JSON.stringify({ format: "schedule-for-singletask-recovery", version: 1,
         source: "device-local", ...(scopeUserId ? { accountId: scopeUserId } : {}),
@@ -1132,6 +1182,53 @@
         }
       }
       return { userId, snapshotDate, rows, currentRows, changes, comparedAt: new Date().toISOString() };
+    },
+    recoveryPlan(preview) {
+      if (!accountMatchesScope() || !preview || session.user.id !== preview.userId ||
+          !Array.isArray(preview.rows) || !preview.rows.length || !Array.isArray(preview.currentRows)) return null;
+      return makeRecoveryPlan(preview);
+    },
+    // Stage a read-only recovery package. Re-read both versions instead of
+    // reusing a potentially stale settings-screen comparison. Never call
+    // syncNow(), markDirty(), or any server write here.
+    async prepareRecovery(preview) {
+      if (!accountMatchesScope() || !preview || session.user.id !== preview.userId ||
+          !Array.isArray(preview.rows) || !preview.rows.length || !Array.isArray(preview.currentRows)) {
+        return { status: "unavailable" };
+      }
+      const userId = session.user.id;
+      try {
+        const fresh = await window.AppSync.getRecoveryPreview(preview.snapshotDate);
+        if (!accountMatchesScope() || session.user.id !== userId || !fresh ||
+            !Array.isArray(fresh.currentRows)) return { status: "unavailable" };
+        if (!recoveryRowsEqual(preview.rows, fresh.rows, "captured_at") ||
+            !recoveryRowsEqual(preview.currentRows, fresh.currentRows, "updated_at")) {
+          return { status: "changed", preview: fresh };
+        }
+        const plan = makeRecoveryPlan(fresh);
+        const deviceRows = readRecoveryDeviceRows();
+        const cloud = new Map(fresh.currentRows.map(row => [row.key, row.value]));
+        const unsent = Object.keys(LOCAL_KEY_MAP).filter(key =>
+          Object.prototype.hasOwnProperty.call(pending, key) ||
+          Object.prototype.hasOwnProperty.call(inFlightPushes, key) || hasUnsyncedLocalEdit(key));
+        const deviceDifferences = deviceRows.filter(row => row.parseError || !cloud.has(row.key) ||
+          canonicalJson(row.value) !== canonicalJson(cloud.get(row.key))).map(row => row.key);
+        const syncBusy = authChecking || initialSyncNeeded || syncError || !!syncInFlight || backgroundCheckInFlight;
+        const conflicts = readConflictCopies(userId);
+        const pendingRows = Object.entries(pending).map(([key, value]) => ({ key, value }));
+        const archive = JSON.stringify({
+          format: "schedule-for-singletask-recovery", version: 1, source: "pre-restore-preparation",
+          accountId: userId, snapshotDate: fresh.snapshotDate, exportedAt: new Date().toISOString(),
+          // This is a safety copy, NOT a server-authorized restore token.
+          restored: false, comparedAt: fresh.comparedAt, currentCloud: fresh.currentRows,
+          selectedBackup: fresh.rows, deviceLocal: deviceRows, deviceConflicts: conflicts, pendingEdits: pendingRows,
+          plan, checks: { unsent, deviceDifferences, syncBusy },
+        }, null, 2);
+        return { status: "prepared", plan, unsent, deviceDifferences, syncBusy, archive };
+      } catch (err) {
+        log("recovery preparation failed", err);
+        return { status: "unavailable" };
+      }
     },
     recoveryArchive(preview, source) {
       // Never create an archive for a previously signed-in account.

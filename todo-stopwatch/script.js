@@ -2298,6 +2298,7 @@
   }
 
   let activeSnapshotDate = null;
+  let snapshotRenderVersion = 0;
 
   function snapshotKeyLabel(key) {
     return Object.prototype.hasOwnProperty.call(SNAPSHOT_KEY_LABELS, key) ? SNAPSHOT_KEY_LABELS[key] : key;
@@ -2368,8 +2369,10 @@
     snapshotConflictPanel.appendChild(message);
   }
 
-  function renderSnapshotDetail(preview) {
+  function renderSnapshotDetail(preview, notice = "") {
+    const renderVersion = ++snapshotRenderVersion;
     snapshotDetail.innerHTML = "";
+    if (notice) snapshotNote(snapshotDetail, notice);
     const rows = preview.rows;
     if (!rows || !rows.length) {
       const empty = document.createElement("p");
@@ -2400,6 +2403,65 @@
     snapshotDetail.appendChild(actions);
     snapshotNote(snapshotDetail, "保存ファイルには予定・メモなどの個人情報が含まれます。安全な場所に保管してください。自動復元・上書きは行いません。");
     snapshotDetail.appendChild(message);
+    const plan = window.AppSync.recoveryPlan?.(preview);
+    if (plan) {
+      const planBlock = document.createElement("div");
+      planBlock.className = "snapshot-prepare-panel";
+      const heading = document.createElement("h4");
+      heading.textContent = "復元準備";
+      planBlock.appendChild(heading);
+      const restoreKeys = plan.actions.filter(row => row.action === "restore").map(row => row.key);
+      const keepKeys = plan.actions.filter(row => ["keep", "keep-unknown"].includes(row.action)).map(row => row.key);
+      const skippedKeys = plan.actions.filter(row => row.action === "skip-unknown").map(row => row.key);
+      const labels = keys => keys.map(snapshotKeyLabel).join("、");
+      snapshotNote(planBlock, restoreKeys.length ? `復元候補（${restoreKeys.length}種類）: ${labels(restoreKeys)}` : "復元候補となる変更はありません。");
+      if (keepKeys.length) snapshotNote(planBlock, `現在のまま保持: ${labels(keepKeys)}`);
+      if (skippedKeys.length) snapshotNote(planBlock, `非対応の履歴項目（復元対象外）: ${labels(skippedKeys)}`);
+      if (plan.invalid.length) snapshotNote(planBlock, `形式の確認が必要: ${labels(plan.invalid)}`);
+      if (plan.incomplete.length) snapshotNote(planBlock, `関連項目が履歴にないため、復元前に確認が必要: ${labels(plan.incomplete)}`);
+      snapshotNote(planBlock, "この日の履歴と現在のクラウド・この端末のデータを再確認し、まとめて控えを保存できます。この操作でデータを上書きすることはありません。");
+      const prepButton = document.createElement("button");
+      prepButton.type = "button";
+      prepButton.className = "btn snapshot-download-btn";
+      prepButton.textContent = "再確認して復元準備の控えを保存";
+      const prepMessage = document.createElement("p");
+      prepMessage.className = "settings-section-note";
+      prepMessage.setAttribute("role", "status");
+      prepButton.addEventListener("click", async () => {
+        if (prepButton.disabled) return;
+        prepButton.disabled = true;
+        prepMessage.textContent = "最新のデータを確認しています…";
+        try {
+          const result = await window.AppSync.prepareRecovery(preview);
+          // A different day, history refresh, or account switch invalidates
+          // this async action. Do not download from a discarded screen.
+          if (renderVersion !== snapshotRenderVersion || !window.AppSync.recoveryPlan(preview)) return;
+          if (result.status === "changed") {
+            renderSnapshotDetail(result.preview, "比較後にデータが変わりました。新しい比較内容をご確認ください。まだ控えの保存・復元は行っていません。");
+            return;
+          }
+          if (result.status !== "prepared") {
+            prepMessage.textContent = "最新データを取得できませんでした。通信状態を確認して再試行してください。";
+            return;
+          }
+          const saved = downloadRecoveryFile(result.archive, `singletask-pre-restore-${preview.snapshotDate}.json`);
+          const issues = [];
+          if (result.unsent.length) issues.push(`未送信の変更: ${labels(result.unsent)}`);
+          if (result.deviceDifferences.length) issues.push(`クラウドと端末で異なる項目: ${labels(result.deviceDifferences)}`);
+          if (result.syncBusy) issues.push("同期が未確認です");
+          if (result.plan.invalid.length || result.plan.incomplete.length) issues.push("履歴の形式・関連項目に確認が必要です");
+          prepMessage.textContent = (saved ? "控えの保存を開始しました。保存先をご確認ください。"
+            : "控えを保存できませんでした。") + (issues.length ? ` 復元前の注意: ${issues.join("。")}。` : "") +
+            " 復元はまだ実行していません。";
+        } catch {
+          if (renderVersion === snapshotRenderVersion) prepMessage.textContent = "準備に失敗しました。もう一度お試しください。";
+        } finally {
+          prepButton.disabled = false;
+        }
+      });
+      planBlock.append(prepButton, prepMessage);
+      snapshotDetail.appendChild(planBlock);
+    }
     const statusNames = { same: "一致", changed: "変更あり", "backup-only": "履歴のみ", "current-only": "現在のみ" };
     rows
       .slice()
@@ -2423,6 +2485,7 @@
 
   async function loadSnapshotDetail(dateStr) {
     activeSnapshotDate = dateStr;
+    const requestVersion = ++snapshotRenderVersion;
     Array.from(snapshotDateList.children).forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.date === dateStr);
     });
@@ -2434,7 +2497,7 @@
     snapshotDetail.appendChild(loading);
     let preview;
     try { preview = await window.AppSync.getRecoveryPreview(dateStr); } catch (err) { preview = null; }
-    if (activeSnapshotDate !== dateStr) return; // 別の日付が選ばれ直した後なら結果を捨てる
+    if (activeSnapshotDate !== dateStr || requestVersion !== snapshotRenderVersion) return; // 古い応答は破棄
     if (preview === null) {
       snapshotDetail.innerHTML = "";
       const err = document.createElement("p");
@@ -2468,6 +2531,7 @@
     snapshotHistoryMessage.textContent = "読み込み中…";
     snapshotDateList.innerHTML = "";
     activeSnapshotDate = null;
+    ++snapshotRenderVersion;
     snapshotDetail.hidden = true;
     snapshotDetail.innerHTML = "";
     renderConflictPanel();

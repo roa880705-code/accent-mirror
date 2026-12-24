@@ -642,3 +642,91 @@ test('all app-owned data keys use profile storage, and only non-data per-device 
   assert.match(html,/id="accountGate"/);
   assert.match(css,/body\.account-gated \.wrap,[\s\S]*?display: none !important/);
 });
+
+const validRecoveryRows = [
+  {user_id:ACCOUNT.user.id,snapshot_date:recoveryDate,key:KEY,value:{'2026-12-24':[{id:'p1',label:'previous plan'}]},captured_at:'2026-12-23T15:05:00Z'},
+  {user_id:ACCOUNT.user.id,snapshot_date:recoveryDate,key:'dailyNotes:v1',value:{'2026-12-24':'old note'},captured_at:'2026-12-23T15:05:00Z'},
+  {user_id:ACCOUNT.user.id,snapshot_date:recoveryDate,key:'futureKey:v9',value:{x:1},captured_at:'2026-12-23T15:05:00Z'}
+];
+const currentPlans = {'2026-12-24':[{id:'p2',label:'today plan'}]};
+test('preparation re-reads both copies and packages cloud, account-local data and prior conflicts without writes',async()=>{
+  const h=harness({snapshots:validRecoveryRows,remote:[row(currentPlans),row({'2026-12-24':'new note'},'dailyNotes:v1'),row({later:true},'futureKey:v10')]});
+  await h.ready();
+  h.rawStorage.setItem('todoStopwatch:syncConflicts:v1:'+ACCOUNT.user.id,JSON.stringify([{key:KEY,value:{old:true}}]));
+  h.rawStorage.setItem(prefix(ACCOUNT_B)+LOCAL,'{"otherSecret":true}');
+  const preview=await h.window.AppSync.getRecoveryPreview(recoveryDate);
+  const reads=h.reads, snapshotsBefore=h.snapshotReads, localBefore=h.localEntries();
+  const plan=h.window.AppSync.recoveryPlan(preview);
+  assert.deepEqual(Object.fromEntries(Array.from(plan.actions,r=>[r.key,r.action])),{[KEY]:'restore','dailyNotes:v1':'restore','futureKey:v9':'skip-unknown','futureKey:v10':'keep-unknown'});
+  const result=await h.window.AppSync.prepareRecovery(preview);
+  assert.equal(result.status,'prepared');
+  assert.equal(h.reads,reads+1); assert.equal(h.snapshotReads,snapshotsBefore+1);
+  const archive=JSON.parse(result.archive);
+  assert.equal(archive.restored,false);
+  assert.equal(archive.accountId,ACCOUNT.user.id);
+  assert.equal(archive.snapshotDate,recoveryDate);
+  assert.deepEqual(archive.currentCloud.find(r=>r.key===KEY).value,currentPlans);
+  assert.deepEqual(archive.deviceLocal.find(r=>r.key===KEY).value,currentPlans);
+  assert.equal(archive.selectedBackup.length,3);
+  assert.equal(archive.deviceConflicts.length,1);
+  assert.equal(archive.checks.unsent.length,0);
+  assert.equal(archive.checks.deviceDifferences.length,0);
+  assert.ok(!result.archive.includes('otherSecret'));
+  assert.deepEqual(h.localEntries(),localBefore); assert.equal(h.writes.length,0);
+});
+test('changed cloud version forces another review even if its value returns to the same content',async()=>{
+  const remote=new Map([[KEY,row(currentPlans)]]);
+  const h=harness({snapshots:validRecoveryRows,sharedRemote:remote});
+  await h.ready();
+  const preview=await h.window.AppSync.getRecoveryPreview(recoveryDate);
+  remote.set(KEY,{...row(currentPlans),updated_at:'2026-12-24T00:00:01Z'});
+  const result=await h.window.AppSync.prepareRecovery(preview);
+  assert.equal(result.status,'changed'); assert.equal(result.archive,undefined);
+  assert.equal(result.preview.currentRows[0].updated_at,'2026-12-24T00:00:01Z');
+  assert.equal(h.writes.length,0);
+});
+test('expired or modified backup requires another review rather than an old package',async()=>{
+  const snapshots=validRecoveryRows.slice();
+  const h=harness({snapshots,remote:[row(currentPlans)]});
+  await h.ready();
+  const preview=await h.window.AppSync.getRecoveryPreview(recoveryDate);
+  snapshots.splice(0,snapshots.length);
+  const result=await h.window.AppSync.prepareRecovery(preview);
+  assert.equal(result.status,'changed'); assert.equal(result.preview.rows.length,0);
+  assert.equal(result.archive,undefined); assert.equal(h.writes.length,0);
+});
+test('preservation package identifies pending edits and differing device data without flushing them',async()=>{
+  const h=harness({snapshots:validRecoveryRows,remote:[row(currentPlans)]});
+  await h.ready();
+  const preview=await h.window.AppSync.getRecoveryPreview(recoveryDate);
+  h.edit({'2026-12-24':[{id:'local',label:'not yet sent'}]});
+  const before=h.localEntries();
+  const result=await h.window.AppSync.prepareRecovery(preview);
+  assert.equal(result.status,'prepared');
+  assert.ok(result.unsent.includes(KEY)); assert.ok(result.deviceDifferences.includes(KEY));
+  const archive=JSON.parse(result.archive);
+  assert.equal(archive.pendingEdits[0].value['2026-12-24'][0].label,'not yet sent');
+  assert.equal(archive.deviceLocal[0].value['2026-12-24'][0].label,'not yet sent');
+  assert.deepEqual(h.localEntries(),before); assert.equal(h.writes.length,0);
+});
+test('plan flags malformed snapshot categories and missing related categories; never proposes deletion',async()=>{
+  const h=harness({snapshots:[...validRecoveryRows,{user_id:ACCOUNT.user.id,snapshot_date:recoveryDate,key:'timetable:v1',value:[],captured_at:'2026-12-23T15:05:00Z'}],remote:[row(currentPlans),row([], 'history:v1')]});
+  await h.ready();
+  const preview=await h.window.AppSync.getRecoveryPreview(recoveryDate);
+  const plan=h.window.AppSync.recoveryPlan(preview);
+  assert.ok(plan.invalid.includes('timetable:v1')); assert.ok(plan.incomplete.includes('history:v1'));
+  assert.ok(plan.actions.some(r=>r.key==='history:v1' && r.action==='keep'));
+  assert.equal(h.writes.length,0);
+});
+test('preparation refuses an old account preview or a fresh read error',async()=>{
+  const errors=[];
+  const h=harness({snapshots:validRecoveryRows,remote:[row(currentPlans)],readErrors:errors});
+  await h.ready();
+  const preview=await h.window.AppSync.getRecoveryPreview(recoveryDate);
+  errors.push(new Error('read failed'));
+  assert.equal((await h.window.AppSync.prepareRecovery(preview)).status,'unavailable');
+  h.auth('SIGNED_IN',ACCOUNT_B);
+  assert.equal(h.window.AppSync.recoveryPlan(preview),null);
+  assert.equal((await h.window.AppSync.prepareRecovery(preview)).status,'unavailable');
+  assert.equal(h.writes.length,0);
+});

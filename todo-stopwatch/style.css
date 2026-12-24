@@ -830,6 +830,25 @@ body {
   padding: 2px 10px;
 }
 
+.snapshot-prepare-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+  border: 1px solid var(--panel-line);
+  border-radius: 8px;
+}
+
+.snapshot-prepare-panel h4 {
+  margin: 0;
+  font-size: 0.83rem;
+  color: var(--ink);
+}
+
+.snapshot-prepare-panel .snapshot-download-btn {
+  flex: none;
+}
+
 .snapshot-key-title {
   margin: 0;
   padding: 6px 0;
