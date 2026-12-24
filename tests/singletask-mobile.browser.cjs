@@ -563,10 +563,9 @@ function installReleaseFixtureSdk() {
           return {error:null};
         },
       },
+      rpc(name,args){return send('usage',{name,args});},
       from(table){
-        if(table==='page_visits'||table==='device_stats')return {
-          insert:async()=>({error:null}),upsert:async()=>({error:null})
-        };
+        if(table==='page_visits'||table==='device_stats')throw Error('Legacy telemetry called');
         if(table==='app_data_snapshots'){
           const filters={};
           const q={
@@ -594,17 +593,23 @@ function installReleaseFixtureSdk() {
   }};
 }
 function createReleaseCloud(){
-  const accounts=new Map, oauthCalls=[], writes=[], snapshots=new Map;
+  const accounts=new Map, oauthCalls=[], writes=[], snapshots=new Map, usageCalls=[];
   const rows=user=>{if(!accounts.has(user))accounts.set(user,new Map);return accounts.get(user);};
   const reply=(data)=>({data:structuredClone(data),error:null});
   const error=message=>({data:null,error:{message}});
-  return {rows,oauthCalls,writes,snapshots,async handle(controller,op,arg){
+  return {rows,oauthCalls,writes,snapshots,usageCalls,async handle(controller,op,arg){
     if(op==='oauth'){
       oauthCalls.push(arg.options);
       if(controller.failLogin){controller.failLogin=false;return {error:{message:'fictional OAuth error'}};}
       return {user:controller.user};
     }
     if(!['fixture-a','fixture-b'].includes(arg.activeUser))return error('anonymous fixture read/write rejected');
+    if(op==='usage'){
+      usageCalls.push(arg);
+      if(arg.name==='singletask_usage_summary_v1')return reply(arg.activeUser==='fixture-b'?{today:2,last7:3,last30:4,editedToday:1}:null);
+      if(arg.name==='singletask_usage_record_v1'&&typeof arg.args?.p_edited==='boolean')return reply(true);
+      return error('unknown usage request');
+    }
     if(op==='read'){
       if(arg.key!=='user_id'||arg.user!==arg.activeUser)return error('fixture account mismatch');
       return reply([...rows(arg.user).values()]);
@@ -634,6 +639,9 @@ async function openReleaseBrowser(cloud,controller,width=390,height=740){
   await context.exposeBinding('fixtureReleaseCloud',(_,op,arg)=>cloud.handle(controller,op,arg));
   await context.route('**/*',route=>{
     const url=route.request().url();
+    if(url===origin+'/sync.js'&&controller.usageEnabled){
+      return route.fulfill({status:200,contentType:'application/javascript',body:fs.readFileSync(path.join(app,'sync.js'),'utf8').replace('const USAGE_STATS_ENABLED = false;','const USAGE_STATS_ENABLED = true;')});
+    }
     if(url.startsWith(origin+'/'))return route.continue();
     if(url==='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js'&&!controller.libraryMissing){
       return route.fulfill({status:200,contentType:'application/javascript',body:'('+installReleaseFixtureSdk.toString()+')()'});
@@ -787,6 +795,41 @@ test('release journey: guest and login retry, task/plan/timer, two-device sync, 
     await p.locator('#accountGateRetry').tap();
     await chip(p,somedayTask).waitFor();
     assert.equal(await p.evaluate(()=>window.AppSync.isSignedIn()),true);
+    assert.deepEqual(a.errors,[]);
+    assert.deepEqual(b.errors,[]);
+  }finally{await a.context.close();if(b)await b.context.close();}
+});
+
+test('usage UI is hidden by default, then requires consent and server admin authorization in enabled fixture', async () => {
+  const cloud=createReleaseCloud(), regular={user:'fixture-a',usageEnabled:true};
+  const a=await openReleaseBrowser(cloud,regular);
+  let b;
+  try{
+    const p=a.page;
+    await p.locator('#beginnerGuideSkip').tap();
+    await switchTab(p,'settings');
+    assert.equal(await p.locator('#usageConsentSection').isVisible(),false);
+    assert.equal(await p.locator('#usageAdminSection').isVisible(),false);
+    assert.equal(cloud.usageCalls.length,0);
+    await loginFixture(p,'fixture-a');
+    await p.locator('#usageConsentSection').waitFor({state:'visible'});
+    assert.equal(await p.locator('#usageAdminSection').isVisible(),false);
+    await p.locator('#usageConsentSection summary').tap();
+    assert.equal(await p.locator('#usageConsentToggle').isChecked(),false);
+    assert.equal(cloud.usageCalls.filter(x=>x.name==='singletask_usage_record_v1').length,0);
+    await p.locator('#usageConsentToggle').check();
+    await fixtureEventually(()=>cloud.usageCalls.some(x=>x.name==='singletask_usage_record_v1'),'consented visit not recorded');
+    await p.locator('#usageConsentToggle').uncheck();
+    assert.equal(await p.evaluate(()=>window.AppSync.hasUsageConsent()),false);
+    b=await openReleaseBrowser(cloud,{user:'fixture-b',usageEnabled:true});
+    const q=b.page;
+    await q.locator('#beginnerGuideSkip').tap();
+    await loginFixture(q,'fixture-b');
+    await q.locator('#usageAdminSection').waitFor({state:'visible'});
+    await q.locator('#usageAdminSection summary').tap();
+    assert.equal(await q.locator('#usageSummary .usage-stat-value').count(),4);
+    assert.deepEqual(await q.locator('#usageSummary .usage-stat-value').allTextContents(),['2人','3人','4人','1人']);
+    assert.equal(await q.getByText('開発者用',{exact:true}).count(),0);
     assert.deepEqual(a.errors,[]);
     assert.deepEqual(b.errors,[]);
   }finally{await a.context.close();if(b)await b.context.close();}

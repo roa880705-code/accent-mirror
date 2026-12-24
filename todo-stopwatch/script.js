@@ -973,15 +973,11 @@
   const settingsSyncBadge = document.getElementById("settingsSyncBadge");
   const settingsAnnouncementsList = document.getElementById("settingsAnnouncementsList");
   const settingsFaqList = document.getElementById("settingsFaqList");
-  const devPasswordGate = document.getElementById("devPasswordGate");
-  const devPasswordInput = document.getElementById("devPasswordInput");
-  const devPasswordUnlockBtn = document.getElementById("devPasswordUnlockBtn");
-  const devPasswordError = document.getElementById("devPasswordError");
-  const devStatsPanel = document.getElementById("devStatsPanel");
-  const devStatsSummary = document.getElementById("devStatsSummary");
-  const devStatsList = document.getElementById("devStatsList");
-  const devTestWriteBtn = document.getElementById("devTestWriteBtn");
-  const devTestWriteResult = document.getElementById("devTestWriteResult");
+  const usageConsentSection = document.getElementById("usageConsentSection");
+  const usageConsentToggle = document.getElementById("usageConsentToggle");
+  const usageAdminSection = document.getElementById("usageAdminSection");
+  const usageSummary = document.getElementById("usageSummary");
+  const usageRefreshBtn = document.getElementById("usageRefreshBtn");
   const snapshotHistorySection = document.getElementById("snapshotHistorySection");
   const snapshotHistoryMessage = document.getElementById("snapshotHistoryMessage");
   const snapshotConflictPanel = document.getElementById("snapshotConflictPanel");
@@ -2146,145 +2142,39 @@
   }
   renderSettingsFaq();
 
-  // --- 設定ページ: 開発者用(アクセス端末数の確認) ---
-  // ブラウザ内で完結する以上、このパスワードは「うっかり開かないための
-  // 目隠し」でしかなく、ソースを見れば誰でも分かる(本物のセキュリティ
-  // ではない)。実データ自体もdevice_stats(匿名・個人情報なし)への
-  // select許可(schema.sql参照)で取得しているため、匿名キーを直接
-  // 叩けば同じ内容は技術的には誰でも読める。
-  const DEV_PANEL_PASSWORD = "8888";
-
-  function formatDevTimestamp(iso) {
-    if (!iso) return "-";
-    const d = new Date(iso);
-    return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  }
-
-  // 経過日数の表示用(相対日数): ミリ秒差を日数に丸めるだけの単純な計算
-  // なので、タイムゾーンをまたぐ端末混在では多少前後する可能性がある —
-  // 開発者向けの目安表示としては十分。
-  function daysBetween(fromIso, toIso) {
-    const from = new Date(fromIso).getTime();
-    const to = toIso ? new Date(toIso).getTime() : Date.now();
-    return Math.max(0, Math.round((to - from) / (24 * 60 * 60 * 1000)));
-  }
-
-  function addDevSummaryStat(label, value) {
-    const stat = document.createElement("div");
-    stat.className = "dev-stats-stat";
-    const valueEl = document.createElement("div");
-    valueEl.className = "dev-stats-stat-value";
-    valueEl.textContent = value;
-    const labelEl = document.createElement("div");
-    labelEl.className = "dev-stats-stat-label";
-    labelEl.textContent = label;
-    stat.append(valueEl, labelEl);
-    devStatsSummary.appendChild(stat);
-  }
-
-  function renderDevStatsMessage(message) {
-    devStatsSummary.innerHTML = "";
-    devStatsList.innerHTML = "";
-    const note = document.createElement("p");
-    note.className = "settings-section-note";
-    note.textContent = message;
-    devStatsSummary.appendChild(note);
-  }
-
-  async function unlockDevPanel() {
-    devStatsPanel.hidden = false;
-    devPasswordGate.hidden = true;
-    renderDevStatsMessage("読み込み中…");
-    if (!window.AppSync || !window.AppSync.isConfigured()) {
-      renderDevStatsMessage("同期機能が設定されていません");
-      return;
+  // The server authorizes the aggregate read. Never expose raw rows or a
+  // client-side password. The admin section is hidden until that read succeeds.
+  async function refreshUsageAdmin() {
+    if (!usageAdminSection || !usageSummary || !window.AppSync?.getUsageSummary) return;
+    usageAdminSection.hidden = true;
+    usageSummary.replaceChildren();
+    const result = await window.AppSync.getUsageSummary();
+    if (!result || !window.AppSync.isSignedIn()) return;
+    const labels = [["today", "今日"], ["last7", "過去7日間"], ["last30", "過去30日間"], ["editedToday", "今日 編集操作あり"]];
+    for (const [key, label] of labels) {
+      const stat = document.createElement("div");
+      stat.className = "usage-stat";
+      const value = document.createElement("div");
+      value.className = "usage-stat-value";
+      value.textContent = `${result[key]}人`;
+      const note = document.createElement("div");
+      note.className = "usage-stat-label";
+      note.textContent = label;
+      stat.append(value, note);
+      usageSummary.appendChild(stat);
     }
-    const rows = await window.AppSync.getDeviceStats();
-    if (rows === null) {
-      renderDevStatsMessage("取得に失敗しました");
-      return;
-    }
-    devStatsSummary.innerHTML = "";
-    devStatsList.innerHTML = "";
-    if (!rows.length) {
-      addDevSummaryStat("端末数", "0台");
-      const note = document.createElement("p");
-      note.className = "settings-section-note";
-      note.textContent =
-        "0台のまま変わらない場合、SupabaseのSQL Editorでdevice_statsテーブルへのselectポリシー(schema.sql参照)がまだ有効になっていない可能性があります。";
-      devStatsList.appendChild(note);
-      return;
-    }
-    const now = Date.now();
-    const activeWithin = (ms) => rows.filter((r) => now - new Date(r.last_seen).getTime() <= ms).length;
-    const totalEdits = rows.reduce((sum, r) => sum + (r.edit_count || 0), 0);
-    addDevSummaryStat("端末数", `${rows.length}台`);
-    addDevSummaryStat("直近7日以内", `${activeWithin(7 * 24 * 60 * 60 * 1000)}台`);
-    addDevSummaryStat("直近30日以内", `${activeWithin(30 * 24 * 60 * 60 * 1000)}台`);
-    addDevSummaryStat("合計編集回数", `${totalEdits}回`);
-
-    // 今まさにこのページを見ている端末自身のID(sync.jsが生成・保存する
-    // ものと同じキー)。一覧の中でどれが自分かひと目で分かるよう印を付ける。
-    let thisDeviceId = null;
-    try {
-      thisDeviceId = localStorage.getItem("todoStopwatch:deviceId:v1");
-    } catch (e) {
-      // localStorageが使えない環境では印を諦める(致命的ではない)
-    }
-
-    rows.forEach((row) => {
-      const isThisDevice = thisDeviceId && row.device_id === thisDeviceId;
-      const rowEl = document.createElement("div");
-      rowEl.className = "dev-stats-row";
-      rowEl.classList.toggle("dev-stats-row-self", isThisDevice);
-      const idEl = document.createElement("div");
-      idEl.className = "dev-stats-row-id";
-      idEl.textContent = isThisDevice ? `${row.device_id}(この端末)` : row.device_id;
-      const detailEl = document.createElement("div");
-      detailEl.className = "dev-stats-row-detail";
-      const lastSeenDaysAgo = daysBetween(row.last_seen, null);
-      const usageSpanDays = daysBetween(row.first_seen, row.last_seen);
-      detailEl.textContent =
-        `初回: ${formatDevTimestamp(row.first_seen)} / 最終: ${formatDevTimestamp(row.last_seen)}` +
-        `(${lastSeenDaysAgo === 0 ? "今日" : `${lastSeenDaysAgo}日前`}) / ` +
-        `利用期間${usageSpanDays}日 / 編集${row.edit_count}回`;
-      rowEl.append(idEl, detailEl);
-      devStatsList.appendChild(rowEl);
+    usageAdminSection.hidden = false;
+  }
+  if (usageConsentSection && usageConsentToggle && window.AppSync?.usageAvailable?.()) {
+    usageConsentSection.hidden = false;
+    usageConsentToggle.checked = window.AppSync.hasUsageConsent();
+    usageConsentToggle.addEventListener("change", () => {
+      window.AppSync.setUsageConsent(usageConsentToggle.checked);
+      usageConsentToggle.checked = window.AppSync.hasUsageConsent();
     });
   }
-
-  function tryUnlockDevPanel() {
-    if (devPasswordInput.value !== DEV_PANEL_PASSWORD) {
-      devPasswordError.hidden = false;
-      devPasswordInput.value = "";
-      return;
-    }
-    devPasswordError.hidden = true;
-    unlockDevPanel();
-  }
-
-  devPasswordUnlockBtn.addEventListener("click", tryUnlockDevPanel);
-  devPasswordInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") tryUnlockDevPanel();
-  });
-
-  // コンソールを開きにくい端末(iPad等)でも、device_statsへの書き込みが
-  // 実際に成功するかその場で確認できるようにするテストボタン。
-  devTestWriteBtn.addEventListener("click", async () => {
-    devTestWriteResult.hidden = false;
-    devTestWriteResult.textContent = "書き込み中…";
-    if (!window.AppSync) {
-      devTestWriteResult.textContent = "同期機能が読み込まれていません";
-      return;
-    }
-    const result = await window.AppSync.testDeviceStatsWrite();
-    if (result.ok) {
-      devTestWriteResult.textContent = `書き込み成功(端末ID: ${result.deviceId})。下の一覧を更新します…`;
-      await unlockDevPanel();
-    } else {
-      devTestWriteResult.textContent = `書き込み失敗: ${result.message}`;
-    }
-  });
+  usageRefreshBtn?.addEventListener("click", refreshUsageAdmin);
+  refreshUsageAdmin();
 
   // --- 設定ページ: バックアップ履歴 ---
   // Supabase側でpg_cronが日本時間0:05頃に自動保存する、直近90日分の

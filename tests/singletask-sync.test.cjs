@@ -22,7 +22,7 @@ const deferred = () => {
   return { resolve, promise };
 };
 
-function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOUNT, readErrors = [], writeErrors = [], firstRead = null, sessionError = null, snapshots = [], snapshotPageSize = 1000, snapshotFailPage = 0, beforeWrite = null, failConflictSave = false, rawLocal = false, initialized = true, signOutError = null, sharedStorage = null, generationProtocol = false, generationState = {value:"0"}, rpcReadErrors = [], beforeRpcWrite = null, restoreProtocol = false, restoreRpc = null, failRestoreMarker = false, libraryMissing = false, signInErrors = [], signInPause = null, authCallbackHash = "" } = {}) {
+function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOUNT, readErrors = [], writeErrors = [], firstRead = null, sessionError = null, snapshots = [], snapshotPageSize = 1000, snapshotFailPage = 0, beforeWrite = null, failConflictSave = false, rawLocal = false, initialized = true, signOutError = null, sharedStorage = null, generationProtocol = false, generationState = {value:"0"}, rpcReadErrors = [], beforeRpcWrite = null, restoreProtocol = false, restoreRpc = null, failRestoreMarker = false, libraryMissing = false, signInErrors = [], signInPause = null, authCallbackHash = "", usageProtocol = false, usageRpc = null } = {}) {
   let now = 1798000000000;
   let idCounter = 1;
   let authHandler;
@@ -30,7 +30,7 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
   let reads = 0;
   let snapshotReads = 0;
   const writes = [], oauthCalls = [];
-  const rpcWrites = [], restoreCalls = [];
+  const rpcWrites = [], restoreCalls = [], usageCalls = [], legacyCalls = [];
   const remoteRows = sharedRemote || new Map(remote.map(r => [r.key, r]));
   // Existing logical fixture data represents a previously initialized
   // profile. New account/legacy tests can use exact physical storage.
@@ -69,6 +69,12 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
   }
   const client = {
     async rpc(name, args) {
+      if (name.startsWith('singletask_usage_')) {
+        usageCalls.push({name,args:JSON.parse(JSON.stringify(args ?? {}))});
+        assert.ok(usageProtocol);
+        if (usageRpc) return usageRpc(name,args);
+        return {data:name === 'singletask_usage_record_v1' ? true : null,error:null};
+      }
       assert.ok(generationProtocol);
       if (name === 'singletask_read_v2') {
         reads++;
@@ -126,6 +132,7 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
         return query;
       }
       if (table !== 'app_data') {
+        legacyCalls.push(table);
         return { insert: async () => ({ error: null }), upsert: async () => ({ error: null }) };
       }
       const write = async (payload, expected, insert) => {
@@ -181,11 +188,12 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
   });
   let code=generationProtocol?source.replace("const SYNC_GENERATION_PROTOCOL = false;","const SYNC_GENERATION_PROTOCOL = true;"):source;
   if(restoreProtocol) code=code.replace("const RESTORE_EXECUTION_ENABLED = false;","const RESTORE_EXECUTION_ENABLED = true;");
+  if(usageProtocol) code=code.replace("const USAGE_STATS_ENABLED = false;","const USAGE_STATS_ENABLED = true;");
   vm.runInContext(code, context, { filename: appPath });
   const drain = async () => { for (let i=0;i<20;i++) await Promise.resolve(); };
   return {
     status, badge, retry, signButton, gate,gateStatus,classes,listeners,
-    localStorage:window.AppDataStorage, rawStorage:localStorage, document, window, writes, oauthCalls, rpcWrites, restoreCalls, timers, intervals,
+    localStorage:window.AppDataStorage, rawStorage:localStorage, document, window, writes, oauthCalls, rpcWrites, restoreCalls, usageCalls, legacyCalls, timers, intervals,
     get reads(){ return reads; }, get reloads(){ return reloads; },
     get snapshotReads(){ return snapshotReads; },
     ready: () => window.AppSyncReady,
@@ -1087,4 +1095,82 @@ test('OAuth start errors are shown, duplicate requests are suppressed and retry 
   assert.equal(h.oauthCalls.length,2);
   assert.deepEqual(h.oauthCalls[1],{provider:'google',options:{redirectTo:'https://fixture.invalid/accent-mirror/todo-stopwatch/'}});
   assert.equal(h.status.textContent.includes('開始できません'),false);
+});
+
+test('draft usage is off even with old device tracking keys or previous consent', async () => {
+  const consentKey = 'todoStopwatch:usageConsent:v1:test-account';
+  const h = harness({local:{[consentKey]:'1','todoStopwatch:deviceId:v1':'fictional'}});
+  await h.ready();
+  assert.equal(h.window.AppDataStorage.openView(),true);
+  h.window.AppSync.recordEdit();
+  h.window.AppSync.setUsageConsent(true);
+  assert.equal(await h.window.AppSync.getUsageSummary(),null);
+  await h.drain();
+  assert.deepEqual(h.usageCalls,[]);
+  assert.deepEqual(h.legacyCalls,[]);
+});
+
+test('enabled proposal still never records guests or unconsenting users', async () => {
+  const guest = harness({session:null,usageProtocol:true});
+  await guest.ready();
+  assert.equal(guest.window.AppDataStorage.openView(),true);
+  guest.window.AppSync.setUsageConsent(true);
+  guest.window.AppSync.recordEdit();
+  assert.equal(await guest.window.AppSync.getUsageSummary(),null);
+  assert.deepEqual(guest.usageCalls,[]);
+  const user = harness({usageProtocol:true});
+  await user.ready();
+  user.window.AppDataStorage.openView();
+  user.window.AppSync.recordEdit();
+  await user.drain();
+  assert.deepEqual(user.usageCalls,[]);
+  assert.equal(user.window.AppSync.hasUsageConsent(),false);
+});
+
+test('usage sends only consented daily visit/edit booleans, stops on opt out and account switch', async () => {
+  const h = harness({usageProtocol:true});
+  await h.ready();
+  h.window.AppDataStorage.openView();
+  h.window.AppSync.setUsageConsent(true);
+  await h.drain();
+  for(let i=0;i<5;i++) h.window.AppSync.recordEdit();
+  await h.drain();
+  assert.deepEqual(h.usageCalls,[
+    {name:'singletask_usage_record_v1',args:{p_edited:false}},
+    {name:'singletask_usage_record_v1',args:{p_edited:true}}
+  ]);
+  h.advance(86400000);
+  await h.tick();
+  assert.equal(h.usageCalls.length,3);
+  h.window.AppSync.setUsageConsent(false);
+  h.window.AppSync.recordEdit();
+  await h.drain();
+  assert.equal(h.usageCalls.length,3);
+  h.window.AppSync.setUsageConsent(true);
+  h.auth('SIGNED_IN',ACCOUNT_B);
+  h.window.AppSync.recordEdit();
+  await h.drain();
+  assert.equal(h.usageCalls.length,3);
+  assert.equal(await h.window.AppSync.getUsageSummary(),null);
+});
+
+test('aggregate accepts four valid counts only and discards an old account response', async () => {
+  const good = {today:2,last7:3,last30:4,editedToday:1};
+  let answer = good;
+  const h = harness({usageProtocol:true,usageRpc:async()=>({data:answer,error:null})});
+  await h.ready();
+  h.window.AppDataStorage.openView();
+  assert.deepEqual(JSON.parse(JSON.stringify(await h.window.AppSync.getUsageSummary())),good);
+  answer = {...good,device_id:'fictional'};
+  assert.equal(await h.window.AppSync.getUsageSummary(),null);
+  answer = {...good,editedToday:3};
+  assert.equal(await h.window.AppSync.getUsageSummary(),null);
+  const pause = deferred();
+  const other = harness({usageProtocol:true,usageRpc:()=>pause.promise});
+  await other.ready();
+  other.window.AppDataStorage.openView();
+  const request = other.window.AppSync.getUsageSummary();
+  other.auth('SIGNED_IN',ACCOUNT_B);
+  pause.resolve({data:good,error:null});
+  assert.equal(await request,null);
 });

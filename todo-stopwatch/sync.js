@@ -16,6 +16,8 @@
   // with disposable data. Never silently fall back to direct table writes.
   const SYNC_GENERATION_PROTOCOL = false;
   const RESTORE_EXECUTION_ENABLED = false;
+  // Enable only after separate privacy, database and retention review.
+  const USAGE_STATS_ENABLED = false;
   let restoreInFlight = false;
   const LOCAL_KEY_MAP = {
     "v6": "todoStopwatch:v6",
@@ -302,6 +304,7 @@
         return false;
       }
       viewActivated = true;
+      if (USAGE_STATS_ENABLED) recordUsage(false);
       return true;
     },
   };
@@ -715,10 +718,6 @@
       }
       pushKey(syncKey);
     });
-    if (editPushTimer) {
-      clearTimeout(editPushTimer);
-      pushEditCount();
-    }
   }
 
   // 保留中(間引き待ち)のpushをすぐに発火させ、さらに現在通信中のpushも
@@ -911,83 +910,61 @@
     }
   }
 
-  // 匿名の端末ID: サインイン不要で「継続利用(何日にまたがって開いたか)」
-  // や「編集した数」を端末ごとに紐付けて把握するための、localStorageに
-  // 一度だけ生成して保存するランダムID(個人情報は含まない)。
-  const DEVICE_ID_KEY = "todoStopwatch:deviceId:v1";
-  function getOrCreateDeviceId() {
+  // Optional account-level usage. No identifier, date, task payload or
+  // increment is supplied by the browser; the server derives identity/day.
+  let usageDay = "";
+  let usageVisitSent = false;
+  let usageEditSent = false;
+  let usageInFlight = false;
+  let usageEditPending = false;
+  const usageAvailable = () => USAGE_STATS_ENABLED && !!client && viewActivated && accountMatchesScope();
+  const usageConsentKey = () => "todoStopwatch:usageConsent:v1:" + encodeURIComponent(scopeUserId);
+  function hasUsageConsent() {
+    if (!usageAvailable()) return false;
+    try { return localStorage.getItem(usageConsentKey()) === "1"; }
+    catch { return false; }
+  }
+  function setUsageConsent(allowed) {
+    if (!usageAvailable()) return;
     try {
-      let id = localStorage.getItem(DEVICE_ID_KEY);
-      if (!id) {
-        id = window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        localStorage.setItem(DEVICE_ID_KEY, id);
+      if (allowed === true) {
+        localStorage.setItem(usageConsentKey(), "1");
+        recordUsage(false);
+      } else {
+        localStorage.removeItem(usageConsentKey());
+        usageEditPending = false;
       }
-      return id;
-    } catch {
-      return null;
+    } catch { /* Consent failure leaves collection unavailable. */ }
+  }
+  async function recordUsage(edited) {
+    if (!hasUsageConsent()) return;
+    const day = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    if (day !== usageDay) {
+      usageDay = day;
+      usageVisitSent = false;
+      usageEditSent = false;
+      usageEditPending = false;
     }
-  }
-
-  function todayStr() {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  }
-
-  // アクセス数・継続利用状況の把握用に、サインインの有無を問わず、この
-  // 端末で「日付が変わって初めて開いた時」だけpage_visitsへ1行記録し、
-  // device_stats(端末ごとの初回/最終アクセス日時)も更新する(誰が開いた
-  // かは分からない匿名カウント、端末ごとのdevice_idだけ紐付く)。タブを
-  // 閉じずに日をまたいで開きっぱなしにするケースにも対応できるよう、
-  // 起動時だけでなくINTERVALでも日付が変わっていないか確認する。
-  // 失敗しても画面には一切影響させない。
-  const VISIT_DATE_KEY = "todoStopwatch:visitLoggedDate:v1";
-  const VISIT_RECHECK_MS = 15 * 60 * 1000;
-  function logVisitIfNewDay() {
+    if (edited === true && !usageEditSent) usageEditPending = true;
+    if (usageInFlight || (usageVisitSent && !usageEditPending)) return;
+    const sendingEdit = usageEditPending;
+    usageInFlight = true;
+    let succeeded = false;
     try {
-      const today = todayStr();
-      if (localStorage.getItem(VISIT_DATE_KEY) === today) return;
-      localStorage.setItem(VISIT_DATE_KEY, today);
-      const deviceId = getOrCreateDeviceId();
-      const now = new Date().toISOString();
-      client.from("page_visits").insert({ device_id: deviceId }).then(({ error }) => {
-        if (error) log("visit log failed", error);
-      });
-      client.from("device_stats").upsert({ device_id: deviceId, last_seen: now }, { onConflict: "device_id" }).then(({ error }) => {
-        if (error) log("device_stats upsert failed", error);
-      });
-    } catch (err) {
-      log("visit log failed", err);
-    }
+      const { error, data } = await client.rpc("singletask_usage_record_v1", { p_edited: sendingEdit });
+      if (!error && data === true && hasUsageConsent() && usageDay === day) {
+        usageVisitSent = true;
+        if (sendingEdit) {
+          usageEditSent = true;
+          usageEditPending = false;
+        }
+        succeeded = true;
+      }
+    } catch { /* Usage must never interfere with the planner or sync. */ }
+    finally { usageInFlight = false; }
+    if (succeeded && usageEditPending) recordUsage(true);
   }
-
-  // 「編集した数」の把握用: script.jsのcaptureUndoSnapshot()(実質的な
-  // ユーザー操作のたびに呼ばれる、undo用のスナップショット取得)から
-  // window.AppSync.recordEdit()経由で呼ばれるカウンター。1秒おきに動く
-  // タイマーの自動保存では呼ばれないため、実際の編集操作の回数に近い値に
-  // なる。ローカルの累計値をlocalStorageに保持し、Supabaseへの反映は
-  // EDIT_PUSH_THROTTLE_MSごとに間引いて送る(1編集ごとに通信しない)。
-  const EDIT_COUNT_KEY = "todoStopwatch:editCount:v1";
-  const EDIT_PUSH_THROTTLE_MS = 8000;
-  let editPushTimer = null;
-  function pushEditCount() {
-    editPushTimer = null;
-    const deviceId = getOrCreateDeviceId();
-    if (!deviceId) return;
-    const count = Number(localStorage.getItem(EDIT_COUNT_KEY) || 0);
-    client.from("device_stats").upsert({ device_id: deviceId, edit_count: count, last_seen: new Date().toISOString() }, { onConflict: "device_id" }).then(({ error }) => {
-      if (error) log("edit count push failed", error);
-    });
-  }
-  function recordEdit() {
-    if (!configured) return;
-    try {
-      const count = Number(localStorage.getItem(EDIT_COUNT_KEY) || 0) + 1;
-      localStorage.setItem(EDIT_COUNT_KEY, String(count));
-      if (!editPushTimer) editPushTimer = setTimeout(pushEditCount, EDIT_PUSH_THROTTLE_MS);
-    } catch (err) {
-      log("edit count record failed", err);
-    }
-  }
+  function recordEdit() { if (USAGE_STATS_ENABLED) recordUsage(true); }
 
   // 入力中(INPUT/TEXTAREA/contentEditableにフォーカスがある)場合は、たとえ
   // 他端末からの更新を検知しても今リロードすると入力中の内容が消えてしまう
@@ -1134,8 +1111,6 @@
     }
     client = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
     renderSyncStatus();
-    logVisitIfNewDay();
-    setInterval(logVisitIfNewDay, VISIT_RECHECK_MS);
     let bootAuthEvent;
     let bootAuthEventSeen = false;
     let bootAuthPending = true;
@@ -1157,6 +1132,7 @@
       renderSyncStatus();
     });
     setInterval(() => {
+      if (USAGE_STATS_ENABLED && document.visibilityState === "visible") recordUsage(false);
       if (session) checkForRemoteUpdates();
       else retrySessionCheck();
     }, BACKGROUND_SYNC_CHECK_MS);
@@ -1225,9 +1201,10 @@
       schedulePush(syncKey);
       renderSyncStatus();
     },
-    // 「編集した数」カウンター用 — captureUndoSnapshot()から呼ばれる。
-    // サインインの有無を問わず有効(configuredであれば動く)。
     recordEdit,
+    usageAvailable,
+    hasUsageConsent,
+    setUsageConsent,
     // Same guarded path as the periodic/background check; no new writes
     // unless an edit was already queued (or initial sync is required).
     syncNow() {
@@ -1269,43 +1246,19 @@
         source: "previous-device-generations", accountId: scopeUserId,
         currentGeneration: scopeGeneration, exportedAt: new Date().toISOString(), profiles }, null, 2);
     },
-    // 設定ページ「開発者用」パネル用: 匿名のdevice_statsを全件取得する。
-    // device_stats自体は匿名(auth不要)のテーブルなので、サインインして
-    // いなくても(client自体さえ生成されていれば)動く。個人情報を含まない
-    // 集計値のみを返す想定。
-    async getDeviceStats() {
-      if (!configured || !client) return null;
+    // The response is a fixed aggregate object or null. Discard stale
+    // responses at account boundaries and fail closed when not authorized.
+    async getUsageSummary() {
+      if (!usageAvailable()) return null;
       try {
-        const { data, error } = await client
-          .from("device_stats")
-          .select("device_id, first_seen, last_seen, edit_count")
-          .order("last_seen", { ascending: false });
-        if (error) throw error;
-        return data || [];
-      } catch (err) {
-        log("device stats fetch failed", err);
-        return null;
-      }
-    },
-    // 開発者用パネルの「テスト書き込み」用: この端末のdevice_idで実際に
-    // upsertを1回試し、成功/失敗(と失敗時の生のエラー内容)をそのまま
-    // 返す。iPadなどコンソールを開きにくい端末でも、原因(RLS・スキーマ
-    // 不一致・ネットワーク等)をその場で切り分けられるようにするため。
-    async testDeviceStatsWrite() {
-      if (!configured || !client) return { ok: false, message: "同期機能が設定されていません" };
-      try {
-        const deviceId = getOrCreateDeviceId();
-        if (!deviceId) return { ok: false, message: "端末IDを生成できませんでした(localStorageが使えない可能性があります)" };
-        const { error } = await client
-          .from("device_stats")
-          .upsert({ device_id: deviceId, last_seen: new Date().toISOString() }, { onConflict: "device_id" });
-        if (error) {
-          return { ok: false, message: `${error.message || error}${error.details ? ` / ${error.details}` : ""}${error.hint ? ` / ヒント: ${error.hint}` : ""}` };
-        }
-        return { ok: true, deviceId };
-      } catch (err) {
-        return { ok: false, message: (err && err.message) || String(err) };
-      }
+        const { data, error } = await client.rpc("singletask_usage_summary_v1");
+        if (error || !usageAvailable() || !data || typeof data !== "object") return null;
+        const keys = ["today", "last7", "last30", "editedToday"];
+        if (Object.keys(data).length !== keys.length ||
+            !keys.every(key => Number.isSafeInteger(data[key]) && data[key] >= 0) ||
+            data.editedToday > data.today || data.today > data.last7 || data.last7 > data.last30) return null;
+        return Object.fromEntries(keys.map(key => [key, data[key]]));
+      } catch { return null; }
     },
     // 設定ページ「バックアップ履歴」パネル用: Supabase側でpg_cronが1日
     // 1回自動保存しているapp_data_snapshots(直近90日分、schema.sql参照)
@@ -1605,6 +1558,7 @@
     if (document.visibilityState === "hidden") {
       flushAll();
     } else if (document.visibilityState === "visible") {
+      if (USAGE_STATS_ENABLED) recordUsage(false);
       // タブに戻ってきたタイミングで、次の定期チェックを待たずに
       // すぐ他端末の更新を確認する。
       if (session) checkForRemoteUpdates();

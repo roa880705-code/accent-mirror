@@ -140,24 +140,19 @@
             <summary class="settings-section-title">よくある質問</summary>
             <div id="settingsFaqList" class="settings-faq-list"></div>
           </details>
-          <details class="settings-section">
-            <summary class="settings-section-title">開発者用</summary>
-            <div id="devPasswordGate" class="dev-password-gate">
-              <div class="dev-password-row">
-                <input type="password" id="devPasswordInput" placeholder="パスワード" autocomplete="off">
-                <button type="button" id="devPasswordUnlockBtn" class="btn btn-modal-ok">開く</button>
-              </div>
-              <p class="settings-section-note dev-password-error" id="devPasswordError" hidden>パスワードが違います。</p>
-            </div>
-            <div id="devStatsPanel" class="dev-stats-panel" hidden>
-              <p class="settings-section-note">
-                このアプリを開いた端末ごとに、ランダムな匿名ID(個人情報ではない文字列)を1つ生成してその端末のブラウザに保存し、それをキーに「初めて開いた日時」「直近に開いた日時」「実際にタスクの追加・編集などの操作をした回数の目安」を記録しています。サインインの有無に関わらず記録され、氏名・メールアドレスなど個人を特定できる情報は一切含みません。あくまで「このアプリがどれくらい・どんな頻度で使われているか」を把握するための匿名の利用統計です。
-              </p>
-              <div id="devStatsSummary" class="dev-stats-summary"></div>
-              <div id="devStatsList" class="dev-stats-list"></div>
-              <button type="button" id="devTestWriteBtn" class="btn btn-modal-ok">今すぐこの端末で書き込みテスト</button>
-              <p class="settings-section-note" id="devTestWriteResult" hidden></p>
-            </div>
+          <details class="settings-section" id="usageConsentSection" hidden>
+            <summary class="settings-section-title">利用統計</summary>
+            <label class="settings-toggle-row">
+              <input type="checkbox" id="usageConsentToggle">
+              <span>利用状況の集計に協力する</span>
+            </label>
+            <p class="settings-section-note">ログインしたアカウントごとに、利用・編集操作の有無を1日1回ずつ集計します。予定やタスクの内容、メールアドレス、端末IDは送信しません。管理画面には集計値のみ表示します。この設定は端末・ブラウザごとに変更でき、送信済みの記録は最長90日間保管されます。</p>
+          </details>
+          <details class="settings-section" id="usageAdminSection" hidden>
+            <summary class="settings-section-title">利用統計（管理者）</summary>
+            <p class="settings-section-note">協力に同意したアカウントの利用数です。日本時間で集計し、同じアカウントの複数端末は重複しません。</p>
+            <div id="usageSummary" class="usage-summary" aria-live="polite"></div>
+            <button type="button" id="usageRefreshBtn" class="btn btn-modal-ok">集計を更新</button>
           </details>
         </div>
       </section>
