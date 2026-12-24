@@ -1200,9 +1200,19 @@
       list.appendChild(node);
     });
 
+    const empty = rowEls.length === 0;
+    if (empty) {
+      const hint = document.createElement("p");
+      hint.id = "logEmptyHint";
+      hint.className = "empty-start-panel log-empty-hint";
+      hint.textContent = live
+        ? "タスクを追加して名前を入力し、「開始」で計測しましょう。"
+        : "タスクを追加して名前を入力できます。時間の計測は今日の画面で行います。";
+      list.appendChild(hint);
+    }
     const addRow = document.createElement("button");
     addRow.type = "button";
-    addRow.className = "add-row";
+    addRow.className = empty ? "add-row log-empty-add" : "add-row";
     addRow.textContent = "＋ タスクの追加";
     addRow.addEventListener("click", addWatch);
     list.appendChild(addRow);
@@ -1246,10 +1256,13 @@
   function addWatch() {
     const items = ensureItemsArrayForDate(viewingDate);
     if (items.length >= MAX_COUNT) return;
+    const first = items.length === 0;
     items.push(freshItem(""));
     persistItemsChange();
     buildRows();
     render();
+    // The user's explicit first-add tap leads directly to naming the row.
+    if (first) rowEls[0]?.input.focus({preventScroll: true});
     requestAnimationFrame(() => {
       listWrap.scrollTop = listWrap.scrollHeight;
     });
@@ -7215,11 +7228,20 @@
     });
 
     appendTasklistSomedayCluster(tasklistUnifiedList);
+    // Add controls alone are not tasks. The same family-tree DOM is used
+    // for every actual entry (including future dates and nested tasks).
+    document.getElementById("tasklistEmptyPanel").hidden =
+      !!tasklistUnifiedList.querySelector(".tasklist-family-tree");
     updateTasklistScrollbar();
     // 追加/削除直後はまだレイアウトが確定しておらず、scrollHeightが1フレーム
     // 古い値のままのことがあるため、確定後にもう一度合わせ直す。
     requestAnimationFrame(updateTasklistScrollbar);
   }
+
+  // Empty-list shortcuts use the same confirmed name-entry paths as the
+  // daily trays. No sample records or automatic task creation.
+  document.getElementById("emptyAddTodayBtn").addEventListener("click", () => addUnscheduledTask(state.day));
+  document.getElementById("emptyAddPriorityBtn").addEventListener("click", () => addPriorityTaskForDate(state.day));
 
   // 右端に常時重ねる縦スクロールバーのつまみの高さ・位置を、実際の
   // スクロール量(#tasklistScrollAreaのscrollTop/scrollHeight)に合わせて
@@ -9176,6 +9198,11 @@
       calendarWeekGrid.appendChild(dayCol);
     }
 
+    // A one-line hint only when the entire displayed timeline is empty.
+    // A plan outside the chosen visible hours still counts as a plan.
+    const emptyHint = document.getElementById(CAL_DAYS === 1 ? "dailyEmptyHint" : "weeklyEmptyHint");
+    emptyHint.hidden = !!calendarWeekGrid.querySelector(".cal-plan-block, .cal-block");
+
     // 「時間未定」タスク(日付は決まっているが時刻は未定)の一覧: 存在する
     // 数だけ常に見えていてほしい(スクロールで隠れると「未定のまま」に
     // 気づけないので、放置するほど邪魔になって早く時間帯を決めたくなる、
@@ -9598,6 +9625,15 @@
         refreshMonthlyCellContent(cell, cell.dataset.date);
       });
     });
+    updateMonthlyEmptyHint();
+  }
+
+  function updateMonthlyEmptyHint() {
+    // Count only entries represented on this month's screen, not adjacent
+    // month cells, nor schedules that were never marked for monthly display.
+    document.getElementById("monthlyEmptyHint").hidden = !!monthlyWeeks.querySelector(
+      ".monthly-cell:not(.other-month) .mc-day-title:not(.empty), .monthly-cell:not(.other-month) .mc-event"
+    );
   }
 
   // (Re)builds the whole visible grid for whichever month monthAnchor falls
@@ -9621,6 +9657,7 @@
     for (let cursor = gridStart; cursor <= lastDayStr; cursor = addDaysStr(cursor, 7)) {
       monthlyWeeks.appendChild(buildMonthlyWeekRow(cursor));
     }
+    updateMonthlyEmptyHint();
 
     // monthlyRowH depends on how many weeks this month needed and on the
     // viewport, so it's only known for sure once the rows are actually laid

@@ -4486,3 +4486,64 @@ body.account-gated #printArea {
 @media print {
   .beginner-guide-intro, .beginner-guide-backdrop { display: none !important; }
 }
+
+/* Contextual empty states: compact actions and one-line, non-interactive hints. */
+.empty-start-panel[hidden], .calendar-empty-hint[hidden] { display: none !important; }
+.empty-start-panel {
+  flex: none;
+  background: var(--card-bg);
+  border: 1px solid var(--panel-line);
+  border-radius: 10px;
+  padding: 12px;
+  color: var(--ink);
+  font-size: .875rem;
+  line-height: 1.55;
+}
+.tasklist-empty-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.tasklist-empty-panel h2 { font-size: 1rem; margin: 0; }
+.tasklist-empty-panel p { margin: 0; }
+.empty-start-actions { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }
+.empty-start-primary, .empty-start-secondary {
+  appearance: none;
+  min-height: 44px;
+  padding: 7px 8px;
+  border: 1px solid var(--panel-line);
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 700;
+  color: var(--ink);
+  cursor: pointer;
+}
+.empty-start-primary { background: var(--tab-tasklist-soft); border-color: var(--tab-tasklist); }
+.empty-start-secondary { background: var(--panel); }
+.empty-start-actions button:focus-visible { outline: 2px solid var(--tab-tasklist); outline-offset: 2px; }
+.empty-start-panel .empty-start-note { color: var(--muted); font-size: .75rem; }
+.calendar-empty-hint {
+  flex: none;
+  margin: 0;
+  padding: 4px 7px;
+  border-radius: 6px;
+  font-size: .75rem;
+  line-height: 1.35;
+  text-align: center;
+  color: var(--ink);
+  background: var(--tab-daily-soft);
+}
+.weekly-empty-hint { background: var(--tab-weekly-soft); }
+.monthly-empty-hint { background: var(--tab-monthly-soft); }
+.log-empty-hint { margin: 0; }
+.log-empty-add {
+  min-height: 44px;
+  background: var(--tab-daily-soft);
+  border: 1px solid var(--tab-daily);
+  color: var(--ink);
+  font-size: .875rem;
+}
+@media print {
+  .calendar-empty-hint, .empty-start-panel { display: none !important; }
+}

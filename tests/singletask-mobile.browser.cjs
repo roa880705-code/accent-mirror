@@ -397,3 +397,142 @@ test('established users are not interrupted by an automatic guide',async()=>{
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 });
+
+test('empty task list offers confirmed today/priority creation, disappears with entries, and returns when finished',async()=>{
+  const {page,context,errors}=await open(320,650,true,'dark',[]);
+  try {
+    const panel=page.locator('#tasklistEmptyPanel');
+    await panel.waitFor({state:'visible'});
+    const sizes=await panel.locator('button').evaluateAll(els=>els.map(e=>{
+      const r=e.getBoundingClientRect();return {x:r.x,right:r.right,bottom:r.bottom,h:r.height};
+    }));
+    assert(sizes.every(r=>r.x>=0&&r.right<=320&&r.bottom<=650&&r.h>=44),JSON.stringify(sizes));
+    await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
+    const state=()=>page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    assert.equal((await state()).items.length,0);
+    await page.locator('#emptyAddTodayBtn').tap();
+    await page.locator('#nameModal').waitFor();
+    await page.locator('#nameModalCancel').tap();
+    assert.equal((await state()).items.length,0);
+    assert.equal(await panel.isVisible(),true);
+    await page.locator('#emptyAddTodayBtn').tap();
+    await page.locator('#nameModalInput').fill('最初の今日中タスク');
+    await page.locator('#nameModalOk').tap();
+    await chip(page,'最初の今日中タスク').waitFor();
+    await panel.waitFor({state:'hidden'});
+    assert.equal((await state()).items[0].priority,false);
+    await chip(page,'最初の今日中タスク').tap();
+    await modal(page).waitFor();
+    await page.locator('#somedayChoiceCompleteBtn').tap();
+    await panel.waitFor({state:'visible'});
+    assert.equal((await state()).items[0].completed,true);
+    await page.locator('#emptyAddPriorityBtn').tap();
+    await page.locator('#nameModalInput').fill('最初の最優先タスク');
+    await page.locator('#nameModalOk').tap();
+    await chip(page,'最初の最優先タスク').waitFor();
+    assert.equal((await state()).items.find(t=>t.label==='最初の最優先タスク').priority,true);
+    await panel.waitFor({state:'hidden'});
+    await page.reload();
+    await chip(page,'最初の最優先タスク').waitFor();
+    assert.equal(await panel.isVisible(),false);
+    assert.equal(await list(page).getByRole('button',{name:'今週中のタスクを追加'}).isVisible(),true);
+    assert.equal(await list(page).getByRole('button',{name:'いつかを追加'}).isVisible(),true);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
+test('calendar hints follow each displayed range, preserve gestures and keep the month on screen',async()=>{
+  const {page,context,errors}=await openFresh(320,650);
+  try {
+    await page.locator('#beginnerGuideSkip').tap();
+    await page.locator('#dailyEmptyHint').waitFor({state:'visible'});
+    const today=await todayInfo(page);
+    await switchTab(page,'monthly');
+    await page.locator('#monthlyEmptyHint').waitFor({state:'visible'});
+    const cell=page.locator('#monthlyWeeks .monthly-cell[data-date="'+today.daily+'"]');
+    await cell.locator('.mc-date').tap();
+    await page.locator('.tab-daily.active').waitFor();
+    await page.waitForFunction(()=>{
+      const r=document.getElementById('calendarWeekBody').getBoundingClientRect();
+      return r.left>=0&&r.right<=innerWidth&&r.height>30;
+    });
+    assert.equal(await page.locator('#dailyEmptyHint').isVisible(),true);
+    // Press blank space in the visible time grid without changing the app's
+    // native plan-creation flow. (No fabricated task or special test API.)
+    const point=await page.evaluate(()=>{
+      const body=document.getElementById('calendarWeekBody').getBoundingClientRect();
+      const col=document.querySelector('#calendarWeekGrid .calendar-day-col');
+      const r=col.getBoundingClientRect(), x=(r.left+r.right)/2;
+      for(let y=Math.max(r.top,body.top)+10;y<Math.min(r.bottom,body.bottom)-10;y+=8){
+        if(document.elementFromPoint(x,y)===col) return {x,y};
+      }
+      return null;
+    });
+    assert(point,'empty time grid should remain reachable');
+    await page.mouse.move(point.x,point.y);
+    await page.mouse.down();
+    await page.waitForTimeout(650);
+    await page.mouse.up();
+    await page.locator('#calendarWeekGrid .cal-plan-block').waitFor();
+    await page.locator('#dailyEmptyHint').waitFor({state:'hidden'});
+    const saved=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1')));
+    assert.equal(saved[today.daily].length,1);
+    await page.locator('#calendarNextBtn').tap();
+    await page.locator('#dailyEmptyHint').waitFor({state:'visible'});
+    await page.locator('#calendarTodayBtn').tap();
+    await page.locator('#dailyEmptyHint').waitFor({state:'hidden'});
+    await switchTab(page,'weekly');
+    assert.equal(await page.locator('#weeklyEmptyHint').isVisible(),false);
+    await page.locator('#weeklyNextBtn').tap();
+    await page.locator('#weeklyEmptyHint').waitFor({state:'visible'});
+    await page.locator('#weeklyTodayBtn').tap();
+    await page.locator('#weeklyEmptyHint').waitFor({state:'hidden'});
+    await switchTab(page,'monthly');
+    // A timed plan not marked for monthly display is not a monthly event.
+    assert.equal(await page.locator('#monthlyEmptyHint').isVisible(),true);
+    await cell.locator('.mc-day-title.empty').tap();
+    await page.locator('#nameModalInput').fill('日付のタイトル');
+    await page.locator('#nameModalOk').tap();
+    await cell.getByText('日付のタイトル',{exact:true}).waitFor();
+    await page.locator('#monthlyEmptyHint').waitFor({state:'hidden'});
+    await page.locator('#monthlyNextBtn').tap();
+    await page.locator('#monthlyEmptyHint').waitFor({state:'visible'});
+    const bounds=await page.locator('#monthlyWeeksScroll').evaluate(e=>({
+      scroll:e.scrollHeight,client:e.clientHeight,rectBottom:e.getBoundingClientRect().bottom,
+      rows:e.querySelectorAll('.monthly-week-row').length
+    }));
+    assert(bounds.rows>=4&&bounds.rows<=6&&bounds.client>0&&bounds.scroll<=bounds.client+2&&bounds.rectBottom<=650,JSON.stringify(bounds));
+    await page.locator('#monthlyTodayBtn').tap();
+    await page.locator('#monthlyEmptyHint').waitFor({state:'hidden'});
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
+test('log empty hint guides explicit add and naming; populated lists stay uncluttered',async()=>{
+  const {page,context,errors}=await open(390,740,true,'light',[]);
+  try {
+    await switchTab(page,'task');
+    const hint=page.locator('#logEmptyHint');
+    await hint.waitFor({state:'visible'});
+    assert((await hint.textContent()).includes('開始'));
+    const today=await todayInfo(page);
+    const future=await page.evaluate(()=>{const d=new Date();d.setDate(d.getDate()+1);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')});
+    await page.locator('#dayPicker').fill(future);
+    assert((await hint.textContent()).includes('今日の画面'));
+    await page.locator('#dayPicker').fill(today.daily);
+    assert((await hint.textContent()).includes('開始'));
+    await page.locator('#list .add-row').tap();
+    await hint.waitFor({state:'detached'});
+    const name=page.locator('#list .row-input');
+    assert.equal(await name.evaluate(e=>e===document.activeElement),true);
+    await name.fill('初めての計測');
+    await page.locator('#list .row-toggle').tap();
+    await page.locator('#activeTimerBar').getByRole('button',{name:'初めての計測の計測を停止'}).waitFor();
+    await page.locator('#list .row-toggle').tap();
+    await switchTab(page,'tasklist');
+    assert.equal(await page.locator('#tasklistEmptyPanel').isVisible(),false);
+    await switchTab(page,'task');
+    assert.equal(await hint.count(),0);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});

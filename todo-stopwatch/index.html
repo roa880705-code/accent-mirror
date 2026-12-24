@@ -170,6 +170,15 @@
                スクロールしない) — 右側の#tasklistScrollbarをスクロールに巻き込まず
                常に同じ位置に重ねて表示するため。 -->
           <div class="tasklist-scroll-area" id="tasklistScrollArea">
+            <section class="empty-start-panel tasklist-empty-panel" id="tasklistEmptyPanel" hidden aria-labelledby="tasklistEmptyTitle">
+              <h2 id="tasklistEmptyTitle">表示するタスクがありません</h2>
+              <p>まず今日やることを登録してみましょう。</p>
+              <div class="empty-start-actions">
+                <button type="button" class="empty-start-primary" id="emptyAddTodayBtn" aria-label="今日中のタスクを追加">＋ 今日中</button>
+                <button type="button" class="empty-start-secondary" id="emptyAddPriorityBtn" aria-label="最優先タスクを追加">＋ 最優先</button>
+              </div>
+              <p class="empty-start-note">今週中・いつかのタスクは、下の追加ボタンから。</p>
+            </section>
             <div class="tasklist-unified-list" id="tasklistUnifiedList"></div>
           </div>
           <div class="tasklist-scrollbar" id="tasklistScrollbar" hidden>
@@ -190,6 +199,7 @@
               <button type="button" class="timetable-toggle-btn print-toggle-btn" id="monthlyPrintBtn" title="この月をA4横向きで印刷">印刷</button>
             </div>
           </div>
+          <p class="calendar-empty-hint monthly-empty-hint" id="monthlyEmptyHint" hidden>日付をタップ：日画面へ　＋：タイトル追加</p>
           <div class="monthly-weekday-row" id="monthlyWeekdayRow"></div>
           <div class="monthly-weeks-scroll" id="monthlyWeeksScroll">
             <div class="monthly-weeks" id="monthlyWeeks"></div>
@@ -235,6 +245,7 @@
               <button type="button" class="timetable-toggle-btn print-toggle-btn" id="weeklyPrintBtn" title="この週をA4横向きで印刷">印刷</button>
             </div>
           </div>
+          <p class="calendar-empty-hint weekly-empty-hint" id="weeklyEmptyHint" hidden>時間軸の空きスペースを長押しして予定を作成</p>
           <div class="calendar-week-header" id="weeklyWeekHeader"></div>
           <div class="calendar-week-body-wrap">
             <div class="calendar-week-body" id="weeklyWeekBody">
@@ -298,6 +309,7 @@
               <button type="button" class="timetable-toggle-btn print-toggle-btn" id="dailyPrintBtn" title="この日をA4縦向きで印刷">印刷</button>
             </div>
           </div>
+          <p class="calendar-empty-hint daily-empty-hint" id="dailyEmptyHint" hidden>時間軸の空きスペースを長押しして予定を作成</p>
           <div class="daily-two-col-row">
             <div class="daily-left-col">
               <div class="calendar-unplanned" id="calendarPriorityBox">
@@ -407,7 +419,7 @@
         <p>月の画面で日付をタップすると、その日の画面へ。「今日」で現在の日付・週・月に戻れます。</p>
       </section>
       <section data-guide-step="やることを整理する" hidden>
-        <p>「タスク」で、いつ取り組むかに合わせて分類しましょう。各欄の「＋」から追加できます。</p>
+        <p>「タスク」でやることをまとめて確認できます。「日」の最優先・今日中、または「タスク」の今週中・いつかの追加ボタンから登録しましょう。</p>
         <dl class="beginner-guide-categories">
           <dt>最優先</dt><dd>今日の最重要タスク</dd>
           <dt>今日中</dt><dd>今日やること</dd>
