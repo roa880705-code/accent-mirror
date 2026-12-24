@@ -853,7 +853,7 @@ test('usage UI is hidden by default, then requires consent and server admin auth
   }finally{await a.context.close();if(b)await b.context.close();}
 });
 
-test('standalone privacy draft is readable without auth, network SDK, or local data', async()=>{
+test('standalone dated privacy notice is readable without auth, network SDK, or local data', async()=>{
   const context=await browser.newContext({viewport:{width:320,height:650},isMobile:true,hasTouch:true,colorScheme:'dark'});
   const external=[],errors=[];
   await context.route('**/*',route=>{
@@ -865,8 +865,8 @@ test('standalone privacy draft is readable without auth, network SDK, or local d
     const page=await context.newPage();
     page.on('pageerror',e=>errors.push(e.message));
     await page.goto(origin+'/privacy.html');
-    assert.match(await page.locator('h1').textContent(),/プライバシーポリシー（案）/);
-    assert.match(await page.locator('.draft').textContent(),/現在の公開版の運用を示すものではありません/);
+    assert.match(await page.locator('h1').textContent(),/^プライバシーポリシー$/);
+    assert.match(await page.locator('.effective-date').textContent(),/制定日：2026年12月25日（一般公開版への掲載時から適用）/);
     assert.equal(await page.locator('script').count(),0);
     assert.equal(await page.evaluate(()=>localStorage.length),0);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);

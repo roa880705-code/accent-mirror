@@ -3,9 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="robots" content="noindex,nofollow">
   <meta name="color-scheme" content="light dark">
-  <title>プライバシーポリシー（案） | シングル</title>
+  <title>プライバシーポリシー | シングル</title>
   <style>
     :root { color-scheme: light dark; --paper:#f7f7f2; --ink:#252825; --muted:#525952; --card:#fff; --line:#d7dcd4; --accent:#245e49; --soft:#edf4ef; --notice:#fff3d9; --notice-ink:#5f430b; }
     @media(prefers-color-scheme:dark) { :root { --paper:#171b18; --ink:#eff3ef; --muted:#b9c4bb; --card:#232923; --line:#414b43; --accent:#9cdbba; --soft:#27382e; --notice:#3d3220; --notice-ink:#ffe0a3; } }
@@ -23,7 +22,7 @@
     p:last-child,ul:last-child,dl:last-child { margin-bottom:0; }
     ul { padding-left:1.35em; }
     li+li { margin-top:6px; }
-    .draft { margin:20px 0; padding:12px 16px; background:var(--notice); color:var(--notice-ink); border-radius:8px; font-size:.9rem; }
+    .effective-date { margin:18px 0; color:var(--muted); font-size:.9rem; }
     .summary { padding:18px; background:var(--soft); border-radius:10px; }
     .summary ul { margin:0; }
     .contents { margin:24px 0; padding:16px 18px; background:var(--card); border:1px solid var(--line); border-radius:10px; }
@@ -41,10 +40,10 @@
   <a class="back" href="./" aria-label="シングルのアプリに戻る">‹ アプリに戻る</a>
   <header>
     <p class="brand">シングル — Schedule for Singletask</p>
-    <h1>プライバシーポリシー（案）</h1>
+    <h1>プライバシーポリシー</h1>
     <p>予定やタスクを安心して管理していただくため、情報の取得・利用・保存方法について説明します。</p>
   </header>
-  <aside class="draft" role="note"><strong>公開前の確認用</strong><br>これは開発版の公開予定仕様に基づく案です。現在の公開版の運用を示すものではありません。正式公開時の適用日と、実際のサービスでの動作を最終確認するための文書です。</aside>
+  <p class="effective-date">制定日：2026年12月25日（一般公開版への掲載時から適用）</p>
   <div class="summary">
     <h2>最初に知っておいてほしいこと</h2>
     <ul>
@@ -84,7 +83,7 @@
   <section id="storage">
     <h2>保存場所と保存期間</h2>
     <p>未ログイン時の予定やタスクは、使用中のブラウザに保存されます。ブラウザのデータ削除・端末の変更などにより、利用できなくなることがあります。</p>
-    <p>ログイン時は、同じアカウントの端末間で同期するために、Supabaseのデータベースにも保存します。未ログイン時のデータはアカウントへ自動移行しません。ログアウトだけでは保存済みデータは削除されません。</p>
+    <p>ログイン時は、同じアカウントの端末間で同期するために、Supabaseのデータベースにも保存します。未ログイン時のデータはアカウントへ自動移行しません。ログアウトだけでは保存済みデータは削除されません。旧版で端末内だけに保存されたデータは、他のアカウントに意図せず移行しないよう別の領域に残し、自動移行しません。以前のデータが表示されない場合はブラウザのデータを削除せず、お問い合わせください。</p>
     <p>クラウドでは毎日0:05頃（日本時間）に前日分として保存済みデータのバックアップを作成し、直近90日分を保持する設定です。通信障害等により、最新データや毎日のバックアップが必ず存在するとは限りません。端末やクラウドから削除した情報が、バックアップ等に一定期間残る場合があります。</p>
     <p>復旧用ファイルとして書き出したデータは、利用者自身の端末で管理してください。クラウドのデータはサービスを提供するために必要な期間保存し、削除等の相談を受け付けます。お問い合わせの記録を含め、利用目的を達成し保有する必要がなくなった個人データは、法令上必要な場合等を除き、遅滞なく消去するよう努めます。</p>
   </section>
@@ -129,7 +128,7 @@
     <p>ポリシーを変更する際は、このページで変更内容と適用日をお知らせする予定です。</p>
   </section>
   <footer>
-    <p>公開前の案・適用日未確定</p>
+    <p>制定日：2026年12月25日</p>
     <a class="back" href="./">‹ アプリに戻る</a>
   </footer>
 </main>
