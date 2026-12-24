@@ -27,6 +27,15 @@
 .lab-actions button{margin:0}
 #practiceScreen.lab-mode #ordinaryQuirkHint{display:none}
 #practiceScreen.lab-mode .inline-validation-item{display:none}
+#practiceScreen.lab-mode #mirrorVoiceButton,#practiceScreen.lab-mode #mirrorVoicePlayback,#practiceScreen.lab-mode #mirrorVoiceStatus{display:none}
+#practiceScreen.lab-mode label[for="labReproduction"],#practiceScreen.lab-mode #labReproduction,#practiceScreen.lab-mode #labReproductionHint{display:none}
+.lab-compare-card{border:1px solid #d4dae4;border-radius:14px;padding:14px;margin-top:12px;background:#fafbfc}
+.lab-compare-card h3{margin:0 0 6px}
+.lab-compare-take{border-top:1px solid #d4dae4;margin-top:10px;padding-top:10px}
+.lab-compare-take audio{width:100%}
+.lab-compare-take summary{font-weight:700;cursor:pointer;padding:8px 0}
+.lab-compare-take button{width:100%}
+.lab-compare-take [role="status"]{overflow-wrap:anywhere}
 @media(max-width:360px){#practiceScreen.lab-mode .profile-grid{grid-template-columns:1fr}}
 </style>
 </head>
@@ -184,6 +193,12 @@
 <audio id="modelMirrorVoicePlayback" controls class="audio hidden"></audio>
 <div id="mirrorVoiceStatus" class="panel">ミラー音声はまだありません。</div>
 <div id="modelMirrorVoiceStatus" class="panel">模範日本語ミラーはまだありません。</div>
+<div id="labVoiceComparison" class="lab-form hidden">
+<h3>日本語ミラー音声の比較</h3>
+<p class="minor">同じ録音・同じ音声計画を使用します。すべてAI生成音声です。生成ボタンを押したときだけAPIを呼び出します（料金が発生する場合があります）。生成済みの音声の再生では追加のAPI呼び出しはありません。</p>
+<p id="labCompareStatus" class="minor" role="status" aria-live="polite">録音・診断後に比較できます。</p>
+<div id="labCompareCards"></div>
+</div>
 <div class="voice-actions hidden">
 <button id="mirrorPitchContourButton" class="secondary-button">模範ミラー vs ミラー音声のピッチを分析</button>
 </div>
@@ -320,7 +335,7 @@
 </section>
 <footer>v0.12.0はミラータイムラインから音声スクリプトを生成します。検証ポートは3003です。</footer>
 </main>
-<script src="app.js"></script>
+<script src="app.js?v=lab-voice-comparison-1"></script>
 </body>
 </html>
 

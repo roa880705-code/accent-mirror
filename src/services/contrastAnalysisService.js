@@ -1,3 +1,4 @@
+const { compareVowelDurations } = require("./durationComparisonService");
 const { generateJapaneseMirror } = require("./mirrorGeneratorService");
 
 const consonantPhones = [
@@ -197,6 +198,7 @@ function analyzeAzureRaw(raw, contrastSet, options = {}) {
     consonantMin,
     muffled,
     couldBlindSpot,
+    modelDurationEvents: utteranceCheck.status === "match" ? compareVowelDurations(raw, options.modelRaw) : [],
     recordingDurationMs: options.recordingDurationMs,
     rhythmHints: options.rhythmHints,
     intonationFeatures: options.intonationFeatures,

@@ -24,6 +24,18 @@ let labFeedback = {};
 let labMirrorSource = "not-generated";
 let labModelSource = "not-generated";
 let labEnglishSource = "not-generated";
+let comparisonProviders = null;
+let comparisonChecking = false;
+let comparisonError = "";
+let comparisonTakes = {};
+const comparisonURLs = new Map();
+const comparisonNames = {azure:"A. Azure（従来方式）",openai:"B. OpenAI",gemini:"C. Gemini"};
+const comparisonAxes = {
+  kind:{label:"癖の種類",choices:{correct:"種類が合っている",wrong:"違う癖になった",missing:"癖が消えた",extra:"余計な癖が加わった",unsure:"判断保留"}},
+  location:{label:"反映範囲",choices:{correct:"位置・範囲に納得",wide:"範囲が広すぎる",narrow:"範囲が狭すぎる",wrong:"位置が違う",unsure:"判断保留"}},
+  degree:{label:"違和感の程度",choices:{correct:"適切",weak:"弱すぎる",strong:"強すぎる",unsure:"判断保留"}},
+  naturalness:{label:"癖以外の日本語の自然さ",choices:{correct:"人間らしく自然",mechanical:"機械的",unnatural:"不要な不自然さがある",unsure:"判断保留"}}
+};
 
 function isLabMode() { return practiceViewMode === "lab"; }
 function labSetList() { return contrastSets.filter(set => set.labOnly); }
@@ -75,8 +87,159 @@ function renderLabControls() {
     : labMirrorSource !== "azure" ? "先にミラー音声を生成して聞いてください。" : "音声を聞いてから評価してください。";
   $("labOwnVoiceButton").classList.toggle("hidden", !lab);
   $("labOwnVoiceButton").disabled = !lastRecording || locked;
+  refreshComparisonUI();
+  if(lab&&validationAuthenticated&&!comparisonError)checkComparisonProviders();
+}
+function comparisonKey(provider,take) { return provider+"-"+take; }
+function comparisonNodes(key,selector) { return document.querySelector('#comparison-'+key+' '+selector); }
+function initializeComparisonPanel() {
+  const mount = $("labCompareCards");
+  if (!mount) return;
+  mount.innerHTML = Object.entries(comparisonNames).map(([provider,name]) =>
+    '<section class="lab-compare-card"><h3>'+name+'</h3><div id="provider-'+provider+'" class="minor"></div>'+
+    [1,2].map(take=>{
+      const key=comparisonKey(provider,take);
+      return '<div class="lab-compare-take" id="comparison-'+key+'">'+
+        '<button type="button" class="secondary-button" data-comparison-generate="'+key+'" disabled>'+(take===1?'音声を生成する':'2回目を生成する（任意・安定性確認）')+'</button>'+
+        '<p class="minor" role="status" aria-live="polite"></p><audio class="audio hidden" controls preload="metadata"></audio>'+
+        '<details class="hidden"><summary>この音声を評価する</summary><fieldset disabled>'+
+        Object.entries(comparisonAxes).map(([axis,entry])=>
+          '<label for="'+key+'-'+axis+'">'+entry.label+'</label><select id="'+key+'-'+axis+'" data-comparison-axis="'+axis+'"><option value="">未評価</option>'+
+          Object.entries(entry.choices).map(([v,l])=>'<option value="'+v+'">'+l+'</option>').join("")+'</select>').join("")+
+        '<label for="'+key+'-note">メモ（任意）</label><textarea id="'+key+'-note" maxlength="500" placeholder="聞こえ方・安定性など"></textarea></fieldset></details></div>';
+    }).join("")+'</section>').join("");
+  for(const provider of Object.keys(comparisonNames))for(const take of [1,2]){
+    const key=comparisonKey(provider,take), audio=comparisonNodes(key,"audio");
+    comparisonNodes(key,"button").onclick=()=>generateComparisonTake(provider,take);
+    audio.addEventListener("play",()=>{
+      if(!comparisonTakes[key])return;
+      for(const other of document.querySelectorAll("audio")) if(other!==audio)other.pause();
+      comparisonTakes[key].played=true;
+      refreshComparisonUI();
+      queueValidationSave();
+    });
+    audio.addEventListener("loadedmetadata",()=>{
+      if(!comparisonTakes[key]||!Number.isFinite(audio.duration))return;
+      comparisonTakes[key].durationMs=Math.round(audio.duration*1000);
+      queueValidationSave();
+    });
+    audio.addEventListener("error",()=>{
+      if(!comparisonTakes[key])return;
+      comparisonTakes[key].playbackError=true;
+      comparisonNodes(key,"[role=status]").textContent="音声再生に失敗しました。評価対象外です。";
+      refreshComparisonUI();queueValidationSave();
+    });
+    comparisonNodes(key,"fieldset").addEventListener("input",()=>{
+      const row=comparisonTakes[key];
+      if(!row||!row.played||row.playbackError)return;
+      row.evaluation=Object.fromEntries(Object.keys(comparisonAxes).map(axis=>[axis,$(key+"-"+axis).value]));
+      row.note=$(key+"-note").value.trim();
+      if(provider==="azure"&&take===1){
+        const {kind,location,degree,naturalness}=row.evaluation;
+        // Preserve the legacy Azure result for existing log readers.
+        const verdict = kind==="wrong"||kind==="extra"?"wrong_kind":kind==="missing"?"missing":
+          ["wide","narrow","wrong"].includes(location)?"wrong_location":
+          ["weak","strong"].includes(degree)?degree:
+          [kind,location,degree,naturalness].every(v=>v==="correct")?"correct":
+          Object.values(row.evaluation).some(Boolean)?"unsure":"";
+        $("labReproduction").value=verdict;
+        labFeedback.reproduction=verdict;
+      }
+      queueValidationSave();
+    });
+  }
+}
+async function checkComparisonProviders() {
+  if(!isLabMode()||!validationAuthenticated||comparisonChecking||comparisonProviders)return;
+  comparisonChecking=true;comparisonError="";
+  try{
+    const response=await fetch("/api/lab/voice-comparison",{cache:"no-store"});
+    if(!response.ok)throw new Error("比較音声の設定を確認できませんでした。");
+    const body=await response.json();
+    comparisonProviders=body.providers;
+  }catch(error){comparisonError=error.message;}
+  finally{comparisonChecking=false;refreshComparisonUI();}
+}
+function refreshComparisonUI() {
+  const panel=$("labVoiceComparison");
+  if(!panel)return;
+  const lab=isLabMode();
+  panel.classList.toggle("hidden",!lab);
+  if(!lab)return;
+  const ready=validationAuthenticated&&!!latestAttempt?.labPlan&&!!latestAttempt?.mirror?.voiceScript?.segments?.length;
+  $("labCompareStatus").textContent=!validationAuthenticated?"先に検証ログに接続してください。":
+    comparisonChecking?"音声サービスの設定を確認中…":comparisonError||(!ready?"録音・診断後に比較できます。":"1回の診断から比較できます。生成後は再生して評価してください。");
+  for(const provider of Object.keys(comparisonNames)){
+    const available=comparisonProviders?.find(p=>p.id===provider);
+    const label=$("provider-"+provider);
+    if(!label)continue;
+    label.textContent=available?(available.available?available.model+" ／ 設定済み（生成可否は実際に生成して確認）":"未設定・利用停止中"):"設定確認待ち";
+    for(const take of [1,2]){
+      const key=comparisonKey(provider,take), row=comparisonTakes[key];
+      const button=comparisonNodes(key,"button");
+      button.disabled=labBusy||!ready||!available?.available||!!row||(take===2&&!comparisonTakes[comparisonKey(provider,1)]);
+      comparisonNodes(key,"fieldset").disabled=labBusy||!row?.played||!!row?.playbackError;
+      // Keep generated audio replayable even if later settings are disabled.
+    }
+  }
+}
+function resetComparisonTakes() {
+  for(const [key,url] of comparisonURLs){
+    const audio=comparisonNodes(key,"audio");
+    if(audio){audio.pause();audio.removeAttribute("src");audio.classList.add("hidden");}
+    URL.revokeObjectURL(url);
+  }
+  comparisonURLs.clear();comparisonTakes={};
+  if($("labCompareCards")?.querySelectorAll){
+    for(const node of $("labCompareCards").querySelectorAll("details")){node.open=false;node.classList.add("hidden");}
+    for(const node of $("labCompareCards").querySelectorAll("select,textarea"))node.value="";
+    for(const node of $("labCompareCards").querySelectorAll("[role=status]"))node.textContent="";
+  }
+}
+async function generateComparisonTake(provider,take){
+  if(!isLabMode()||!validationAuthenticated||labBusy||!latestAttempt?.labPlan||!comparisonProviders?.find(p=>p.id===provider)?.available)return;
+  const key=comparisonKey(provider,take);
+  if(comparisonTakes[key]||(take===2&&!comparisonTakes[comparisonKey(provider,1)]))return;
+  const mirror=latestAttempt.mirror;
+  if(!mirror?.voiceScript?.segments?.length)return;
+  // Do not send the raw recording, Azure result, English text or free-form feedback.
+  const voiceScript={segments:mirror.voiceScript.segments.map(s=>({
+    text:s.text,rate:s.rate,pitch:s.pitch,volume:s.volume,articulation:s.articulation,breakAfterMs:s.breakAfterMs,
+    pitchCurve:s.pitchCurve?.map(p=>({text:p.text,pitch:p.pitch}))
+  }))};
+  const row=comparisonTakes[key]={provider,take,status:"requested",evaluation:{},played:false};
+  const status=comparisonNodes(key,"[role=status]");
+  status.textContent="音声を生成中です…";
+  setLabBusy(true);
+  queueValidationSave();
+  try{
+    const response=await fetch("/api/lab/voice-comparison",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+      provider,take,attemptId:latestAttempt.id,voiceScript,profile:latestAttempt.labPlan.profile,
+      rate:mirror.voicePlan?.rate,pitch:mirror.voicePlan?.pitch,pausePattern:mirror.voicePlan?.pausePattern,styleDegree:mirror.expressiveness?.styleDegree
+    })});
+    if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||"音声生成に失敗しました。");}
+    const metadata=JSON.parse(decodeURIComponent(response.headers.get("X-Accent-Mirror-Comparison")||""));
+    if(metadata.provider!==provider||metadata.take!==take)throw new Error("音声と比較結果が一致しません。");
+    const blob=await response.blob();
+    if(!blob.size||!["audio/wav","audio/mpeg"].includes(blob.type.split(";")[0]))throw new Error("音声データを確認できませんでした。");
+    const url=URL.createObjectURL(blob);comparisonURLs.set(key,url);
+    Object.assign(row,metadata,{status:"generated",bytes:blob.size});
+    const audio=comparisonNodes(key,"audio");
+    audio.src=url;audio.classList.remove("hidden");
+    comparisonNodes(key,"details").classList.remove("hidden");
+    status.textContent="生成完了（"+(metadata.elapsedMs/1000).toFixed(1)+"秒）。音声の再生ボタンを押してください。";
+    if(provider==="azure"&&take===1)labMirrorSource="azure";
+  }catch(error){
+    row.status="failed";row.error=String(error.message).slice(0,200);
+    status.textContent=row.error+" ／ 自動再試行はしません。";
+    if(provider==="azure"&&take===1)labMirrorSource="failed";
+  }finally{setLabBusy(false);queueValidationSave();}
+}
+function comparisonLogSnapshot(){
+  return {version:1,takes:Object.values(comparisonTakes).map(row=>JSON.parse(JSON.stringify(row)))};
 }
 function resetLabFeedback() {
+  resetComparisonTakes();
   labFeedback = { detection:"", reproduction:"", missing:"", note:"" };
   labMirrorSource = "not-generated";
   labModelSource = "not-generated";
@@ -485,6 +648,7 @@ async function loadServerValidationLogs() {
   if (!session.ok) throw new Error("接続状態を確認できませんでした。");
   const state = await session.json();
   validationAuthenticated = state.authenticated === true;
+  comparisonProviders=null;comparisonError="";
   renderLabControls();
   $("validationLoginForm")?.classList.toggle("hidden", !state.configured || state.authenticated);
   if (!state.authenticated) {
@@ -1344,7 +1508,7 @@ function makeValidationLog() {
     ...(lab ? { lab: { version:1, ...lab, ...labFeedback,
       mirrorSource:labMirrorSource, modelMirrorSource:labModelSource, modelEnglishSource:labEnglishSource,
       assessmentVersion:attempt.assessmentVersion || null,
-      recognizedMeaningSource:mirror.meaningSource || null },
+      recognizedMeaningSource:mirror.meaningSource || null, voiceComparison:comparisonLogSnapshot() },
       wordDiagnostics:attempt.wordDiagnostics } : {}),
     id: `validation-${attempt.id}`,
     createdAt: attempt.createdAt,
@@ -2325,6 +2489,7 @@ $("clearSessionButton").onclick = () => {
     if (isLabMode() && !labRecordingPlan) { clearModelVoice(); $("modelMirrorVoicePlayback").removeAttribute("src"); $("modelMirrorVoicePlayback").classList.add("hidden"); labEnglishSource="not-generated"; labModelSource="not-generated"; }
   };
 });
+initializeComparisonPanel();
 loadFriendCount();
 renderFriendCount();
 renderHomeCrowd();
