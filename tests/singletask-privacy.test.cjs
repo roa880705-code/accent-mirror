@@ -25,8 +25,12 @@ test('notice is accessible on first use and agrees with disabled collection and 
   assert.match(privacy,/未ログイン時のデータはアカウントへ自動移行しません/);
   assert.match(privacy,/ログアウトだけでは保存済みデータは削除されません/);
   assert.match(privacy,/アカウントやクラウドデータの一括削除は、現在のアプリ画面から直接実行できません/);
-  assert.match(privacy,/新しい利用統計の収集は、開発版では停止/);
+  assert.match(privacy,/アプリ独自の利用統計[^<]*新規収集は停止しています/);
   assert.match(privacy,/一般利用者による読み取り・書き込みを停止しました/);
   assert.match(privacy,/既存の記録は削除しておらず/);
+  assert.match(privacy,/オーストラリア（シドニー）/);
+  assert.match(privacy,/非公開のお問い合わせからご請求いただければ遅滞なく回答します/);
+  assert.match(privacy,/Googleカレンダー、Gmailなどのデータへのアクセスは要求しません/);
+  assert.match(privacy,/アプリから予定やタスクをnoteへ自動送信することはありません/);
   assert.match(sync,/const USAGE_STATS_ENABLED = false;/);
 });
