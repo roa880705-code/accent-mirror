@@ -230,7 +230,7 @@ app.post("/api/model-mirror-text", (req, res) => {
     const meaning = findMeaning(referenceText);
     if (!meaning?.japanese) return res.status(404).json({ error: "No Japanese meaning found for this text" });
 
-    res.json({ meaningJapanese: meaning.japanese });
+    res.json({ meaningJapanese: meaning.japanese, mirrorJapanese: meaning.mirrorJapanese || meaning.japanese });
   } catch (e) {
     res.status(e.statusCode || 500).json({ error: "Model mirror text failed", detail: String(e.message || e) });
   }

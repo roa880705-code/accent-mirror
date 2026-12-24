@@ -1528,6 +1528,8 @@ function makeValidationLog() {
     mirror: {
       phoneticText: mirror.phoneticText,
       meaningJapanese: mirror.meaningJapanese,
+      mirrorJapanese: mirror.mirrorJapanese,
+      mirrorTranslationVersion: mirror.mirrorTranslationVersion,
       listenerExperience: mirror.listenerExperience,
       confidence: mirror.confidence,
       voiceText: mirror.voiceText,
@@ -1945,7 +1947,9 @@ function spokenMirrorTextForDisplay(mirror) {
 }
 
 function renderVoiceTextSummary(mirror) {
-  const baseText = mirror?.voiceText || mirror?.meaningJapanese || "まだありません。";
+  const baseText = mirror?.mirrorJapanese || mirror?.voiceText || mirror?.meaningJapanese || "まだありません。";
+  const naturalText = mirror?.meaningJapanese && mirror.meaningJapanese !== baseText ? mirror.meaningJapanese : "";
+  const naturalBlock = naturalText ? `<div class="minor">通常の和訳: ${escapeHtml(naturalText)}</div>` : "";
   const spokenText = spokenMirrorTextForDisplay(mirror);
   const { wordIndexToColorClass, segmentToColorClass } = buildCorrespondenceColorMaps(mirror);
   const referenceHtml = buildColoredReferenceHtml(mirror, wordIndexToColorClass);
@@ -1953,12 +1957,12 @@ function renderVoiceTextSummary(mirror) {
     ? `<div class="corr-line"><b>参照英文</b><br><span class="corr-text">${referenceHtml}</span></div>`
     : "";
   if (!spokenText || spokenText.trim() === baseText) {
-    return referenceBlock ? `${referenceBlock}<div>${escapeHtml(baseText)}</div>` : escapeHtml(baseText);
+    return `${referenceBlock}<div>${escapeHtml(baseText)}</div>${naturalBlock}`;
   }
   const spokenHtml = buildColoredSpokenHtml(mirror, segmentToColorClass);
   return `${referenceBlock}
     <div><b>実際に読み上げる音</b><br><span class="spoken-text-preview corr-text">${spokenHtml}</span></div>
-    <div class="minor">基本の和訳: ${escapeHtml(baseText)}</div>`;
+    <div class="minor">${naturalText ? "ミラー用和訳" : "基本の和訳"}: ${escapeHtml(baseText)}</div>${naturalBlock}`;
 }
 
 // モデル音声とユーザー音声のピッチ輪郭(半音・単語ごとに開始/中間/終了の3点)を
@@ -2267,7 +2271,7 @@ async function playModelMirrorVoice() {
   // 模範ミラーをまず一致させたい、という要望のため、録音なしでも模範ミラーだけ
   // 単独で聞けるようにする(実機フィードバック: "録音をしなくても、模範ミラー
   // 音声を聞けるようにしてほしい")。
-  let text = lab ? set?.japanese : (latestAssessment?.mirror?.meaningJapanese || latestAssessment?.mirror?.voiceText);
+  let text = lab ? (set?.mirrorJapanese || set?.japanese) : (latestAssessment?.mirror?.mirrorJapanese || latestAssessment?.mirror?.meaningJapanese || latestAssessment?.mirror?.voiceText);
 
   try {
     if (!text) {
@@ -2284,7 +2288,8 @@ async function playModelMirrorVoice() {
         const body = await textResponse.json().catch(() => ({}));
         throw new Error(body.detail || body.error || "Model mirror text failed");
       }
-      text = (await textResponse.json()).meaningJapanese;
+      const modelText = await textResponse.json();
+      text = modelText.mirrorJapanese || modelText.meaningJapanese;
     }
     if (!text) {
       $("modelMirrorVoiceStatus").textContent = "再生できる日本語がまだありません。";

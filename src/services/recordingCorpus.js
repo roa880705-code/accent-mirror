@@ -3,7 +3,9 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
 
-const REFERENCE = { setId: "lab-could", english: "Could you help me?", japanese: "手伝ってもらえますか？" };
+const { COULD_HELP_ME } = require("../config/mirrorTranslations");
+const LEGACY_REFERENCE = Object.freeze({ setId: "lab-could", english: COULD_HELP_ME.english, japanese: COULD_HELP_ME.japanese });
+const REFERENCE = Object.freeze({ ...LEGACY_REFERENCE, japanese: COULD_HELP_ME.mirrorJapanese, translationVersion: COULD_HELP_ME.translationVersion });
 const PATTERNS = [
   ["natural","自然な発音（基準）","全体","普段の自然な英語で、意図的な癖を加えずに読む。"],
   ["vowel-could","母音追加：could","could・語末付近","could だけを「クルド」に近づける。残りは自然に。"],
@@ -56,9 +58,16 @@ function createRecordingCorpus(dir){
     const info=wavInfo(buffer), hash=crypto.createHash("sha256").update(buffer).digest("hex");
     const fields={id,patternId:pattern.id,kind:meta.kind,pairId,note:meta.note,...info,sha256:hash};
     const state=await snapshot(), old=state.recordings.find(r=>r.id===id);
-    if(old){if(Object.entries(fields).every(([key,value])=>old[key]===value))return old;fail(409,"同じ録音IDに異なるデータがあります。");}
+    if(old){if(Object.entries(fields).every(([key,value])=>old[key]===value) && (meta.referenceJapanese == null || old.reference?.japanese === meta.referenceJapanese))return old;fail(409,"同じ録音IDに異なるデータがあります。");}
+    // Record the actual displayed text, not the current server default. An old
+    // recording page may still contain a pre-update draft. Japanese recordings
+    // without an explicit displayed translation must not be silently relabelled.
+    if(meta.kind==="japanese" && !meta.referenceJapanese)fail(409,"録音時の日本語訳を確認できません。旧画面の録音は保存できないため、画面を更新して録り直してください。");
+    const reference = meta.referenceJapanese === LEGACY_REFERENCE.japanese ? LEGACY_REFERENCE
+      : meta.referenceJapanese === REFERENCE.japanese || (meta.kind==="english" && meta.referenceJapanese == null) ? REFERENCE : null;
+    if(!reference)fail(400,"録音時の日本語訳が不正です。");
     if(state.recordings.length>=MAX_COUNT||state.quota.bytes+info.bytes>MAX_BYTES)fail(507,"録音保存の上限に達しました。不要な録音を削除してください。");
-    const record={...fields,createdAt:new Date().toISOString(),reference:REFERENCE};
+    const record={...fields,createdAt:new Date().toISOString(),reference};
     const temp=await fs.mkdtemp(path.join(dir,".upload-"));
     try{await fs.writeFile(path.join(temp,"audio.wav"),buffer,{mode:0o600});await fs.writeFile(path.join(temp,"meta.json"),JSON.stringify(record),{mode:0o600});await fs.rename(temp,path.join(dir,id));}
     finally{await fs.rm(temp,{recursive:true,force:true});}
@@ -106,4 +115,4 @@ function installRecordingCorpusRoutes(app,express,access,dir){
   }));
   app.delete(base+"/:id",route(async(req,res)=>{await store.remove(req.params.id);await reportReceipt("delete");res.json({ok:true});}));
 }
-module.exports={createRecordingCorpus,installRecordingCorpusRoutes,PATTERNS,REFERENCE,wavInfo,corpusReceipt};
+module.exports={createRecordingCorpus,installRecordingCorpusRoutes,PATTERNS,REFERENCE,LEGACY_REFERENCE,wavInfo,corpusReceipt};

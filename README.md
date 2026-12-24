@@ -177,3 +177,13 @@ Checks: `npm ci`, `npm run check`, `npm run smoke:v012`, `npm run test:validatio
 The comparison tests mock provider requests and do not incur charges. After
 deployment to a test environment, verify authentication, provider key/model
 access, iPhone audio playback and log synchronization before judging voice quality.
+
+### ミラー用和訳の設計原則（explicit-object-v1）
+
+通常の自然な和訳と、英語の単語・イディオムの癖を局所的に移せるミラー用和訳を区別する。
+ミラー用和訳は癖の有無に依存せず、模範・学習者ミラー両方で同じ訳文を用いる。
+意味の対応が確定した語句を優先し、その語句内で前・中・後を反映する。省略される語は、
+自然な表現で明示できる場合に限り明示し、無関係な語句に癖を転嫁しない。
+最初の実装は Could you help me?（通常：手伝ってもらえますか？／ミラー：私を手伝ってもらえますか？）。
+me の対応先は「私（わたし）」で、助詞「を」には局所的な癖を移さない。
+録音収集の日本語訳は録音ごとに保存する。旧録音の訳文や音声を新しい訳文に置換しない。

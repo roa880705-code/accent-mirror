@@ -156,12 +156,64 @@ test("an idiom's first and last phones refer to different areas of the Japanese 
     assert.equal(m.topQuirks.find(q=>q.id===event.id).japaneseSegmentText,expected);
   }
 });
-test("an implicit me has no arbitrary Japanese target", () => {
+test("the same explicit mirror translation is used from natural read to distorted read", () => {
+  const {findMeaning,buildNeutralVoiceScriptFromSegments}=require("../src/services/mirrorGeneratorService");
+  const {COULD_HELP_ME}=require("../src/config/mirrorTranslations");
+  const clean=analyzeRequest(requestRaw());
+  const weak=analyzeRequest(requestRaw({word:3,phone:0}));
+  assert.equal(clean.meaningJapanese,COULD_HELP_ME.japanese);
+  assert.equal(weak.meaningJapanese,clean.meaningJapanese);
+  assert.equal(clean.mirrorJapanese,COULD_HELP_ME.mirrorJapanese);
+  assert.equal(weak.mirrorJapanese,clean.mirrorJapanese);
+  assert.equal(findMeaning("Could you help me?").mirrorJapanese,clean.mirrorJapanese);
+  assert.equal(findMeaning("Could you help me").mirrorJapanese,clean.mirrorJapanese);
+  assert.equal(getContrastSet("lab-could").mirrorJapanese,clean.mirrorJapanese);
+  assert.equal(clean.voiceScript.segments.map(s=>s.sourceText).join(""),clean.mirrorJapanese);
+  const neutral=buildNeutralVoiceScriptFromSegments(weak.voiceScript);
+  assert.equal(neutral.segments.map(s=>s.text).join(""),"わたしを手伝ってもらえますか？");
+});
+test("me's weak m affects only the beginning of 私 and never its particle", () => {
   const m = analyzeRequest(requestRaw({word:3,phone:0}));
   const event = m.mirrorLocalEvents.events.find(e=>e.word?.toLowerCase()==="me");
   assert.ok(event);
-  assert.deepEqual(event.targetRoles,[]);
+  assert.deepEqual(event.targetRoles,["request-object"]);
+  assert.equal(event.voiceEligible,true);
+  assert.equal(event.syllablePosition.slot3,0);
+  const target=m.voiceScript.segments.find(s=>s.role==="request-object-syllable-1of3");
+  assert.equal(target.sourceText,"わ");
+  assert.notEqual(target.text,target.sourceText);
+  assert.equal(m.topQuirks.find(q=>q.id===event.id).japaneseSegmentText,"わ");
+  assert.ok(m.voiceScript.segments.filter(s=>s!==target).every(s=>s.text===s.sourceText));
+  const timeline=m.mirrorTimeline.phonemeTimeline.find(w=>w.word.toLowerCase()==="me");
+  assert.deepEqual(timeline.roles,["request-object"]);
+});
+test("me's extended vowel affects only the end of 私, not を or the request ending", () => {
+  const m=analyzeRequest(requestRaw({word:3,phone:1,score:100,duration:400}),requestRaw());
+  const event=m.mirrorLocalEvents.events.find(e=>e.word?.toLowerCase()==="me" && e.basis==="model-relative-duration");
+  assert.ok(event);
+  assert.equal(event.issueType,"length");
+  assert.equal(event.syllablePosition.slot3,2);
+  const target=m.voiceScript.segments.find(s=>s.role==="request-object-syllable-3of3");
+  assert.equal(target.sourceText,"し");
+  assert.match(target.text,/ー/);
+  assert.ok(m.voiceScript.segments.filter(s=>s!==target).every(s=>s.text===s.sourceText));
+  assert.equal(target.breakAfterMs,0,"the particle remains attached");
+  assert.equal(m.topQuirks.find(q=>q.id===event.id).japaneseSegmentText,"し");
+});
+test("the explicit mirror translation does not invent me for different utterances", () => {
+  const {findMeaning}=require("../src/services/mirrorGeneratorService");
+  assert.equal(findMeaning("Could you help him?").mirrorJapanese,undefined);
+  assert.equal(findMeaning("Could you help him?").japanese,"彼を手伝ってもらえますか？");
+  assert.equal(findMeaning("Could you help?").mirrorJapanese,undefined);
+  assert.equal(findMeaning("Could you help?").japanese,"手伝ってもらえますか？");
+});
+test("me's low vowel score alone never becomes consonant weakening", () => {
+  const m=analyzeRequest(requestRaw({word:3,phone:1,score:40}));
+  const events=m.mirrorLocalEvents.events.filter(e=>e.word?.toLowerCase()==="me");
+  const event=events.find(e=>e.issueType==="vowel_weakness");
+  assert.ok(event,JSON.stringify(events));
   assert.equal(event.voiceEligible,false);
-  assert.equal(m.topQuirks.find(q=>q.id===event.id).japaneseSegmentText,"");
-  assert.ok(m.voiceScript.segments.every(s=>s.text===s.sourceText));
+  assert.equal(event.syllablePosition.slot3,2);
+  assert.equal(events.some(e=>e.issueType==="consonant_or_phonics"),false);
+  assert.ok(m.voiceScript.segments.every(s=>s.text===s.sourceText),JSON.stringify(m.voiceScript.segments));
 });
