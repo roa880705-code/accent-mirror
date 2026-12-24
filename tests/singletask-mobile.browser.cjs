@@ -47,10 +47,17 @@ async function open(width, height=844, touch=true, colorScheme='light') {
     }
   },family);
   const page = await context.newPage();
+  page.setDefaultTimeout(10000);
   const errors=[];
   page.on('pageerror',err=>errors.push(err.message));
   await page.goto(origin);
   await page.locator('.tab-tasklist.active').waitFor();
+  // A selected tab is not necessarily on screen until its transform settles.
+  await page.waitForFunction(() => {
+    const p = document.querySelector('.tasklist-page').closest('.page').getBoundingClientRect();
+    const v = document.getElementById('pages').getBoundingClientRect();
+    return Math.abs(p.left-v.left)<1 && Math.abs(p.width-v.width)<1;
+  });
   return {page,context,errors};
 }
 const list = p => p.locator('#tasklistUnifiedList');

@@ -64,6 +64,7 @@ jobs:
           test "$PGDATABASE" = singletask_generation_test
           command -v psql || (sudo apt-get update -qq && sudo apt-get install -y postgresql-client)
           psql -X -v ON_ERROR_STOP=1 -f tests/singletask-restore-db.sql
+          bash tests/singletask-restore-concurrency.sh
 
   browser-tests:
     name: Real Chromium mobile and desktop (offline fixtures)

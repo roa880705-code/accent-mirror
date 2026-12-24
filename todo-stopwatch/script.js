@@ -6829,6 +6829,7 @@
     const chip = document.createElement("button");
     chip.type = "button";
     chip.className = "cal-unplanned-chip";
+    chip.setAttribute("aria-label", String(labelText));
     chip.dataset.depth = String(depth);
     if (hasChildren) chip.classList.add("parent");
     const label = document.createElement("span");
@@ -6842,6 +6843,8 @@
     const badge = document.createElement("span");
     badge.className = "cal-child-count-badge";
     badge.dataset.count = String(count);
+    badge.setAttribute("aria-hidden", "true");
+    chip.setAttribute("aria-description", `子タスク${count}件`);
     chip.appendChild(badge);
   }
 
@@ -10004,8 +10007,14 @@
 
   function goToPage(i, restoring = false) {
     if (!restoring) captureActiveView();
+    // 初期表示だけは横スライドせず、保存されたページを即座に表示する。
+    if (restoring) pagesTrack.style.transition = "none";
     pagesTrack.style.transform = `translateX(-${i * 100}%)`;
     setActiveTab(i, restoring);
+    if (restoring) {
+      void pagesTrack.offsetWidth;
+      pagesTrack.style.transition = "";
+    }
     try { localStorage.setItem(LAST_PAGE_KEY, String(i)); } catch {}
     if (!restoring) rememberViewNavigation();
   }
