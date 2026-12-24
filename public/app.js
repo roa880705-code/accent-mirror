@@ -1754,7 +1754,7 @@ function buildWordGroups(mirror) {
     // "住んでいます"(本来はliveの領域)にも誤って対応付くのを防ぐため)。
     const matchSegments = (roleSet) => segments.filter((segment) => {
       const role = String(segment.role || "");
-      return [...roleSet].some((target) => role === target || role.startsWith(`${target}-pitch-`));
+      return [...roleSet].some((target) => role === target || role.startsWith(`${target}-pitch-`) || role.startsWith(`${target}-syllable-`) || role.startsWith(`${target}-grain-`));
     });
     const specificRoles = new Set([
       ...events.flatMap((event) => event.targetRoles || []),
@@ -1762,7 +1762,10 @@ function buildWordGroups(mirror) {
     ].filter((role) => role !== "predicate"));
     let wordSegments = matchSegments(specificRoles);
     if (!wordSegments.length) {
-      wordSegments = matchSegments(new Set([...specificRoles, "predicate"]));
+      const verified = members.some((member) => member.semanticAlignment);
+      if (!verified || members.some((member) => (member.roles || []).includes("predicate"))) {
+        wordSegments = matchSegments(new Set([...specificRoles, "predicate"]));
+      }
     }
 
     wordGroups.push({
@@ -1904,7 +1907,15 @@ function buildMirrorAnalysisSummary(mirror) {
     const mirrorText = (group.segments || []).map((segment) => segment.text).join("");
     const evidenceText = uniqueEvents.map((event) => event.englishEvidence).join("");
     const subject = group.kind === "phrase" ? "文全体では、" : `「${escapeHtml(group.label)}」は、`;
-    const reflection = mirrorText ? `日本語ミラーでは「${escapeHtml(mirrorText)}」のように反映しています。` : "";
+    const preciseQuirks = new Map((mirror.topQuirks || []).map((q) => [q.id, q]));
+    const positioned = uniqueEvents.filter((event) => preciseQuirks.get(event.id)?.positionLabel);
+    if (positioned.length) {
+      positioned.forEach((event) => sentences.push(escapeHtml(preciseQuirks.get(event.id).explanation)));
+      const remaining = uniqueEvents.filter((event) => !positioned.includes(event));
+      if (remaining.length) sentences.push(subject + escapeHtml(remaining.map((event) => preciseQuirks.get(event.id)?.explanation || event.englishEvidence).join("")));
+      return;
+    }
+    const reflection = mirrorText && uniqueEvents.some((event) => preciseQuirks.get(event.id)?.voiceEligible) ? `日本語ミラーの対応語句は「${escapeHtml(mirrorText)}」です。` : "";
     sentences.push(`${subject}${escapeHtml(evidenceText)}${reflection}`);
   });
 
