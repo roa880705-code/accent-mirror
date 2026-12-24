@@ -536,3 +536,258 @@ test('log empty hint guides explicit add and naming; populated lists stay unclut
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 });
+
+// Cross-browser cloud fixture. The application still runs the actual
+// sync.js/script.js/HTML. Only the CDN SDK is replaced by a tiny browser
+// fixture and all other non-loopback traffic is blocked.
+function installReleaseFixtureSdk() {
+  let listener;
+  const SESSION='fixture:release-session';
+  const getSession=()=>JSON.parse(localStorage.getItem(SESSION)||'null');
+  const send=(op,payload={})=>window.fixtureReleaseCloud(op,{...payload,activeUser:getSession()?.user?.id||null});
+  window.supabase={createClient(){
+    return {
+      auth:{
+        async getSession(){return {data:{session:getSession()},error:null};},
+        onAuthStateChange(fn){listener=fn;return {data:{subscription:{}}};},
+        async signInWithOAuth(options){
+          const answer=await send('oauth',{options});
+          if(answer.error)return {data:null,error:answer.error};
+          const session={user:{id:answer.user,email:answer.user+'@example.invalid'}};
+          localStorage.setItem(SESSION,JSON.stringify(session));
+          listener?.('SIGNED_IN',session);
+          return {data:{provider:'google'},error:null};
+        },
+        async signOut(){
+          localStorage.removeItem(SESSION);
+          return {error:null};
+        },
+      },
+      from(table){
+        if(table==='page_visits'||table==='device_stats')return {
+          insert:async()=>({error:null}),upsert:async()=>({error:null})
+        };
+        if(table==='app_data_snapshots'){
+          const filters={};
+          const q={
+            select(){return q;},
+            eq(key,value){filters[key]=value;return q;},
+            lt(key,value){filters.before=value;return q;},
+            order(){return q;},limit(){return q;},
+            then(resolve,reject){return send('snapshot',{filters}).then(resolve,reject);}
+          };
+          return q;
+        }
+        if(table!=='app_data')throw Error('Unexpected fixture table '+table);
+        return {
+          select(){return {eq:(key,value)=>send('read',{user:value,key})};},
+          insert(payload){return send('write',{payload,expected:null,insert:true});},
+          update(payload){
+            const filters={};
+            const q={eq(key,value){filters[key]=value;return q;},
+              select(){return send('write',{payload,expected:filters.updated_at,filters,insert:false});}};
+            return q;
+          }
+        };
+      }
+    };
+  }};
+}
+function createReleaseCloud(){
+  const accounts=new Map, oauthCalls=[], writes=[], snapshots=new Map;
+  const rows=user=>{if(!accounts.has(user))accounts.set(user,new Map);return accounts.get(user);};
+  const reply=(data)=>({data:structuredClone(data),error:null});
+  const error=message=>({data:null,error:{message}});
+  return {rows,oauthCalls,writes,snapshots,async handle(controller,op,arg){
+    if(op==='oauth'){
+      oauthCalls.push(arg.options);
+      if(controller.failLogin){controller.failLogin=false;return {error:{message:'fictional OAuth error'}};}
+      return {user:controller.user};
+    }
+    if(!['fixture-a','fixture-b'].includes(arg.activeUser))return error('anonymous fixture read/write rejected');
+    if(op==='read'){
+      if(arg.key!=='user_id'||arg.user!==arg.activeUser)return error('fixture account mismatch');
+      return reply([...rows(arg.user).values()]);
+    }
+    if(op==='write'){
+      const p=arg.payload;
+      if(p.user_id!==arg.activeUser)return error('fixture owner mismatch');
+      if(controller.failWrites)return error('fictional connection failed');
+      const map=rows(p.user_id), old=map.get(p.key);
+      if(arg.insert&&old)return {data:null,error:{code:'23505',message:'fixture duplicate'}};
+      if(!arg.insert&&(!old||old.updated_at!==arg.expected||arg.filters.user_id!==p.user_id||arg.filters.key!==p.key))return reply([]);
+      const result={key:p.key,value:structuredClone(p.value),updated_at:p.updated_at};
+      map.set(p.key,result);writes.push({user:p.user_id,key:p.key,value:structuredClone(p.value)});
+      return reply([{key:p.key}]);
+    }
+    if(op==='snapshot'){
+      const f=arg.filters;
+      if(f.user_id!==arg.activeUser)return error('fixture snapshot owner mismatch');
+      const items=(snapshots.get(arg.activeUser)||[]).filter(r=>(!f.snapshot_date||f.snapshot_date===r.snapshot_date)&&(!f.before||r.snapshot_date<f.before));
+      return reply(items.sort((a,b)=>b.snapshot_date.localeCompare(a.snapshot_date)));
+    }
+    throw Error('Unexpected fixture operation '+op);
+  }};
+}
+async function openReleaseBrowser(cloud,controller,width=390,height=740){
+  const context=await browser.newContext({viewport:{width,height},hasTouch:true,isMobile:true,timezoneId:'Asia/Tokyo'});
+  await context.exposeBinding('fixtureReleaseCloud',(_,op,arg)=>cloud.handle(controller,op,arg));
+  await context.route('**/*',route=>{
+    const url=route.request().url();
+    if(url.startsWith(origin+'/'))return route.continue();
+    if(url==='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js'&&!controller.libraryMissing){
+      return route.fulfill({status:200,contentType:'application/javascript',body:'('+installReleaseFixtureSdk.toString()+')()'});
+    }
+    return route.abort();
+  });
+  const page=await context.newPage(),errors=[];
+  page.setDefaultTimeout(15000);
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.goto(origin);
+  await page.locator('.tab-daily.active').waitFor();
+  return {context,page,errors};
+}
+async function openAccount(page){
+  if(!await page.locator('.tab-settings.active').count())await switchTab(page,'settings');
+  const section=page.locator('.settings-page details').filter({has:page.locator('#syncBtn')});
+  if(!await section.evaluate(e=>e.open))await section.locator('summary').tap();
+  await page.locator('#syncBtn').waitFor();
+}
+async function loginFixture(page,emailPrefix){
+  await openAccount(page);
+  await page.locator('#syncBtn').tap();
+  await page.waitForFunction(expected=>window.AppSync?.isSignedIn()&&window.AppSync?.userEmail()===expected+'@example.invalid',emailPrefix);
+  await openAccount(page);
+  await page.getByRole('button',{name:emailPrefix+' ログアウト',exact:true}).waitFor();
+}
+async function fixtureEventually(check,message){
+  const until=Date.now()+15000;
+  while(Date.now()<until){if(check())return;await new Promise(r=>setTimeout(r,100));}
+  assert.fail(message);
+}
+async function syncFixture(page){
+  await openAccount(page);
+  await page.locator('#syncRetryBtn').tap();
+}
+async function enterFirstTask(page,label){
+  await switchTab(page,'tasklist');
+  await page.locator('#emptyAddTodayBtn').tap();
+  await page.locator('#nameModalInput').fill(label);
+  await page.locator('#nameModalOk').tap();
+  await chip(page,label).waitFor();
+}
+async function makePlanInDaily(page){
+  if(!await page.locator('.tab-daily.active').count())await switchTab(page,'daily');
+  const pos=await page.evaluate(()=>{
+    const body=document.getElementById('calendarWeekBody').getBoundingClientRect();
+    const col=document.querySelector('#calendarWeekGrid .calendar-day-col');
+    const r=col.getBoundingClientRect(),x=(r.left+r.right)/2;
+    for(let y=Math.max(r.top,body.top)+10;y<Math.min(r.bottom,body.bottom)-10;y+=7){
+      if(document.elementFromPoint(x,y)===col)return {x,y};
+    }
+    return null;
+  });
+  assert(pos,'daily grid must be usable');
+  await page.mouse.move(pos.x,pos.y);await page.mouse.down();
+  await page.waitForTimeout(650);await page.mouse.up();
+  await page.locator('#calendarWeekGrid .cal-plan-block').waitFor();
+}
+
+test('release journey: guest and login retry, task/plan/timer, two-device sync, account switch and SDK outage recovery',async()=>{
+  const cloud=createReleaseCloud(), ca={user:'fixture-a',failLogin:true}, cb={user:'fixture-a'};
+  const a=await openReleaseBrowser(cloud,ca,390,740);
+  let b;
+  const task='公開前の架空タスク',guest='ゲストの架空タスク',somedayTask='別端末の架空タスク';
+  try {
+    const p=a.page;
+    await intro(p).waitFor({state:'visible'});
+    await p.locator('#beginnerGuideSkip').tap();
+    await enterFirstTask(p,guest);
+    assert.equal(cloud.writes.length,0);
+    await openAccount(p);
+    await p.locator('#syncBtn').tap();
+    await p.waitForFunction(()=>document.getElementById('syncStatus').textContent.includes('Googleログインを開始できませんでした。'));
+    assert.equal(await p.locator('#syncBtn').isEnabled(),true);
+    await loginFixture(p,'fixture-a');
+    assert.deepEqual(cloud.oauthCalls[1],{provider:'google',options:{redirectTo:origin+'/'}});
+    await enterFirstTask(p,task);
+    await makePlanInDaily(p);
+    await switchTab(p,'task');
+    const rowIndex=await p.locator('#list .row-input').evaluateAll((els,label)=>els.findIndex(e=>e.value===label),task);
+    assert(rowIndex>=0);
+    await p.locator('#list .row').nth(rowIndex).locator('.row-toggle').tap();
+    const stop=p.locator('#activeTimerBar').getByRole('button',{name:task+'の計測を停止'});
+    await stop.waitFor();
+    await switchTab(p,'daily');
+    await stop.tap();
+    await p.locator('#activeTimerBar').waitFor({state:'hidden'});
+    await syncFixture(p);
+    await fixtureEventually(()=>{
+      const s=cloud.rows('fixture-a').get('v6')?.value;
+      return !!s?.items?.some(t=>t.label===task&&t.elapsedMs>0&&!t.running)&&
+        !!s?.segments?.some(x=>x.label===task)&&!!cloud.rows('fixture-a').get('plans:v1');
+    },'task, plan and completed timer were not synchronized');
+    assert(!JSON.stringify([...cloud.rows('fixture-a').values()]).includes(guest));
+
+    b=await openReleaseBrowser(cloud,cb,390,740);
+    const q=b.page;
+    await q.locator('#beginnerGuideSkip').tap();
+    await loginFixture(q,'fixture-a');
+    await switchTab(q,'tasklist');
+    await chip(q,task).waitFor();
+    await switchTab(q,'daily');
+    assert.equal(await q.locator('#calendarWeekGrid .cal-plan-block').count(),1);
+    await switchTab(q,'task');
+    assert.equal(await q.locator('#list .row-input').evaluateAll(els=>els.map(e=>e.value)).then(v=>v.includes(task)),true);
+    const linked=await q.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    assert(linked.items.some(i=>i.label===task&&i.elapsedMs>0&&!i.running));
+    assert(linked.items.some(i=>!!i.planId));
+    await switchTab(q,'tasklist');
+    cb.failWrites=true;
+    await list(q).getByRole('button',{name:'いつかを追加'}).tap();
+    await q.locator('#nameModalInput').fill(somedayTask);
+    await q.locator('#nameModalOk').tap();
+    await chip(q,somedayTask).waitFor();
+    // Failed writes must retain the named task and expose the retry state.
+    await syncFixture(q);
+    await q.waitForFunction(()=>document.getElementById('settingsSyncBadge').dataset.syncState==='error'&&!document.getElementById('syncRetryBtn').disabled);
+    assert(!cloud.rows('fixture-a').get('someday:v1')?.value?.some(t=>t.label===somedayTask));
+    assert(await q.evaluate(label=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:someday:v1')).some(t=>t.label===label),somedayTask));
+    cb.failWrites=false;
+    await syncFixture(q);
+    await fixtureEventually(()=>cloud.rows('fixture-a').get('someday:v1')?.value?.some(t=>t.label===somedayTask),'second-device edit not sent');
+    await syncFixture(p);
+    await p.waitForFunction(label=>window.AppSync?.isSignedIn()&&JSON.parse(window.AppDataStorage.getItem('todoStopwatch:someday:v1')||'[]').some(t=>t.label===label),somedayTask);
+    await switchTab(p,'tasklist');
+    await chip(p,somedayTask).waitFor();
+
+    await openAccount(q);
+    await q.locator('#syncBtn').tap();
+    await q.locator('#nameModalOk').tap();
+    await q.waitForFunction(()=>window.AppSync&&!window.AppSync.isSignedIn()&&document.getElementById('syncBtn').textContent==='Googleでログイン'&&!document.body.classList.contains('account-gated'));
+    await switchTab(q,'tasklist');
+    await q.locator('#tasklistEmptyPanel').waitFor({state:'visible'});
+    cb.user='fixture-b';
+    await loginFixture(q,'fixture-b');
+    await switchTab(q,'tasklist');
+    await q.locator('#tasklistEmptyPanel').waitFor({state:'visible'});
+    assert(!JSON.stringify([...cloud.rows('fixture-b').values()]).includes(task));
+    assert(await chip(p,somedayTask).isVisible());
+
+    // Block only the SDK on the already signed-in browser. The account
+    // profile remains untouched, and the user gets a specific retry gate.
+    const accountData=await p.evaluate(()=>localStorage.getItem('todoStopwatch:profile:v1:account:fixture-a:todoStopwatch:v6'));
+    ca.libraryMissing=true;
+    await p.reload();
+    await p.locator('#accountGate').waitFor({state:'visible'});
+    assert.match(await p.locator('#accountGateMessage').textContent(),/ログイン機能を読み込めません/);
+    assert.equal(await p.locator('.wrap').isVisible(),false);
+    assert.equal(await p.evaluate(()=>localStorage.getItem('todoStopwatch:profile:v1:account:fixture-a:todoStopwatch:v6')),accountData);
+    ca.libraryMissing=false;
+    await p.locator('#accountGateRetry').tap();
+    await chip(p,somedayTask).waitFor();
+    assert.equal(await p.evaluate(()=>window.AppSync.isSignedIn()),true);
+    assert.deepEqual(a.errors,[]);
+    assert.deepEqual(b.errors,[]);
+  }finally{await a.context.close();if(b)await b.context.close();}
+});

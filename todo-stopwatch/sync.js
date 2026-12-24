@@ -1,8 +1,8 @@
 // やることウォッチ: optional Google-account sync across devices, via Supabase.
 //
-// Fully inert until SUPABASE_URL / SUPABASE_ANON_KEY below are filled in —
-// with them blank (as shipped), AppSyncReady resolves immediately and the
-// app behaves exactly as it always has, local-storage only. See
+// With SUPABASE_URL / SUPABASE_ANON_KEY deliberately blank the app is
+// local-storage only. A configured app whose auth library fails to load
+// must instead show the connection problem and preserve account boundaries. See
 // supabase/schema.sql and the setup notes in the project README for what
 // to fill in and how.
 (() => {
@@ -94,6 +94,31 @@
   // trustworthy owner, so they remain untouched (including unsent edits).
   const PROFILE_PREFIX = "todoStopwatch:profile:v1:";
   const GENERATION_PREFIX = "todoStopwatch:profile:v2:account:";
+  // Presence only, not identity or authorization. This belongs to the
+  // browser, never to an account or a synced storage key.
+  const AUTH_PRESENCE_KEY = "todoStopwatch:authPresence:v1";
+  const LIBRARY_BLOCKED_MESSAGE = "ログイン機能を読み込めませんでした。データを保護するため、アカウントを確認できるまで画面を開きません。通信状態を確認して再読み込みしてください。";
+  function rememberVerifiedAuthPresence(userId) {
+    try { localStorage.setItem(AUTH_PRESENCE_KEY, userId ? "signed-in" : "guest"); } catch {}
+  }
+  function couldHaveSignedInSession() {
+    try {
+      const known = localStorage.getItem(AUTH_PRESENCE_KEY);
+      if (known === "signed-in") return true;
+      // Only inspect key names, never OAuth token contents. Also catch a
+      // returned OAuth callback the SDK has not yet been able to handle.
+      if (/(?:[?#&])(?:access_token|refresh_token|code|error_code)=/.test(
+          String(location.search || "") + String(location.hash || ""))) return true;
+      const ref = SUPABASE_URL.match(/^https:\/\/([^./]+)\.supabase\.co(?:\/|$)/)?.[1];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (typeof key !== "string") continue;
+        if (ref && (key === "sb-" + ref + "-auth-token" || key.startsWith("sb-" + ref + "-auth-token-"))) return true;
+        if (known !== "guest" && (key.startsWith(PROFILE_PREFIX + "account:") || key.startsWith(GENERATION_PREFIX))) return true;
+      }
+      return false;
+    } catch { return true; }
+  }
   let scopeGeneration = null;
   const PROFILE_KEYS = new Set([...Object.values(LOCAL_KEY_MAP), SYNC_META_KEY,
     "todoStopwatch:timetableVisible:v1"]);
@@ -272,6 +297,7 @@
     openView() {
       if (!scopeChosen || scopeMismatch || !hasEstablishedProfile()) {
         showAccountGate(scopeMismatch ? "アカウントを切り替えています。" :
+          libraryMissing ? LIBRARY_BLOCKED_MESSAGE :
           "安全のため、ログイン状態と初回の同期を確認しています。データには変更を加えません。通信状態をご確認ください。");
         return false;
       }
@@ -413,7 +439,11 @@
     return !entry.syncedAt || entry.editedAt > entry.syncedAt;
   }
 
-  const configured = !!(SUPABASE_URL && SUPABASE_ANON_KEY && window.supabase);
+  const syncExpected = !!(SUPABASE_URL && SUPABASE_ANON_KEY);
+  const configured = syncExpected && typeof window.supabase?.createClient === "function";
+  const libraryMissing = syncExpected && !configured;
+  let signInInFlight = false;
+  let signInFailed = false;
   let client = null;
   let session = null;
   let authChecking = true;
@@ -439,15 +469,24 @@
     const signButton = document.getElementById("syncBtn");
     const legacyNotice = document.getElementById("legacyDataNotice");
     if (legacyNotice) legacyNotice.hidden = !legacyDataExists();
-    const busy = authChecking || !!syncInFlight || backgroundCheckInFlight;
+    const busy = authChecking || signInInFlight || !!syncInFlight || backgroundCheckInFlight;
     let state = "offline";
     let message = "未ログイン（このブラウザのゲスト領域に保存）";
-    if (scopeMismatch) {
+    if (libraryMissing) {
+      state = "error";
+      message = "ログイン機能を読み込めませんでした。通信状態を確認して「再読み込み」をお試しください。";
+    } else if (scopeMismatch) {
       state = "pending";
       message = "アカウントの切り替え中…";
     } else if (syncError) {
       state = "error";
       message = "クラウド同期に接続できません。端末内のデータは保持されます。「今すぐ同期」で再試行できます。";
+    } else if (signInInFlight) {
+      state = "pending";
+      message = "Googleログインを開いています…";
+    } else if (signInFailed) {
+      state = "error";
+      message = "Googleログインを開始できませんでした。通信状態を確認して、もう一度「Googleでログイン」をお試しください。";
     } else if (busy || initialSyncNeeded) {
       state = "pending";
       message = "クラウドとの同期を確認中…";
@@ -478,22 +517,23 @@
       }
     }
     if (label) {
-      label.hidden = !configured;
+      label.hidden = !syncExpected;
       if (label.textContent !== message) label.textContent = message;
     }
     if (badge) {
-      badge.hidden = !configured;
+      badge.hidden = !syncExpected;
       badge.dataset.syncState = state;
       badge.title = message;
       badge.setAttribute("aria-label", message);
     }
     if (retry) {
-      retry.hidden = !configured || (!session && !syncError);
+      retry.hidden = !syncExpected || (!libraryMissing && !session && !syncError);
+      retry.textContent = libraryMissing ? "再読み込み" : "今すぐ同期";
       retry.disabled = busy;
     }
     if (signButton) {
       signButton.hidden = !configured;
-      signButton.disabled = authChecking;
+      signButton.disabled = authChecking || signInInFlight || scopeMismatch;
       const email = session?.user?.email || "";
       signButton.textContent = session ? (email ? email.split("@")[0] + " ログアウト" : "ログアウト") : "Googleでログイン";
     }
@@ -1080,7 +1120,14 @@
 
   async function init() {
     if (!configured) {
-      chooseScope(null);
+      // An explicitly local-only installation can always open the guest
+      // profile. A CDN failure is different: never guess a prior account's
+      // identity or silently present unrelated guest data to that user.
+      if (libraryMissing && couldHaveSignedInSession()) {
+        showAccountGate(LIBRARY_BLOCKED_MESSAGE);
+      } else {
+        chooseScope(null);
+      }
       authChecking = false;
       renderSyncStatus();
       return;
@@ -1117,6 +1164,7 @@
       const newSession = await getSessionWithTimeout();
       session = bootAuthEventSeen ? bootAuthEvent : newSession;
       chooseScope(userIdOf(session));
+      rememberVerifiedAuthPresence(userIdOf(session));
       syncError = false;
     } catch (err) {
       log("session check failed", err);
@@ -1143,6 +1191,7 @@
   window.AppSyncReady = ready;
   window.AppSync = {
     isConfigured: () => configured,
+    isLibraryMissing: () => libraryMissing,
     isSignedIn: () => accountMatchesScope(),
     userEmail: () => accountMatchesScope() ? (session.user.email || null) : null,
     // Call after every localStorage.setItem for one of the six keys above —
@@ -1517,12 +1566,23 @@
       }
     },
     async signIn() {
-      if (!client || scopeMismatch || !scopeChosen || scopeUserId) return;
-      // without this, Supabase falls back to the bare origin (no path) as
-      // the post-login redirect target, landing on a 404 for a project
-      // page like this one (served from /accent-mirror/todo-stopwatch/,
-      // not the domain root)
-      await client.auth.signInWithOAuth({ provider: "google", options: { redirectTo: window.location.href } });
+      if (!client || scopeMismatch || !scopeChosen || scopeUserId || signInInFlight) return;
+      signInInFlight = true;
+      signInFailed = false;
+      renderSyncStatus();
+      try {
+        // Preserve the app path, but never include query parameters or
+        // a previous authentication fragment in the OAuth redirect target.
+        const redirectTo = window.location.origin + window.location.pathname;
+        const { error } = await client.auth.signInWithOAuth({ provider: "google", options: { redirectTo } });
+        if (error) throw error;
+      } catch (err) {
+        signInFailed = true;
+        log("Google sign-in could not start");
+      } finally {
+        signInInFlight = false;
+        renderSyncStatus();
+      }
     },
     async signOut() {
       if (!client) return;
@@ -1554,6 +1614,9 @@
   document.getElementById("accountGateRetry")?.addEventListener("click", () => location.reload());
   document.getElementById("accountGateLogout")?.addEventListener("click", () => window.AppSync.signOut());
   window.addEventListener("online", () => window.AppSync.syncNow());
-  document.getElementById("syncRetryBtn")?.addEventListener("click", () => window.AppSync.syncNow());
+  document.getElementById("syncRetryBtn")?.addEventListener("click", () => {
+    if (libraryMissing) location.reload();
+    else window.AppSync.syncNow();
+  });
   window.addEventListener("beforeunload", flushAll);
 })();

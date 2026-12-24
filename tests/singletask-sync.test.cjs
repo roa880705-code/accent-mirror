@@ -22,14 +22,14 @@ const deferred = () => {
   return { resolve, promise };
 };
 
-function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOUNT, readErrors = [], writeErrors = [], firstRead = null, sessionError = null, snapshots = [], snapshotPageSize = 1000, snapshotFailPage = 0, beforeWrite = null, failConflictSave = false, rawLocal = false, initialized = true, signOutError = null, sharedStorage = null, generationProtocol = false, generationState = {value:"0"}, rpcReadErrors = [], beforeRpcWrite = null, restoreProtocol = false, restoreRpc = null, failRestoreMarker = false } = {}) {
+function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOUNT, readErrors = [], writeErrors = [], firstRead = null, sessionError = null, snapshots = [], snapshotPageSize = 1000, snapshotFailPage = 0, beforeWrite = null, failConflictSave = false, rawLocal = false, initialized = true, signOutError = null, sharedStorage = null, generationProtocol = false, generationState = {value:"0"}, rpcReadErrors = [], beforeRpcWrite = null, restoreProtocol = false, restoreRpc = null, failRestoreMarker = false, libraryMissing = false, signInErrors = [], signInPause = null, authCallbackHash = "" } = {}) {
   let now = 1798000000000;
   let idCounter = 1;
   let authHandler;
   let reloads = 0;
   let reads = 0;
   let snapshotReads = 0;
-  const writes = [];
+  const writes = [], oauthCalls = [];
   const rpcWrites = [], restoreCalls = [];
   const remoteRows = sharedRemote || new Map(remote.map(r => [r.key, r]));
   // Existing logical fixture data represents a previously initialized
@@ -97,6 +97,12 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
         : { data: { session }, error: null },
       onAuthStateChange: fn => { authHandler = fn; return { data: { subscription: {} } }; },
       signOut: async()=> signOutError ? {error:signOutError} : {error:null},
+      async signInWithOAuth(options) {
+        oauthCalls.push(JSON.parse(JSON.stringify(options)));
+        if (signInPause) await signInPause.promise;
+        const error=signInErrors.shift() || null;
+        return {data:error?null:{provider:"google"},error};
+      },
     },
     from(table) {
       if (table === 'app_data_snapshots') {
@@ -159,13 +165,14 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
     },
   };
   const window = {
-    supabase: { createClient: () => client },
+    supabase: libraryMissing ? undefined : { createClient: () => client },
+    location: {origin:"https://fixture.invalid",pathname:"/accent-mirror/todo-stopwatch/",href:"https://fixture.invalid/accent-mirror/todo-stopwatch/?fixture=1#previous-fragment"},
     crypto: { randomUUID: () => restoreProtocol?'10000000-0000-4000-8000-000000000001':'mock-device' },
     addEventListener: (event, fn) => listeners.set(event, fn),
   };
   const context = vm.createContext({
     window, document, localStorage, Date: FakeDate,
-    location: { reload: () => { reloads++; } },
+    location: { reload: () => { reloads++; }, hash:authCallbackHash, search:"" },
     console: { log() {}, warn() {}, error() {} },
     setTimeout: (fn,delay) => { const id=idCounter++; timers.set(id,{fn,delay}); return id; },
     clearTimeout: id => timers.delete(id),
@@ -178,7 +185,7 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
   const drain = async () => { for (let i=0;i<20;i++) await Promise.resolve(); };
   return {
     status, badge, retry, signButton, gate,gateStatus,classes,listeners,
-    localStorage:window.AppDataStorage, rawStorage:localStorage, document, window, writes, rpcWrites, restoreCalls, timers, intervals,
+    localStorage:window.AppDataStorage, rawStorage:localStorage, document, window, writes, oauthCalls, rpcWrites, restoreCalls, timers, intervals,
     get reads(){ return reads; }, get reloads(){ return reloads; },
     get snapshotReads(){ return snapshotReads; },
     ready: () => window.AppSyncReady,
@@ -1014,4 +1021,70 @@ test('restore archive refuses account mismatch and cannot be retrieved after sig
   h.auth('SIGNED_OUT',null);
   assert.equal(await h.window.AppSync.restoreBackupArchive(restoreID),null);
   assert.equal(h.restoreCalls.length,1);
+});
+
+test('configured CDN failure on a fresh browser is visible; guest editing stays local and retry reloads',async()=>{
+  const h=harness({session:null,libraryMissing:true,initialized:false});
+  await h.ready();
+  assert.equal(h.window.AppDataStorage.openView(),true);
+  assert.equal(h.window.AppSync.isSignedIn(),false);
+  assert.equal(h.badge.dataset.syncState,'error');
+  assert.equal(h.status.hidden,false);
+  assert.match(h.status.textContent,/ログイン機能を読み込めません/);
+  assert.equal(h.retry.hidden,false);
+  assert.equal(h.retry.textContent,'再読み込み');
+  h.edit(['fixture guest only']);
+  assert.equal(h.rawStorage.getItem(prefix(null)+LOCAL),'["fixture guest only"]');
+  assert.equal(h.writes.length,0);
+  h.listeners.get('retry:click')();
+  assert.equal(h.reloads,1);
+});
+
+test('CDN failure never opens guest or touches a previously signed-in, cached, or returning OAuth account',async()=>{
+  const accountKey=prefix(ACCOUNT)+LOCAL;
+  for(const state of [
+    {local:{'todoStopwatch:authPresence:v1':'signed-in'}},
+    {local:{[accountKey]:'["account-only"]'}},
+    {local:{'todoStopwatch:authPresence:v1':'guest','sb-nfwjtyfiljkbchwdybep-auth-token':'fixture-never-read'}},
+    {local:{'todoStopwatch:authPresence:v1':'guest'},authCallbackHash:'#access_token=fictional'},
+  ]){
+    const h=harness({...state,session:null,libraryMissing:true,initialized:false,rawLocal:true});
+    const before=h.localEntries();
+    await h.ready();
+    assert.equal(h.window.AppDataStorage.openView(),false);
+    assert.equal(h.gate.hidden,false);
+    assert.match(h.gateStatus.textContent,/ログイン機能を読み込めません/);
+    assert.equal(h.writes.length,0);
+    assert.deepEqual(h.localEntries(),before);
+  }
+});
+
+test('confirmed signed-out browser can open only its guest profile during CDN failure',async()=>{
+  const local={'todoStopwatch:authPresence:v1':'guest',[prefix(ACCOUNT)+LOCAL]:'["account-only"]',[prefix(null)+LOCAL]:'["guest-only"]'};
+  const h=harness({local,session:null,rawLocal:true,initialized:false,libraryMissing:true});await h.ready();
+  assert.equal(h.window.AppDataStorage.openView(),true);
+  assert.deepEqual(JSON.parse(h.localStorage.getItem(LOCAL)),['guest-only']);
+  assert.equal(h.rawStorage.getItem(prefix(ACCOUNT)+LOCAL),'["account-only"]');
+  assert.equal(h.badge.dataset.syncState,'error');
+});
+
+test('OAuth start errors are shown, duplicate requests are suppressed and retry preserves the path without query or fragment',async()=>{
+  const pause=deferred();
+  const h=harness({session:null,initialized:false,signInErrors:[new Error('fictional OAuth unavailable')],signInPause:pause});
+  await h.ready();
+  assert.equal(h.window.AppDataStorage.openView(),true);
+  const first=h.window.AppSync.signIn();
+  const duplicate=h.window.AppSync.signIn();
+  assert.equal(h.signButton.disabled,true);
+  assert.equal(h.oauthCalls.length,1);
+  pause.resolve();
+  await Promise.all([first,duplicate]);
+  assert.equal(h.signButton.disabled,false);
+  assert.equal(h.badge.dataset.syncState,'error');
+  assert.match(h.status.textContent,/Googleログインを開始できません/);
+  assert.equal(h.writes.length,0);
+  await h.window.AppSync.signIn();
+  assert.equal(h.oauthCalls.length,2);
+  assert.deepEqual(h.oauthCalls[1],{provider:'google',options:{redirectTo:'https://fixture.invalid/accent-mirror/todo-stopwatch/'}});
+  assert.equal(h.status.textContent.includes('開始できません'),false);
 });
