@@ -509,6 +509,8 @@ test('calendar hints disappear after learning, preserve gestures and keep the mo
     const saved=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1')));
     assert.equal(saved[today.daily].length,1);
     assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').getAttribute('data-planner-ink'),'pencil');
+    await page.locator('#quickPlanNameDone').tap();
+    await page.locator('#quickPlanName').waitFor({state:'hidden'});
     await page.locator('#calendarWeekGrid .cal-plan-block').tap();
     await page.getByRole('combobox',{name:'予定のインク色'}).selectOption('red');
     assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').getAttribute('data-planner-ink'),'red');
@@ -756,6 +758,8 @@ async function makePlanInDaily(page){
   await page.mouse.move(pos.x,pos.y);await page.mouse.down();
   await page.waitForTimeout(650);await page.mouse.up();
   await page.locator('#calendarWeekGrid .cal-plan-block').waitFor();
+  await page.locator('#quickPlanNameDone').tap();
+  await page.locator('#quickPlanName').waitFor({state:'hidden'});
 }
 
 test('release journey: guest and login retry, task/plan/timer, two-device sync, account switch and SDK outage recovery',async()=>{
@@ -1380,13 +1384,30 @@ test('new plans track either direction as a 30-minute frame; name and both edges
     await page.mouse.move(point.x,point.y+15*point.perMin,{steps:5});
     assert.equal(await preview('calendar').innerText(),'10:15〜10:45');
     await page.mouse.up();
-    const name=page.locator('#calendarDetail .cal-plan-name-input');
+    const name=page.locator('#quickPlanNameInput');
     await name.waitFor({state:'visible'});
     assert.deepEqual(await range(today.daily),[615,645,'予定']);
-    assert.equal(await name.evaluate(e=>e===document.activeElement && e.selectionStart===0 && e.selectionEnd===e.value.length),true);
+    assert.equal(await name.evaluate(e=>e===document.activeElement && e.value==='' && parseFloat(getComputedStyle(e).fontSize)>=18),true);
+    assert.equal(await page.locator('#calendarDetail').isVisible(),false);
+    assert.equal(await page.locator('#quickPlanNameTime').textContent(),'10:15〜10:45');
+    // Simulate the smaller visible area that an on-screen keyboard leaves.
+    // This checks positioning and focus; Chromium does not simulate an iOS keyboard.
+    await page.setViewportSize({width:320,height:450});
+    await page.waitForFunction(()=>{
+      const v=window.visualViewport, r=document.getElementById('quickPlanName').getBoundingClientRect();
+      return r.left>=v.offsetLeft && r.right<=v.offsetLeft+v.width+1 &&
+        r.top>=v.offsetTop && Math.abs(r.bottom-(v.offsetTop+v.height-10))<2 &&
+        v.scale===1 && document.activeElement===document.getElementById('quickPlanNameInput');
+    });
     await name.fill('英語科会議');
+    // The Enter used to select Japanese IME candidates cannot save the slot.
+    await name.evaluate(e=>e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true})));
+    assert.equal(await name.isVisible(),true);
+    assert.deepEqual(await range(today.daily),[615,645,'予定']);
     await name.press('Enter');
+    await page.locator('#quickPlanName').waitFor({state:'hidden'});
     assert.deepEqual(await range(today.daily),[615,645,'英語科会議']);
+    await page.setViewportSize({width:390,height:844});
     assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').getAttribute('data-planner-ink'),'pencil');
     assert.equal(await page.locator('#calendarWeekGrid .cal-plan-resize-handle').count(),2);
     await dragHandle('calendar','start',-15,point.perMin);
@@ -1413,7 +1434,12 @@ test('new plans track either direction as a 30-minute frame; name and both edges
     await page.mouse.move(weekPoint.x,weekPoint.y-10*weekPoint.perMin,{steps:4});
     assert.equal(await preview('weekly').innerText(),'11:50〜12:20');
     await page.mouse.up();
-    await page.locator('#weeklyDetail .cal-plan-name-input').waitFor({state:'visible'});
+    await name.waitFor({state:'visible'});
+    assert.equal(await page.locator('#weeklyDetail').isVisible(),false);
+    assert.equal(await page.locator('#quickPlanNameTime').textContent(),'11:50〜12:20');
+    assert.deepEqual(await range(otherDate),[710,740,'予定']);
+    await page.locator('#quickPlanNameDone').tap();
+    await page.locator('#quickPlanName').waitFor({state:'hidden'});
     assert.deepEqual(await range(otherDate),[710,740,'予定']);
     assert.deepEqual(errors,[]);
   } finally { await context.close(); }

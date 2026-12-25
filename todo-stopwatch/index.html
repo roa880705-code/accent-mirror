@@ -621,6 +621,16 @@
 <style id="printPageStyle"></style>
 <div id="printArea"></div>
 
+<!-- Keep the new-plan editor outside the transformed swipeable pages. -->
+<div id="quickPlanNameDismiss" class="quick-plan-name-dismiss" aria-hidden="true" hidden></div>
+<form id="quickPlanName" class="quick-plan-name" aria-label="新しい予定" hidden>
+  <div id="quickPlanNameTime" class="quick-plan-name-time"></div>
+  <div class="quick-plan-name-row">
+    <input id="quickPlanNameInput" type="text" maxlength="40" aria-label="予定名" placeholder="予定名を入力" enterkeyhint="done" autocomplete="off">
+    <button id="quickPlanNameDone" type="submit">確定</button>
+  </div>
+</form>
+
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="sync.js"></script>
 <script src="script.js"></script>
