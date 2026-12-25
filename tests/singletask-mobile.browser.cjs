@@ -1110,3 +1110,65 @@ test('paper ink can be reverted without modifying any task or plan data',async()
     }finally{await context.close();}
   }
 });
+
+test('paper timeline uses a clock-aligned half-hour grid and reversible local preference',async()=>{
+  for(const scheme of ['light','dark']){
+    const {page,context,errors}=await open(390,740,true,scheme,[]);
+    try {
+      assert.equal(await page.locator('html').getAttribute('data-planner-timeline'),'paper');
+      await switchTab(page,'settings');
+      // A non-whole-hour start is important: the rules must not shift to :15 and :45.
+      await page.getByText('表示時間帯',{exact:true}).tap();
+      await page.locator('#calendarHourRangeStartHour').selectOption('7');
+      await page.locator('#calendarHourRangeStartMinute').selectOption('15');
+      await page.locator('#calendarHourRangeEndHour').selectOption('23');
+      const storageKey='todoStopwatch:calendarHourRange:v1';
+      const rangeBefore=await page.evaluate(key=>window.AppDataStorage.getItem(key),storageKey);
+      assert.deepEqual(JSON.parse(rangeBefore),{startMin:435,endMin:1380});
+      const checkGrid=async(tab,hoursId,gridId)=>{
+        await switchTab(page,tab);
+        const hour=page.locator(hoursId+' .cal-hour-label').first();
+        assert.equal(await hour.innerText(),'8');
+        assert.equal(await hour.getAttribute('datetime'),'08:00');
+        assert.equal(await hour.getAttribute('aria-label'),'8時');
+        assert.equal(await hour.evaluate(el=>el.style.top),'30px');
+        const grid=await page.locator(gridId).evaluate(el=>{
+          const cs=getComputedStyle(el);
+          return {image:cs.backgroundImage,size:cs.backgroundSize,position:cs.backgroundPositionY,repeat:cs.backgroundRepeat,color:cs.backgroundColor,height:el.style.height,offset:el.style.getPropertyValue('--calendar-time-offset')};
+        });
+        assert.equal(grid.color,scheme==='light'?'rgb(252, 250, 245)':'rgb(36, 37, 32)');
+        assert.equal(grid.size,'100% 40px');
+        assert.equal(grid.position,'-290px');
+        assert.equal(grid.offset,'-290px');
+        assert.equal(grid.height,'630px');
+        assert(grid.image.includes('20px') && grid.image.includes('21px'),grid.image);
+        assert.equal(grid.repeat,'repeat-y');
+      };
+      await checkGrid('daily','#calendarHours','#calendarWeekGrid');
+      assert.notEqual(await page.locator('#dailyNotesInput').evaluate(el=>getComputedStyle(el).backgroundImage),'none');
+      await checkGrid('weekly','#weeklyHours','#weeklyWeekGrid');
+      assert.equal(await page.locator('#weeklyWeekGrid .calendar-day-col').count(),7);
+
+      await switchTab(page,'settings');
+      const toggle=page.locator('#plannerTimelineToggle');
+      if(!await toggle.isVisible()) await page.getByText('表示設定',{exact:true}).tap();
+      await toggle.uncheck();
+      await switchTab(page,'daily');
+      assert.equal(await page.locator('html').getAttribute('data-planner-timeline'),'classic');
+      assert.equal(await page.locator('html').getAttribute('data-planner-colors'),'paper');
+      assert.equal(await page.locator('#calendarHours .cal-hour-label').first().innerText(),'8:00');
+      assert.equal(await page.locator('#calendarWeekGrid').evaluate(el=>getComputedStyle(el).backgroundSize),'100% 40px, 100% 960px');
+      assert.equal(await page.locator('#dailyNotesInput').evaluate(el=>getComputedStyle(el).backgroundImage),'none');
+      assert.equal(await page.evaluate(key=>window.AppDataStorage.getItem(key),storageKey),rangeBefore);
+      await page.reload();
+      await page.locator('.tab-daily.active').waitFor();
+      assert.equal(await page.locator('html').getAttribute('data-planner-timeline'),'classic');
+      await switchTab(page,'settings');
+      if(!await toggle.isVisible()) await page.getByText('表示設定',{exact:true}).tap();
+      await toggle.check();
+      await checkGrid('daily','#calendarHours','#calendarWeekGrid');
+      assert.equal(await page.evaluate(key=>window.AppDataStorage.getItem(key),storageKey),rangeBefore);
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  }
+});

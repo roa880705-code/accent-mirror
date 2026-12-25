@@ -2131,9 +2131,9 @@ body {
       var(--daycycle-night) 81.25%,
       var(--daycycle-night) 100%
     );
-  background-size: 100% 100%, 100% calc(var(--hour-h) * 24);
+  background-size: 100% var(--hour-h), 100% calc(var(--hour-h) * 24);
   background-repeat: repeat, no-repeat;
-  background-position: top, top;
+  background-position: 0 var(--calendar-time-offset, 0px), 0 var(--calendar-time-offset, 0px);
 }
 
 /* デイリーの時間軸グリッド(#calendarWeekBody)は今は左列を単独で占め、
@@ -4658,4 +4658,103 @@ body.account-gated #printArea {
   border-radius: 6px;
   font: inherit;
   color: var(--ink);
+}
+
+
+/* An understated, paper-like vertical planner surface. The 40px clock scale
+   is unchanged, including hit testing, drag/drop, the now line and printing.
+   Rules use their own repeating one-hour tile anchored to the clock. */
+:root {
+  --timeline-paper: #fcfaf5;
+  --timeline-rule: #c5c1b8;
+  --timeline-half-rule: #e5e0d7;
+  --timeline-print: #595750;
+}
+:root[data-theme="dark"] {
+  --timeline-paper: #242520;
+  --timeline-rule: #56584f;
+  --timeline-half-rule: #393c35;
+  --timeline-print: #c9c8c0;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --timeline-paper: #242520;
+    --timeline-rule: #56584f;
+    --timeline-half-rule: #393c35;
+    --timeline-print: #c9c8c0;
+  }
+}
+.cal-hour-paper { display: none; }
+:root[data-planner-timeline="paper"] .calendar {
+  --cal-gutter: 32px;
+}
+:root[data-planner-timeline="paper"] .calendar-week-body {
+  background: var(--timeline-paper);
+  border-color: var(--timeline-rule);
+}
+:root[data-planner-timeline="paper"] .calendar-week-grid {
+  background-color: var(--timeline-paper);
+  background-image: linear-gradient(to bottom,
+    var(--timeline-rule) 0 1px,
+    transparent 1px calc(var(--hour-h) / 2),
+    var(--timeline-half-rule) calc(var(--hour-h) / 2) calc(var(--hour-h) / 2 + 1px),
+    transparent calc(var(--hour-h) / 2 + 1px) var(--hour-h));
+  background-size: 100% var(--hour-h);
+  background-position: 0 var(--calendar-time-offset, 0px);
+  background-repeat: repeat-y;
+}
+:root[data-planner-timeline="paper"] .calendar-day-col,
+:root[data-planner-timeline="paper"] .cal-unscheduled-day {
+  border-color: var(--timeline-rule);
+}
+:root[data-planner-timeline="paper"] .calendar-hours {
+  color: var(--timeline-print);
+}
+:root[data-planner-timeline="paper"] .cal-hour-label {
+  right: 5px;
+  color: var(--timeline-print);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+:root[data-planner-timeline="paper"] .cal-hour-start {
+  transform: translateY(0);
+}
+:root[data-planner-timeline="paper"] .cal-hour-classic { display: none; }
+:root[data-planner-timeline="paper"] .cal-hour-paper { display: inline; }
+:root[data-planner-timeline="paper"] .cal-period-label {
+  right: 2px;
+  min-width: 16px;
+  height: 15px;
+  max-width: calc(100% - 3px);
+  border: 1px solid var(--timeline-rule);
+  border-radius: 3px;
+  background: var(--timeline-paper);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--timeline-print);
+}
+:root[data-planner-timeline="paper"] #weeklyWeekHeader {
+  background: var(--timeline-paper);
+  padding-right: 9px;
+}
+:root[data-planner-timeline="paper"] #weeklyWeekHeader .calendar-day-header {
+  border-left: 1px solid var(--timeline-rule);
+  border-radius: 0;
+}
+:root[data-planner-timeline="paper"] #weeklyUnscheduledRow {
+  padding-right: 9px;
+}
+:root[data-planner-timeline="paper"] :is(.briefing-memo-input, .daily-notes-input) {
+  background-color: var(--timeline-paper);
+  border-color: var(--timeline-rule);
+}
+:root[data-planner-timeline="paper"] .daily-notes-input {
+  background-image:
+    linear-gradient(to right, var(--timeline-half-rule) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--timeline-half-rule) 1px, transparent 1px);
+  background-size: 1.3em 1.3em;
+  background-position: 10px 5px;
+  background-attachment: local;
 }

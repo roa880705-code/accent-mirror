@@ -1964,6 +1964,23 @@
     applyPlannerColors();
   });
 
+  // The calendar surface and ink colors are independent device preferences.
+  // Neither preference changes plans, task data, time ranges or sync.
+  const PLANNER_TIMELINE_KEY = "todoStopwatch:plannerTimeline:v1";
+  let paperTimeline = true;
+  try { paperTimeline = localStorage.getItem(PLANNER_TIMELINE_KEY) !== "classic"; } catch {}
+  const plannerTimelineToggle = document.getElementById("plannerTimelineToggle");
+  function applyPlannerTimeline() {
+    document.documentElement.dataset.plannerTimeline = paperTimeline ? "paper" : "classic";
+    plannerTimelineToggle.checked = paperTimeline;
+  }
+  applyPlannerTimeline();
+  plannerTimelineToggle.addEventListener("change", () => {
+    paperTimeline = plannerTimelineToggle.checked;
+    try { localStorage.setItem(PLANNER_TIMELINE_KEY, paperTimeline ? "paper" : "classic"); } catch {}
+    applyPlannerTimeline();
+  });
+
   const PLANNER_INKS = { pencil: "鉛筆", green: "緑", red: "赤", blue: "青" };
   function plannerInkForPlan(plan) {
     if (Object.hasOwn(PLANNER_INKS, plan.plannerInk)) return plan.plannerInk;
@@ -8973,7 +8990,9 @@
     // 背景の昼夜グラデーション(常に実時間0:00〜24:00にマッピングされる)は
     // グリッドの原点が表示時間帯の開始時刻にずれた分だけ位置も合わせて
     // ずらし、時間帯を絞っても色の対応がずれないようにする。
-    calendarWeekGrid.style.backgroundPosition = `top, 0 ${dayMinToPx(0)}px`;
+    // Anchor both the paper rules and the classic colors to real clock time,
+    // even if the visible range begins at e.g. 7:15 rather than a whole hour.
+    calendarWeekGrid.style.setProperty("--calendar-time-offset", `${dayMinToPx(0)}px`);
 
     for (let i = 0; i < CAL_DAYS; i++) {
       const dateStr = dayDates[i];
@@ -9370,10 +9389,21 @@
     // 0:00〜24:00固定表示でも24:00のラベルは出していなかったのと揃える。
     const lastHourExclusive = Math.ceil(calendarHourRange.endMin / 60);
     for (let h = firstHour; h < lastHourExclusive; h++) {
-      const label = document.createElement("div");
+      const label = document.createElement("time");
       label.className = "cal-hour-label";
       label.style.top = `${dayMinToPx(h * 60)}px`;
-      label.textContent = `${h}:00`;
+      const fullTime = `${pad2(h)}:00`;
+      label.dateTime = fullTime;
+      label.title = fullTime;
+      label.setAttribute("aria-label", `${h}時`);
+      if (h * 60 === calendarHourRange.startMin) label.classList.add("cal-hour-start");
+      const classic = document.createElement("span");
+      classic.className = "cal-hour-classic";
+      classic.textContent = `${h}:00`;
+      const paper = document.createElement("span");
+      paper.className = "cal-hour-paper";
+      paper.textContent = String(h);
+      label.append(classic, paper);
       hoursEl.appendChild(label);
     }
     if (!periodSettings.enabled) return;
