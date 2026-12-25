@@ -1274,7 +1274,7 @@ test('period badges follow per-date timetable switches without altering the regi
 
     // Set one real timetable subject through the existing settings UI.
     await switchTab(page,'settings');
-    await page.getByText('時間割',{exact:true}).tap();
+    await page.locator('summary.settings-section-title').filter({hasText:/^時間割$/}).tap();
     const input=page.locator('#timetablePeriodList .timetable-subject-input').nth(1);
     await input.fill(subject);
     await input.press('Tab');
