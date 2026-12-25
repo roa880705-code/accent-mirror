@@ -93,7 +93,7 @@ function gridHarness() {
     collapseAllDrilldowns:()=>calls.push('close'),shiftCalendarWeek:delta=>calls.push('navigate:'+delta),
     performance:{now:()=>100},startMomentumScroll:()=>{calls.push('scroll');return()=>{};},
     startPlanRangeDraw:()=>calls.push('longpress'),renderCalendar:()=>calls.push('render')};
-  vm.runInNewContext(section('  let activeDayPress = null;', '  // --- Googleカレンダー式:'),sandbox);
+  vm.runInNewContext(section('  let activeDayPress = null;', '  // --- New plans:'),sandbox);
   function down(){sandbox.onDayColPointerDown({target:dayCol,button:0,clientX:10,clientY:10},dayCol,'2026-12-24');}
   function event(type,coords={}){events.get(type)?.({type,clientX:10,clientY:10,...coords});}
   function hold(){for(const [i,fn] of timers){timers.delete(i);fn();}}
@@ -126,4 +126,34 @@ test('closing an expanded weekly task before its delayed connector draw does not
   sandbox.activeThisWeekItem=null;
   frames[0]();
   assert.equal(draws,0);
+});
+
+test('long press placement keeps an exact 30-minute duration, snaps in both directions, and clamps to visible boundaries',()=>{
+  const calendarHourRange={startMin:435,endMin:1380};
+  const previews=[],saved=[],listeners=new Map();
+  const dayCol={getBoundingClientRect:()=>({top:100})};
+  const y=min=>100+(min-calendarHourRange.startMin)*40/60;
+  const sandbox={
+    calendarHourRange,PLAN_DEFAULT_MIN:30,pxToDayMin:px=>px*60/40+calendarHourRange.startMin,
+    vibrate:()=>{},formatMinHM:min=>String(min),
+    showDragPreview:(col,label,start,duration)=>previews.push([start,duration]),
+    clearDragPreview:()=>{},finalizePlanRangeDraw:(date,start,end)=>saved.push([date,start,end]),
+    document:{addEventListener:(kind,fn)=>listeners.set(kind,fn),removeEventListener:kind=>listeners.delete(kind)}
+  };
+  vm.runInNewContext(section('  let planDrawCtx = null;', '  function finalizePlanRangeDraw('),sandbox);
+  const move=min=>listeners.get('pointermove')({clientY:y(min),preventDefault(){}});
+  sandbox.startPlanRangeDraw(dayCol,'2026-12-25',y(600));
+  assert.deepEqual(previews.at(-1),[600,30]);
+  move(585);assert.deepEqual(previews.at(-1),[585,30]);
+  move(615);assert.deepEqual(previews.at(-1),[615,30]);
+  move(600);assert.deepEqual(previews.at(-1),[600,30]);
+  move(410);assert.deepEqual(previews.at(-1),[435,30]);
+  move(1380);assert.deepEqual(previews.at(-1),[1350,30]);
+  listeners.get('pointerup')({type:'pointerup'});
+  assert.deepEqual(saved,[['2026-12-25',1350,1380]]);
+  sandbox.startPlanRangeDraw(dayCol,'2026-12-25',y(720));
+  move(700);
+  listeners.get('pointercancel')({type:'pointercancel'});
+  assert.equal(saved.length,1);
+  assert.equal(listeners.size,0);
 });

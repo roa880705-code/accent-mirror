@@ -3897,7 +3897,15 @@
     nameInput.type = "text";
     nameInput.className = "cal-plan-name-input";
     nameInput.maxLength = 40;
+    nameInput.setAttribute("aria-label", "予定名");
+    nameInput.setAttribute("enterkeyhint", "done");
     nameInput.value = plan.label;
+    nameInput.addEventListener("keydown", (e) => {
+      // IME conversion Enter must not finish the Japanese text edit.
+      if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      nameInput.blur();
+    });
     nameInput.addEventListener("change", () => {
       if (!applyPlanRename(dateStr, plan, nameInput.value)) {
         nameInput.value = plan.label; // 空欄などは元の名前へ戻す
@@ -4167,6 +4175,7 @@
     header.className = "cal-plan-detail-header";
     header.append(resizeHandle, nameRow, body);
     targetEl.append(header);
+    return nameInput;
   }
 
   // calendarDetailの上端のつまみをドラッグして、パネルの高さ(CSSの
@@ -4227,7 +4236,7 @@
   // --- plan creation (long-press on empty grid space) ---
 
   const PLAN_DEFAULT_MIN = 30;
-  const PLAN_MIN_DURATION = 5; // minimum length a hand-drawn plan can shrink to
+  const PLAN_MIN_DURATION = 5; // minimum length when resizing a selected plan
   const PLAN_LONGPRESS_MS = 500;
   const PLAN_MOVE_TOLERANCE = 8;
   // 今週中の子タスクを抱えたチップの、実質タップ判定用の緩めの許容値
@@ -4375,33 +4384,32 @@
     }, PLAN_LONGPRESS_MS);
   }
 
-  // --- Googleカレンダー式: 長押しで始点を固定し、指を離すまでドラッグで
-  // 任意の時間帯(長さ)を決めてから、最後に名前の入力に進む ---
+  // --- New plans: place a fixed 30-minute frame first, then resize either
+  // edge after release. This lets a user correct the initial touch position
+  // without accidentally changing the duration. ---
 
   let planDrawCtx = null;
 
+  function planStartAtPointer(dayCol, clientY) {
+    const rawMin = pxToDayMin(clientY - dayCol.getBoundingClientRect().top);
+    const snapped = Math.round(rawMin / 5) * 5;
+    return Math.max(calendarHourRange.startMin,
+      Math.min(calendarHourRange.endMin - PLAN_DEFAULT_MIN, snapped));
+  }
+
   function startPlanRangeDraw(dayCol, dateStr, startClientY) {
     vibrate(20);
-    const rect = dayCol.getBoundingClientRect();
-    const rawMin = pxToDayMin(startClientY - rect.top);
-    let anchorMin = Math.round(rawMin / 5) * 5;
-    anchorMin = Math.max(calendarHourRange.startMin, Math.min(calendarHourRange.endMin - PLAN_DEFAULT_MIN, anchorMin));
-    // starts at the usual default length so a long-press with no follow-up
-    // drag still creates a normal-sized plan; dragging overrides this as
-    // soon as the pointer moves.
-    const initialEnd = Math.min(calendarHourRange.endMin, anchorMin + PLAN_DEFAULT_MIN);
-
+    const startMin = planStartAtPointer(dayCol, startClientY);
     planDrawCtx = {
       dayCol,
       dateStr,
-      anchorMin,
       startClientY,
-      startMin: anchorMin,
-      endMin: initialEnd,
-      lastVibrateStart: anchorMin,
-      lastVibrateEnd: initialEnd,
+      startMin,
+      endMin: startMin + PLAN_DEFAULT_MIN,
+      moved: false,
+      lastVibrateMin: startMin,
     };
-    showDragPreview(dayCol, `${formatMinHM(anchorMin)}〜${formatMinHM(initialEnd)}`, anchorMin, initialEnd - anchorMin);
+    showDragPreview(dayCol, `${formatMinHM(startMin)}〜${formatMinHM(planDrawCtx.endMin)}`, startMin, PLAN_DEFAULT_MIN);
 
     document.addEventListener("pointermove", onPlanRangeDrawMove);
     document.addEventListener("pointerup", onPlanRangeDrawEnd);
@@ -4412,39 +4420,21 @@
     if (!planDrawCtx) return;
     e.preventDefault();
     const ctx = planDrawCtx;
-    // ignore sub-pixel jitter right after the long-press fires so the
-    // default 30-min block doesn't shrink to the 5-min floor on a
-    // stationary finger — only a real, deliberate drag should override it
-    if (Math.abs(e.clientY - ctx.startClientY) < PLAN_MOVE_TOLERANCE) return;
-    const rect = ctx.dayCol.getBoundingClientRect();
-    const rawMin = pxToDayMin(e.clientY - rect.top);
-    let pointerMin = Math.round(rawMin / 5) * 5;
-    pointerMin = Math.max(calendarHourRange.startMin, Math.min(calendarHourRange.endMin, pointerMin));
-
-    // the drag can extend either later (below the anchor) or earlier (above
-    // it) — whichever side the pointer is on becomes the moving edge, while
-    // the long-press point itself never moves, like a click-drag selection
-    let startMin = Math.min(ctx.anchorMin, pointerMin);
-    let endMin = Math.max(ctx.anchorMin, pointerMin);
-    if (endMin - startMin < PLAN_MIN_DURATION) {
-      if (pointerMin >= ctx.anchorMin) endMin = startMin + PLAN_MIN_DURATION;
-      else startMin = endMin - PLAN_MIN_DURATION;
-    }
-    startMin = Math.max(calendarHourRange.startMin, startMin);
-    endMin = Math.min(calendarHourRange.endMin, endMin);
-
+    // A 5-minute step is roughly 3 px in the compact timeline, so apply
+    // a smaller initial jitter threshold after the long press is armed.
+    if (!ctx.moved && Math.abs(e.clientY - ctx.startClientY) < 3) return;
+    ctx.moved = true;
+    const startMin = planStartAtPointer(ctx.dayCol, e.clientY);
     ctx.startMin = startMin;
-    ctx.endMin = endMin;
-
-    if (startMin !== ctx.lastVibrateStart || endMin !== ctx.lastVibrateEnd) {
+    ctx.endMin = startMin + PLAN_DEFAULT_MIN;
+    if (startMin !== ctx.lastVibrateMin) {
       vibrate(8);
-      ctx.lastVibrateStart = startMin;
-      ctx.lastVibrateEnd = endMin;
+      ctx.lastVibrateMin = startMin;
     }
-    showDragPreview(ctx.dayCol, `${formatMinHM(startMin)}〜${formatMinHM(endMin)}`, startMin, endMin - startMin);
+    showDragPreview(ctx.dayCol, `${formatMinHM(startMin)}〜${formatMinHM(ctx.endMin)}`, startMin, PLAN_DEFAULT_MIN);
   }
 
-  function onPlanRangeDrawEnd() {
+  function onPlanRangeDrawEnd(e) {
     if (!planDrawCtx) return;
     const { dateStr, startMin, endMin } = planDrawCtx;
     document.removeEventListener("pointermove", onPlanRangeDrawMove);
@@ -4452,19 +4442,20 @@
     document.removeEventListener("pointercancel", onPlanRangeDrawEnd);
     clearDragPreview();
     planDrawCtx = null;
+    // A cancelled system gesture must not register an unintended plan.
+    if (e.type === "pointercancel") return;
     vibrate(20);
     finalizePlanRangeDraw(dateStr, startMin, endMin);
   }
 
   function finalizePlanRangeDraw(dateStr, startMin, endMin) {
-    // 名前入力ダイアログは挟まず、まず仮の名前「予定」で即登録する。あとで
-    // ブロックをタップすれば名前編集画面が開く(onPlanBlockClick参照)し、
-    // 長押しすれば名前が仮のままでも普通に時間帯を移動できる。
+    // Keep the provisional name so the user can reserve a slot without
+    // typing. Select it immediately for quick, optional inline renaming.
     captureUndoSnapshot();
     const label = "予定";
     const id = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-
-    addPlan(dateStr, { id, label, startMin, endMin });
+    const plan = { id, label, startMin, endMin };
+    addPlan(dateStr, plan);
     dismissCalendarHint();
 
     const item = freshItem(label);
@@ -4474,7 +4465,24 @@
     persistItemsForDate(dateStr);
     refreshTimerIfShowing(dateStr);
 
+    selectedDayDetail = null;
+    selectedPlanId = id;
     renderCalendar();
+    const nameInput = showPlanDetail(dateStr, plan);
+    // The edit is synchronous within the user's release, so mobile Safari
+    // can open its keyboard. Don't jump away from the chosen timeline slot.
+    const block = calendarWeekGrid.querySelector(".cal-plan-block.selected");
+    if (block) {
+      const rect = block.getBoundingClientRect();
+      const body = calendarWeekBody.getBoundingClientRect();
+      if (rect.top < body.top + 10) {
+        calendarWeekBody.scrollTop += rect.top - body.top - 10;
+      } else if (rect.bottom > body.bottom - 10) {
+        calendarWeekBody.scrollTop += rect.bottom - body.bottom + 10;
+      }
+    }
+    nameInput.focus({ preventScroll: true });
+    nameInput.select();
   }
 
   function rectContains(rect, x, y) {
@@ -5011,11 +5019,11 @@
     renderCalendar();
   }
 
-  // --- plan resize (drag the handle on a selected block's bottom edge) ---
+  // --- plan resize (independent start and end handles) ---
 
   let planResizeCtx = null;
 
-  function startPlanResize(e, block, handle, dayCol, dateStr, plan) {
+  function startPlanResize(e, block, handle, dayCol, dateStr, plan, edge) {
     if (e.button !== undefined && e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
@@ -5025,9 +5033,11 @@
       dayCol,
       dateStr,
       plan,
+      edge,
       startClientY: e.clientY,
+      previewStartMin: plan.startMin,
       previewEndMin: plan.endMin,
-      lastVibrateMin: plan.endMin,
+      lastVibrateMin: edge === "start" ? plan.startMin : plan.endMin,
     };
     document.addEventListener("pointermove", onPlanResizeMove);
     document.addEventListener("pointerup", onPlanResizeEnd);
@@ -5037,36 +5047,70 @@
   function onPlanResizeMove(e) {
     if (!planResizeCtx) return;
     e.preventDefault();
-    const { plan, startClientY } = planResizeCtx;
+    const ctx = planResizeCtx;
+    const { plan, edge, startClientY } = ctx;
     const deltaMin = pxToMin(e.clientY - startClientY);
-    let endMin = Math.round((plan.endMin + deltaMin) / 5) * 5;
-    endMin = Math.max(plan.startMin + PLAN_MIN_DURATION, Math.min(calendarHourRange.endMin, endMin));
-    planResizeCtx.previewEndMin = endMin;
-    if (endMin !== planResizeCtx.lastVibrateMin) {
-      vibrate(8);
-      planResizeCtx.lastVibrateMin = endMin;
+    const base = edge === "start" ? plan.startMin : plan.endMin;
+    const target = Math.round((base + deltaMin) / 5) * 5;
+    if (edge === "start") {
+      // Preserve the opposite edge, including when a plan partly extends
+      // outside the configured display range.
+      ctx.previewStartMin = Math.max(Math.min(calendarHourRange.startMin, plan.startMin),
+        Math.min(plan.endMin - PLAN_MIN_DURATION, target));
+    } else {
+      ctx.previewEndMin = Math.max(plan.startMin + PLAN_MIN_DURATION,
+        Math.min(Math.max(calendarHourRange.endMin, plan.endMin), target));
     }
-    planResizeCtx.block.style.height = `${minToPx(endMin - plan.startMin)}px`;
-    planResizeCtx.handle.style.top = `${dayMinToPx(endMin)}px`;
+    const movedMin = edge === "start" ? ctx.previewStartMin : ctx.previewEndMin;
+    if (movedMin !== ctx.lastVibrateMin) {
+      vibrate(8);
+      ctx.lastVibrateMin = movedMin;
+    }
+    ctx.block.style.top = `${dayMinToPx(ctx.previewStartMin)}px`;
+    ctx.block.style.height = `${minToPx(ctx.previewEndMin - ctx.previewStartMin)}px`;
+    const blockTime = ctx.block.querySelector(".cal-plan-time");
+    if (blockTime) blockTime.textContent = formatMinHM(ctx.previewStartMin);
+    ctx.handle.style.top = `${dayMinToPx(movedMin)}px`;
+    const timeLabel = calendarDetail.querySelector(".cal-plan-time-label");
+    if (timeLabel) timeLabel.textContent = `${formatMinHM(ctx.previewStartMin)}〜${formatMinHM(ctx.previewEndMin)}`;
   }
 
-  function onPlanResizeEnd() {
+  function onPlanResizeEnd(e) {
     if (!planResizeCtx) return;
-    const { dateStr, plan, previewEndMin } = planResizeCtx;
+    const { dateStr, plan, previewStartMin, previewEndMin } = planResizeCtx;
+    // Pointerdown on a handle prevents default focus changes. Preserve an
+    // uncommitted title before the selected block and editor are rebuilt.
+    const pendingTitle = calendarDetail.querySelector(".cal-plan-name-input")?.value;
     document.removeEventListener("pointermove", onPlanResizeMove);
     document.removeEventListener("pointerup", onPlanResizeEnd);
     document.removeEventListener("pointercancel", onPlanResizeEnd);
     planResizeCtx = null;
 
-    if (previewEndMin !== plan.endMin) {
+    if (e.type !== "pointercancel" && (previewStartMin !== plan.startMin || previewEndMin !== plan.endMin)) {
       captureUndoSnapshot();
       vibrate(20);
+      const startChanged = previewStartMin !== plan.startMin;
+      plan.startMin = previewStartMin;
       plan.endMin = previewEndMin;
-      // リサイズした時点で「時間割からそのまま」ではなくなる — 時間割
-      // トグルのオフで一括削除される対象から外れ、以後は普通の予定として残る。
+      // Edited timetable entries become ordinary independent plans.
       delete plan.fromTimetable;
+      // Keep before/after buffers inside the same date at midnight.
+      if (plan.beforeBufferMin > plan.startMin) {
+        if (plan.startMin) plan.beforeBufferMin = plan.startMin;
+        else delete plan.beforeBufferMin;
+      }
+      if (plan.afterBufferMin > 1440 - plan.endMin) {
+        if (plan.endMin < 1440) plan.afterBufferMin = 1440 - plan.endMin;
+        else delete plan.afterBufferMin;
+      }
       savePlans();
+      if (startChanged && itemsArrayForDate(dateStr).some(it => it.planId === plan.id)) {
+        sortItemsByPlan(dateStr);
+        persistItemsForDate(dateStr);
+        refreshTimerIfShowing(dateStr);
+      }
     }
+    if (typeof pendingTitle === "string") applyPlanRename(dateStr, plan, pendingTitle);
     renderCalendar();
     showPlanDetail(dateStr, plan);
   }
@@ -9232,17 +9276,18 @@
 
             if (p.id === selectedPlanId) {
               block.classList.add("selected");
-              // A sibling of block, not a child: .cal-plan-block clips overflow
-              // for text-ellipsis, which would clip a handle meant to protrude
-              // past its bottom edge and make it untappable.
-              const handle = document.createElement("div");
-              handle.className = "cal-plan-resize-handle";
-              handle.style.top = `${dayMinToPx(p.endMin)}px`;
-              // 本体(block)の実際の中心に合わせる — バッファがある時は
-              // block自体が幹の分だけ右へずれて細くなっているため。
-              handle.style.left = `calc(${blockLeftCss} + ${blockWidthCss} / 2)`;
-              handle.addEventListener("pointerdown", (e) => startPlanResize(e, block, handle, dayCol, dateStr, p));
-              dayCol.appendChild(handle);
+              // Siblings of the clipped block. Stagger their horizontal
+              // positions so even short blocks have two reachable handles.
+              for (const edge of ["start", "end"]) {
+                const handle = document.createElement("div");
+                handle.className = "cal-plan-resize-handle";
+                handle.dataset.edge = edge;
+                handle.title = edge === "start" ? "開始時刻を調整" : "終了時刻を調整";
+                handle.style.top = `${dayMinToPx(edge === "start" ? p.startMin : p.endMin)}px`;
+                handle.style.left = `calc(${blockLeftCss} + ${blockWidthCss} * ${edge === "start" ? 0.28 : 0.72})`;
+                handle.addEventListener("pointerdown", (e) => startPlanResize(e, block, handle, dayCol, dateStr, p, edge));
+                dayCol.appendChild(handle);
+              }
             }
           }
         );

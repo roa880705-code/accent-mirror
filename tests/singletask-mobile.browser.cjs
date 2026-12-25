@@ -1338,3 +1338,83 @@ test('period badges follow per-date timetable switches without altering the regi
     assert.deepEqual(errors,[]);
   } finally { await context.close(); }
 });
+
+test('new plans track either direction as a 30-minute frame; name and both edges can be edited immediately', async()=>{
+  const {page,context,errors}=await open(390,844,true,'light',[]);
+  try {
+    const today=await todayInfo(page);
+    const readPlans=()=>page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1')||'{}'));
+    const range=async(date)=>{const p=(await readPlans())[date][0];return [p.startMin,p.endMin,p.label];};
+    const position=async(prefix,column,minute)=>page.evaluate(({prefix,column,minute})=>{
+      const body=document.getElementById(prefix+'WeekBody');
+      const col=document.querySelectorAll('#'+prefix+'WeekGrid .calendar-day-col')[column];
+      const perMin=col.getBoundingClientRect().height/1440;
+      body.scrollTop=Math.max(0,minute*perMin-60);
+      const rect=col.getBoundingClientRect();
+      return {x:rect.left+rect.width/2,y:rect.top+perMin*minute,perMin};
+    },{prefix,column,minute});
+    const preview=(prefix)=>page.locator('#'+prefix+'WeekGrid .cal-plan-preview');
+    const hold=async(point,prefix)=>{
+      await page.mouse.move(point.x,point.y);
+      await page.mouse.down();
+      await preview(prefix).waitFor({state:'visible'});
+    };
+    const dragHandle=async(prefix,edge,minutes,perMin)=>{
+      const handle=page.locator('#'+prefix+'WeekGrid .cal-plan-resize-handle[data-edge="'+edge+'"]');
+      await handle.waitFor({state:'visible'});
+      const rect=await handle.boundingBox();
+      const x=rect.x+rect.width/2, y=rect.y+rect.height/2;
+      await page.mouse.move(x,y);
+      await page.mouse.down();
+      await page.mouse.move(x,y+minutes*perMin,{steps:4});
+      await page.mouse.up();
+    };
+    await switchTab(page,'daily');
+    const point=await position('calendar',0,600);
+    assert.equal(await page.evaluate(({x,y})=>document.elementFromPoint(x,y)?.classList.contains('calendar-day-col'),point),true);
+    await hold(point,'calendar');
+    assert.equal(await preview('calendar').innerText(),'10:00〜10:30');
+    assert.equal(await preview('calendar').evaluate(e=>e.style.height),'20px');
+    await page.mouse.move(point.x,point.y-15*point.perMin,{steps:5});
+    assert.equal(await preview('calendar').innerText(),'09:45〜10:15');
+    await page.mouse.move(point.x,point.y+15*point.perMin,{steps:5});
+    assert.equal(await preview('calendar').innerText(),'10:15〜10:45');
+    await page.mouse.up();
+    const name=page.locator('#calendarDetail .cal-plan-name-input');
+    await name.waitFor({state:'visible'});
+    assert.deepEqual(await range(today.daily),[615,645,'予定']);
+    assert.equal(await name.evaluate(e=>e===document.activeElement && e.selectionStart===0 && e.selectionEnd===e.value.length),true);
+    await name.fill('英語科会議');
+    await name.press('Enter');
+    assert.deepEqual(await range(today.daily),[615,645,'英語科会議']);
+    assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').getAttribute('data-planner-ink'),'pencil');
+    assert.equal(await page.locator('#calendarWeekGrid .cal-plan-resize-handle').count(),2);
+    await dragHandle('calendar','start',-15,point.perMin);
+    assert.deepEqual(await range(today.daily),[600,645,'英語科会議']);
+    await dragHandle('calendar','end',15,point.perMin);
+    assert.deepEqual(await range(today.daily),[600,660,'英語科会議']);
+    await page.reload();
+    await page.locator('.tab-daily.active').waitFor();
+    assert.deepEqual(await range(today.daily),[600,660,'英語科会議']);
+
+    // The weekly view shares the same gesture. A canceled gesture must
+    // not create a plan, and leaving the name unchanged remains supported.
+    await switchTab(page,'weekly');
+    const todayIndex=(new Date(today.daily+'T12:00:00Z').getUTCDay()+6)%7;
+    const otherIndex=(todayIndex+1)%7;
+    const otherDate=await page.locator('#weeklyWeekGrid .calendar-day-col').nth(otherIndex).getAttribute('data-date');
+    const weekPoint=await position('weekly',otherIndex,720);
+    await hold(weekPoint,'weekly');
+    await page.mouse.move(weekPoint.x,weekPoint.y+10*weekPoint.perMin);
+    await page.evaluate(()=>document.dispatchEvent(new PointerEvent('pointercancel',{bubbles:true})));
+    await page.mouse.up();
+    assert.equal((await readPlans())[otherDate],undefined);
+    await hold(weekPoint,'weekly');
+    await page.mouse.move(weekPoint.x,weekPoint.y-10*weekPoint.perMin,{steps:4});
+    assert.equal(await preview('weekly').innerText(),'11:50〜12:20');
+    await page.mouse.up();
+    await page.locator('#weeklyDetail .cal-plan-name-input').waitFor({state:'visible'});
+    assert.deepEqual(await range(otherDate),[710,740,'予定']);
+    assert.deepEqual(errors,[]);
+  } finally { await context.close(); }
+});
