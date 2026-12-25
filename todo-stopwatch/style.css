@@ -2752,6 +2752,30 @@ body {
   z-index: 15;
 }
 
+/* The weekly grid's 30-minute frame may be narrower than a fingertip.
+   This non-interactive readout is deliberately detached from that frame. */
+.plan-draw-readout {
+  position: fixed;
+  z-index: 105;
+  min-width: 122px;
+  max-width: calc(100vw - 16px);
+  padding: 6px 12px 7px;
+  border-radius: 9px;
+  color: var(--paper);
+  background: var(--ink);
+  text-align: center;
+  line-height: 1.25;
+  box-shadow: 0 3px 12px rgb(0 0 0 / 20%);
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.plan-draw-readout[hidden] { display: none; }
+.plan-draw-readout-date { font-size: 12px; font-weight: 500; }
+.plan-draw-readout-time { font-size: 16px; font-weight: 700; margin-top: 2px; }
+@media print { .plan-draw-readout { display: none !important; } }
+
 /* a small chip that tracks the pointer 1:1 for the whole drag, positioned
    just above the finger/cursor so it stays visible instead of being hidden
    underneath it */
