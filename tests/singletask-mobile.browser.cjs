@@ -211,10 +211,21 @@ test('Today returns only the active date range; compact headers fit 320px',async
       if(tab!=='monthly') await page.locator('#'+prefix+'TaskVisibilityBtn').tap();
       const before=await readView(page);
       const header=page.locator('#pagesTrack > .page:not([inert]) .calendar-header');
-      const sizes=await header.locator('button').evaluateAll(els=>els.map(e=>{
+      const sizes=await header.locator('button').evaluateAll(els=>els.filter(e=>e.getClientRects().length).map(e=>{
         const r=e.getBoundingClientRect();return {x:r.left,y:r.top,r:r.right,b:r.bottom,w:r.width,h:r.height};
       }));
       assert(sizes.every(r=>r.x>=0&&r.r<=320&&r.h>=34&&r.w>=36),JSON.stringify(sizes));
+      if(tab!=='monthly'){
+        assert(Math.max(...sizes.map(r=>r.b))-Math.min(...sizes.map(r=>r.y))<=45,JSON.stringify(sizes));
+        const more=page.locator('#'+prefix+'MoreBtn'), panel=page.locator('#'+prefix+'MorePanel');
+        await more.tap();
+        await panel.waitFor();
+        assert.equal(await more.getAttribute('aria-expanded'),'true');
+        assert.equal(await panel.locator('.print-toggle-btn').isVisible(),true);
+        assert(await panel.locator('button').evaluateAll(els=>els.filter(e=>e.getClientRects().length).every(e=>e.getBoundingClientRect().height>=44)));
+        await more.tap();
+        assert.equal(await panel.isVisible(),false);
+      }
       await page.locator('#'+prefix+'PrevBtn').tap();
       assert.notEqual((await readView(page))[key],today[key]);
       await page.locator('#'+prefix+'TodayBtn').tap();
@@ -461,7 +472,7 @@ test('empty task list offers confirmed today/priority creation, disappears with 
   }finally{await context.close();}
 });
 
-test('calendar hints follow each displayed range, preserve gestures and keep the month on screen',async()=>{
+test('calendar hints disappear after learning, preserve gestures and keep the month on screen',async()=>{
   const {page,context,errors}=await openFresh(320,650);
   try {
     await page.locator('#beginnerGuideSkip').tap();
@@ -497,14 +508,20 @@ test('calendar hints follow each displayed range, preserve gestures and keep the
     await page.locator('#dailyEmptyHint').waitFor({state:'hidden'});
     const saved=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1')));
     assert.equal(saved[today.daily].length,1);
+    assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').getAttribute('data-planner-ink'),'pencil');
+    await page.locator('#calendarWeekGrid .cal-plan-block').tap();
+    await page.getByRole('combobox',{name:'予定のインク色'}).selectOption('red');
+    assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').getAttribute('data-planner-ink'),'red');
+    const colored=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1')));
+    assert.equal(colored[today.daily][0].plannerInk,'red');
     await page.locator('#calendarNextBtn').tap();
-    await page.locator('#dailyEmptyHint').waitFor({state:'visible'});
+    await page.locator('#dailyEmptyHint').waitFor({state:'hidden'});
     await page.locator('#calendarTodayBtn').tap();
     await page.locator('#dailyEmptyHint').waitFor({state:'hidden'});
     await switchTab(page,'weekly');
     assert.equal(await page.locator('#weeklyEmptyHint').isVisible(),false);
     await page.locator('#weeklyNextBtn').tap();
-    await page.locator('#weeklyEmptyHint').waitFor({state:'visible'});
+    await page.locator('#weeklyEmptyHint').waitFor({state:'hidden'});
     await page.locator('#weeklyTodayBtn').tap();
     await page.locator('#weeklyEmptyHint').waitFor({state:'hidden'});
     await switchTab(page,'monthly');
@@ -1027,6 +1044,7 @@ test('day and week task toggles reclaim vertical space, keep data local and pres
     await page.mouse.up();
     await page.locator('#calendarWeekGrid .cal-plan-block').waitFor();
     assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').count(),1);
+    assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').getAttribute('data-planner-ink'),'green');
     await page.locator('#calendarTaskVisibilityBtn').tap();
     assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').count(),1);
     assert.deepEqual(errors,[]);
@@ -1061,4 +1079,34 @@ test('expand and collapse weekly tree changes only that category, closing earlie
     assert.equal(await page.locator('#weeklyThisWeekList').getByText('今週の孫',{exact:true}).count(),0);
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
+});
+
+test('paper ink can be reverted without modifying any task or plan data',async()=>{
+  for(const scheme of ['light','dark']){
+    const {page,context,errors}=await open(390,740,true,scheme);
+    try{
+      const root=chip(page,family[0].label), child=chip(page,family[1].label);
+      const colors=()=>root.evaluate(e=>({border:getComputedStyle(e).borderTopColor,ink:getComputedStyle(e).color,root:getComputedStyle(document.documentElement).getPropertyValue('--planner-green').trim()}));
+      assert.equal(await page.locator('html').getAttribute('data-planner-colors'),'paper');
+      const paper=await colors();
+      const tasksBefore=await page.evaluate(()=>window.AppDataStorage.getItem('todoStopwatch:someday:v1'));
+      await switchTab(page,'settings');
+      await page.getByText('表示設定',{exact:true}).tap();
+      await page.locator('#plannerColorsToggle').uncheck();
+      await switchTab(page,'tasklist');
+      assert.equal(await page.locator('html').getAttribute('data-planner-colors'),'classic');
+      assert.notEqual((await colors()).border,paper.border);
+      assert.equal(await page.evaluate(()=>window.AppDataStorage.getItem('todoStopwatch:someday:v1')),tasksBefore);
+      await page.reload();
+      await page.locator('.tab-tasklist.active').waitFor();
+      assert.equal(await page.locator('html').getAttribute('data-planner-colors'),'classic');
+      await switchTab(page,'settings');
+      const toggle=page.locator('#plannerColorsToggle');
+      if(!await toggle.isVisible())await page.getByText('表示設定',{exact:true}).tap();
+      await toggle.check();
+      await switchTab(page,'tasklist');
+      assert.equal((await colors()).border,paper.border);
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  }
 });

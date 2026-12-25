@@ -4501,3 +4501,161 @@ body.account-gated #printArea {
   max-height: min(21vh, 180px);
   overflow-y: auto;
 }
+
+/* Compact day/week controls: the additional controls overlay, not displace,
+   the time grid. Separate from the monthly header and print layout. */
+@media screen {
+  #weeklyCalendarView .calendar-header,
+  #calendarCalendarView .calendar-header {
+    position: relative;
+    z-index: 30;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+  #weeklyCalendarView .calendar-header-nav,
+  #calendarCalendarView .calendar-header-nav {
+    flex: 1 1 0;
+    grid-template-columns: 44px minmax(0, 1fr) 44px 44px;
+    gap: 3px;
+  }
+  #weeklyCalendarView .calendar-header-toggles,
+  #calendarCalendarView .calendar-header-toggles {
+    flex: 0 0 auto;
+    display: flex;
+    gap: 4px;
+  }
+  .calendar .calendar-header-nav .calendar-nav-btn,
+  .calendar .calendar-header-nav .calendar-today-btn,
+  .calendar .calendar-header-toggles > .timetable-toggle-btn {
+    box-sizing: border-box;
+    min-height: 44px;
+    height: 44px;
+  }
+  .calendar .calendar-header-nav .calendar-nav-btn { width: 44px; }
+  .calendar .calendar-header-nav .calendar-today-btn { min-width: 44px; padding: 2px 3px; }
+  .calendar .calendar-header-nav .calendar-month-label { font-size: clamp(.73rem, 2.4vw, 1rem); }
+  .calendar .calendar-header-toggles > .task-visibility-btn { padding: 4px 6px; min-width: 74px; font-size: .7rem; }
+  .calendar .calendar-header-toggles > .calendar-more-btn { min-width: 44px; font-size: 1.25rem; }
+  .calendar-more-btn[aria-expanded="true"] { border-color: var(--ink); }
+  .calendar-more-panel {
+    position: absolute;
+    z-index: 40;
+    right: 0;
+    top: calc(100% + 4px);
+    width: min(245px, 100%);
+    max-height: 55dvh;
+    overflow-y: auto;
+    display: grid;
+    gap: 5px;
+    padding: 8px;
+    border: 1px solid var(--panel-line);
+    border-radius: 10px;
+    background: var(--card-bg);
+    box-shadow: 0 6px 22px #0003;
+  }
+  .calendar-more-panel[hidden] { display: none !important; }
+  .calendar .calendar-more-panel .timetable-toggle-btn { min-height: 44px; width: 100%; font-size: .82rem; }
+  .calendar-menu-help { font-size: .73rem; color: var(--muted); line-height: 1.5; margin: 3px; }
+  .calendar-empty-hint:is(.daily-empty-hint, .weekly-empty-hint) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 0 5px 0 8px;
+  }
+  .calendar-hint-close {
+    appearance: none;
+    background: transparent;
+    border: 0;
+    color: var(--muted);
+    font: inherit;
+    font-size: 1.15rem;
+    min-height: 36px;
+    min-width: 36px;
+    cursor: pointer;
+  }
+}
+@media screen and (max-width: 360px) {
+  #weeklyCalendarView .calendar-header-nav, #calendarCalendarView .calendar-header-nav {
+    grid-template-columns: 36px minmax(0, 1fr) 36px 40px;
+    gap: 2px;
+  }
+  .calendar .calendar-header-nav .calendar-nav-btn { width: 36px; }
+  .calendar .calendar-header-nav .calendar-today-btn { min-width: 40px; font-size: .72rem; }
+  .calendar .calendar-header-toggles > .calendar-more-btn { min-width: 36px; }
+  .calendar .calendar-header-toggles > .task-visibility-btn { min-width: 68px; font-size: .66rem; }
+}
+@media screen and (max-width: 600px) {
+  .wrap { padding-block: 6px; gap: 4px; }
+  .calendar { gap: 3px; }
+}
+
+/* Paper-planner ink: semantics, not arbitrary label hashes. The classic
+   toggle leaves existing colors and family data untouched. */
+:root {
+  --planner-pencil: #49554c;
+  --planner-green: #28723d;
+  --planner-red: #a83b3b;
+  --planner-blue: #285a96;
+  --planner-green-fill: #347b46;
+  --planner-on-fill: #fff;
+}
+:root[data-theme="dark"] {
+  --planner-pencil: #ccd3cc;
+  --planner-green: #79cd88;
+  --planner-red: #f28c8c;
+  --planner-blue: #83b8f3;
+  --planner-green-fill: #79cd88;
+  --planner-on-fill: #12160f;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --planner-pencil: #ccd3cc;
+    --planner-green: #79cd88;
+    --planner-red: #f28c8c;
+    --planner-blue: #83b8f3;
+    --planner-green-fill: #79cd88;
+    --planner-on-fill: #12160f;
+  }
+}
+[data-planner-ink="pencil"] { --planner-ink: var(--planner-pencil); }
+[data-planner-ink="green"] { --planner-ink: var(--planner-green); }
+[data-planner-ink="red"] { --planner-ink: var(--planner-red); }
+[data-planner-ink="blue"] { --planner-ink: var(--planner-blue); }
+:root[data-planner-colors="paper"] .cal-plan-block[data-planner-ink] {
+  color: var(--planner-ink);
+  border-color: var(--planner-ink);
+}
+:root[data-planner-colors="paper"] .cal-plan-block.has-children[data-planner-ink] {
+  background: color-mix(in srgb, var(--planner-ink) 15%, var(--card-bg));
+}
+:root[data-planner-colors="paper"] .cal-plan-buffer-spine[data-planner-ink] {
+  border-color: var(--planner-ink);
+}
+:root[data-planner-colors="paper"] .cal-plan-buffer-spine.striped[data-planner-ink] {
+  background-image: repeating-linear-gradient(to bottom, color-mix(in srgb, var(--planner-ink) 20%, var(--card-bg)) 0% 50%, transparent 50% 100%);
+}
+:root[data-planner-colors="paper"] button.cal-unplanned-chip {
+  border-color: var(--planner-ink, var(--planner-green)) !important;
+  color: var(--planner-ink, var(--planner-green)) !important;
+}
+:root[data-planner-colors="paper"] button.cal-unplanned-chip.parent {
+  background: var(--planner-green-fill) !important;
+  color: var(--planner-on-fill) !important;
+}
+:root[data-planner-colors="paper"] button.cal-unplanned-chip.parent:is([data-depth="1"],[data-depth="2"],[data-depth="3"]),
+:root[data-planner-colors="paper"] button.cal-unplanned-chip.parent[data-planner-ink] {
+  background: color-mix(in srgb, var(--planner-ink, var(--planner-green)) 15%, var(--card-bg)) !important;
+  color: var(--planner-ink, var(--planner-green)) !important;
+}
+:root[data-planner-colors="paper"] .mc-event[data-planner-ink] { color: var(--planner-ink) !important; }
+:root:not([data-planner-colors="paper"]) .planner-ink-row { display: none; }
+.planner-ink-row select {
+  min-height: 32px;
+  max-width: 100%;
+  background: var(--card-bg);
+  border: 1px solid var(--panel-line);
+  border-radius: 6px;
+  font: inherit;
+  color: var(--ink);
+}
