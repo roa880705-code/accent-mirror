@@ -4468,22 +4468,118 @@
     selectedDayDetail = null;
     selectedPlanId = id;
     renderCalendar();
-    const nameInput = showPlanDetail(dateStr, plan);
-    // The edit is synchronous within the user's release, so mobile Safari
-    // can open its keyboard. Don't jump away from the chosen timeline slot.
-    const block = calendarWeekGrid.querySelector(".cal-plan-block.selected");
-    if (block) {
-      const rect = block.getBoundingClientRect();
-      const body = calendarWeekBody.getBoundingClientRect();
-      if (rect.top < body.top + 10) {
-        calendarWeekBody.scrollTop += rect.top - body.top - 10;
-      } else if (rect.bottom > body.bottom - 10) {
-        calendarWeekBody.scrollTop += rect.bottom - body.bottom + 10;
-      }
-    }
-    nameInput.focus({ preventScroll: true });
-    nameInput.select();
+    openQuickPlanName(dateStr, plan);
   }
+
+  // The composer is independent of the calendar's transformed page track and
+  // its detail panel. On iOS the layout viewport can stay full size while
+  // the keyboard obscures its bottom; only visualViewport describes the area
+  // actually visible to the user.
+  const quickPlanName = document.getElementById("quickPlanName");
+  const quickPlanNameInput = document.getElementById("quickPlanNameInput");
+  const quickPlanNameDone = document.getElementById("quickPlanNameDone");
+  const quickPlanNameDismiss = document.getElementById("quickPlanNameDismiss");
+  const quickPlanNameTime = document.getElementById("quickPlanNameTime");
+  let quickPlanNameSession = null;
+  let quickPlanNameComposing = false;
+  let quickPlanNameFrame = 0;
+
+  function positionQuickPlanName(initial = false) {
+    if (!quickPlanNameSession) return;
+    const viewport = window.visualViewport;
+    const width = viewport?.width || window.innerWidth;
+    const height = viewport?.height || window.innerHeight;
+    const left = viewport?.offsetLeft || 0;
+    const top = viewport?.offsetTop || 0;
+    const margin = Math.min(10, width * 0.03);
+    const boxWidth = Math.max(0, Math.min(540, width - margin * 2));
+    quickPlanName.style.width = `${boxWidth}px`;
+    quickPlanName.style.left = `${left + (width - boxWidth) / 2}px`;
+    const boxHeight = quickPlanName.getBoundingClientRect().height;
+    const bottom = Math.max(top, top + height - boxHeight - 10);
+    // Focus in an initially safe part of a touch screen, rather than below
+    // where the keyboard will appear. Once the visible viewport resizes,
+    // move the compact field to its actual lower edge.
+    const safeTop = initial && window.matchMedia("(pointer: coarse)").matches
+      ? Math.min(bottom, top + height * 0.30) : bottom;
+    quickPlanName.style.top = `${safeTop}px`;
+  }
+
+  function scheduleQuickPlanNamePosition() {
+    if (!quickPlanNameSession || quickPlanNameFrame) return;
+    quickPlanNameFrame = requestAnimationFrame(() => {
+      quickPlanNameFrame = 0;
+      positionQuickPlanName();
+    });
+  }
+  window.visualViewport?.addEventListener("resize", scheduleQuickPlanNamePosition);
+  window.visualViewport?.addEventListener("scroll", scheduleQuickPlanNamePosition);
+  window.addEventListener("resize", scheduleQuickPlanNamePosition);
+
+  function finishQuickPlanName(save = true) {
+    const session = quickPlanNameSession;
+    if (!session) return;
+    const title = quickPlanNameInput.value;
+    quickPlanNameSession = null;
+    quickPlanNameComposing = false;
+    if (quickPlanNameFrame) cancelAnimationFrame(quickPlanNameFrame);
+    quickPlanNameFrame = 0;
+    quickPlanNameInput.blur();
+    quickPlanName.hidden = true;
+    quickPlanNameDismiss.hidden = true;
+    // Resolve the current plan by ID in case background sync refreshed it.
+    // An empty name keeps the already saved, provisional slot.
+    const plan = plansForDate(session.dateStr).find(p => p.id === session.planId);
+    if (save && plan && applyPlanRename(session.dateStr, plan, title)) {
+      renderCalendar();
+    }
+  }
+
+  function openQuickPlanName(dateStr, plan) {
+    finishQuickPlanName();
+    quickPlanNameSession = { dateStr, planId: plan.id };
+    quickPlanNameInput.value = "";
+    quickPlanNameTime.textContent = `${formatMinHM(plan.startMin)}〜${formatMinHM(plan.endMin)}`;
+    quickPlanNameDismiss.hidden = false;
+    quickPlanName.hidden = false;
+    positionQuickPlanName(true);
+    // Focus synchronously on the user's release; delaying to the next
+    // animation frame can lose the user gesture needed by mobile Safari.
+    quickPlanNameInput.focus({ preventScroll: true });
+  }
+
+  quickPlanNameInput.addEventListener("compositionstart", () => { quickPlanNameComposing = true; });
+  quickPlanNameInput.addEventListener("compositionend", () => { quickPlanNameComposing = false; });
+  quickPlanNameInput.addEventListener("keydown", e => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      finishQuickPlanName(false);
+    } else if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && !quickPlanNameComposing) {
+      e.preventDefault();
+      finishQuickPlanName();
+    }
+  });
+  quickPlanName.addEventListener("submit", e => {
+    e.preventDefault();
+    if (!quickPlanNameComposing) finishQuickPlanName();
+  });
+  // Don't blur before the explicit button receives its click; on iOS the
+  // keyboard accessory's Done button may instead blur the field directly.
+  quickPlanNameDone.addEventListener("pointerdown", e => e.preventDefault());
+  quickPlanNameInput.addEventListener("blur", () => {
+    const session = quickPlanNameSession;
+    if (!session) return;
+    setTimeout(() => {
+      if (session === quickPlanNameSession && !quickPlanName.contains(document.activeElement)) {
+        finishQuickPlanName();
+      }
+    }, 0);
+  });
+  // A tap outside confirms the typed name (or keeps the blank reservation).
+  // The transparent surface also prevents accidentally registering a second
+  // slot or navigating away while the keyboard is being dismissed.
+  quickPlanNameDismiss.addEventListener("pointerdown", e => e.preventDefault());
+  quickPlanNameDismiss.addEventListener("click", () => finishQuickPlanName());
 
   function rectContains(rect, x, y) {
     return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
