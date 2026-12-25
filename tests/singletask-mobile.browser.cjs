@@ -1136,6 +1136,56 @@ test('paper ink can be reverted without modifying any task or plan data',async()
   }
 });
 
+test('all daily and weekly task trays use green ink, including unscheduled rows',async()=>{
+  for(const scheme of ['light','dark']){
+    const {page,context,errors}=await open(390,844,true,scheme);
+    try{
+      const green=scheme==='light'?'rgb(0, 119, 64)':'rgb(91, 220, 150)';
+      const add=async(selector,label)=>{
+        await page.locator(selector).tap();
+        await page.locator('#nameModalInput').fill(label);
+        await page.locator('#nameModalOk').tap();
+      };
+      const ink=async(locator)=>{
+        await locator.waitFor({state:'visible'});
+        return locator.evaluate(e=>({ink:getComputedStyle(e).color,border:getComputedStyle(e).borderTopColor}));
+      };
+      const checkTrays=async(tab,prefix)=>{
+        await switchTab(page,tab);
+        const toggle=page.locator('#'+prefix+'TaskVisibilityBtn');
+        if(await toggle.getAttribute('aria-pressed')!=='true')await toggle.tap();
+        const selectors=[
+          '#'+prefix+'UnscheduledRow .cal-unscheduled-row',
+          '#'+prefix+'ThisWeekList button.cal-unplanned-chip',
+          '#'+prefix+'UnplannedList button.cal-unplanned-chip:not(.parent)'
+        ];
+        if(tab==='daily')selectors.push('#calendarPriorityList button.cal-unplanned-chip');
+        for(const selector of selectors){
+          const target=page.locator(selector).first();
+          assert.deepEqual(await ink(target),{ink:green,border:green},tab+' '+selector);
+        }
+      };
+      await switchTab(page,'daily');
+      await page.locator('#calendarTaskVisibilityBtn').tap();
+      await add('#calendarUnscheduledRow button[aria-label="今日中のタスクを追加"]','今日中の色テスト');
+      await add('#calendarPriorityAddBtn','最優先の色テスト');
+      await add('#calendarThisWeekAddBtn','今週中の色テスト');
+      await checkTrays('daily','calendar');
+      await checkTrays('weekly','weekly');
+      await switchTab(page,'settings');
+      await page.getByText('表示設定',{exact:true}).tap();
+      await page.locator('#plannerColorsToggle').uncheck();
+      for(const [tab,prefix] of [['daily','calendar'],['weekly','weekly']]){
+        await switchTab(page,tab);
+        const classic=await ink(page.locator('#'+prefix+'UnscheduledRow .cal-unscheduled-row').first());
+        assert.notEqual(classic.ink,green);
+        assert.notEqual(classic.border,green);
+      }
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  }
+});
+
 test('paper timeline uses a clock-aligned half-hour grid and reversible local preference',async()=>{
   for(const scheme of ['light','dark']){
     const {page,context,errors}=await open(390,740,true,scheme,[]);

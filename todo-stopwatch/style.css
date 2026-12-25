@@ -4640,7 +4640,9 @@ body.account-gated #printArea {
 :root[data-planner-colors="paper"] .cal-plan-buffer-spine.striped[data-planner-ink] {
   background-image: repeating-linear-gradient(to bottom, color-mix(in srgb, var(--planner-ink) 20%, var(--card-bg)) 0% 50%, transparent 50% 100%);
 }
-:root[data-planner-colors="paper"] button.cal-unplanned-chip {
+/* Date-bound, unscheduled tasks use div rows instead of button chips. */
+:root[data-planner-colors="paper"] button.cal-unplanned-chip,
+:root[data-planner-colors="paper"] .cal-unscheduled-row {
   border-color: var(--planner-ink, var(--planner-green)) !important;
   color: var(--planner-ink, var(--planner-green)) !important;
 }
