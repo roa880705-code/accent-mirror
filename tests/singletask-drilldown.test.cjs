@@ -111,13 +111,13 @@ test('calendar scrolling, swiping, canceled and long-press scheduling retain ori
   h=gridHarness();h.down();h.hold();h.event('pointerup');assert.deepEqual(h.calls,['longpress']);
 });
 test('closing an expanded weekly task before its delayed connector draw does not throw',()=>{
-  const week={id:'only'},frames=[],box=()=>({hidden:false,classList:{toggle(){}},innerHTML:'',appendChild(){},querySelectorAll:()=>[],closest:()=>({})});
+  const week={id:'only',children:[{id:'child'}]},frames=[],box=()=>({hidden:false,classList:{toggle(){}},innerHTML:'',appendChild(){},querySelectorAll:()=>[],closest:()=>({})});
   let draws=0;
   const sandbox={activeThisWeekItem:week,thisWeekExpandAll:false,currentWeekStartKey:()=> '2026-12-21',
     itemsArrayForWeek:()=>[week],weeklyThisWeekBoxEl:box(),dailyThisWeekBoxEl:box(),
     weeklyThisWeekList:box(),dailyThisWeekList:box(),weeklyThisWeekDrilldownEl:box(),dailyThisWeekDrilldownEl:box(),
     weeklyThisWeekDrilldownListEl:box(),dailyThisWeekDrilldownListEl:box(),
-    createThisWeekChip:()=>box(),buildThisWeekChildrenTree:()=>box(),
+    createThisWeekChip:()=>box(),buildThisWeekChildrenTree:()=>box(),updateThisWeekExpandAllBtns:()=>{},
     thisWeekConnectorPairs:item=>{assert.ok(item);return [];},
     drawThisWeekConnectorLines:()=>draws++,requestAnimationFrame:fn=>frames.push(fn)};
   vm.runInNewContext(section('  function renderThisWeekTray()', '  // タスクページ専用:'),sandbox);

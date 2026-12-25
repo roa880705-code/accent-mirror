@@ -1867,6 +1867,48 @@
     weeklyUnscheduledToggleBtn.setAttribute("aria-pressed", String(displaySettings.showUnscheduledBoxWeekly));
   }
 
+  // 端末ごと・日/週ごとの表示専用設定。予定やタスク、同期データは変更しない。
+  // 新規・未設定時は予定を広く見るためOFF。各欄の個別設定とは独立する。
+  const TASK_TRAY_VISIBILITY_KEY = "todoStopwatch:calendarTaskTrays:v1";
+  const calendarTaskTrays = { weekly: false, daily: false };
+  try {
+    const stored = JSON.parse(localStorage.getItem(TASK_TRAY_VISIBILITY_KEY) || "null");
+    for (const key of Object.keys(calendarTaskTrays)) {
+      calendarTaskTrays[key] = stored?.[key] === true;
+    }
+  } catch {}
+  function updateCalendarTaskTraysUI() {
+    for (const [key, prefix] of [["weekly", "weekly"], ["daily", "calendar"]]) {
+      const visible = calendarTaskTrays[key];
+      const button = document.getElementById(prefix + "TaskVisibilityBtn");
+      document.getElementById(prefix + "CalendarView").classList.toggle("task-trays-hidden", !visible);
+      button.classList.toggle("active", visible);
+      button.setAttribute("aria-pressed", String(visible));
+      button.setAttribute("aria-label", (key === "weekly" ? "週" : "日") + "のタスク表示");
+      button.textContent = visible ? "タスク ON" : "タスク OFF";
+    }
+  }
+  for (const [key, prefix] of [["weekly", "weekly"], ["daily", "calendar"]]) {
+    document.getElementById(prefix + "TaskVisibilityBtn").addEventListener("click", () => {
+      calendarTaskTrays[key] = !calendarTaskTrays[key];
+      try { localStorage.setItem(TASK_TRAY_VISIBILITY_KEY, JSON.stringify(calendarTaskTrays)); } catch {}
+      updateCalendarTaskTraysUI();
+      // DOMを作り直さず、現在の日付・スクロール位置・メモを保つ。
+      // 表示復帰時は再計測して展開済みの組織図の線も描き直す。
+      if (calendarTaskTrays[key]) {
+        renderThisWeekTray();
+        renderSomedayList();
+        applyCalendarPlanEditingVisibility();
+      }
+      requestAnimationFrame(() => {
+        updateDailyCalScrollbar();
+        updateWeeklyCalScrollbar();
+        repositionSomedayConnectors();
+      });
+    });
+  }
+  updateCalendarTaskTraysUI();
+
   function toggleDisplaySetting(key) {
     displaySettings[key] = !displaySettings[key];
     saveDisplaySettings();
@@ -5586,6 +5628,10 @@
   }
 
   function renderSomedayList() {
+    const hasChildren = topLevelSomeday().some((task) => childrenOf(task.id).length > 0);
+    if (!hasChildren) somedayExpandAll = false;
+    updateSomedayExpandAllBtns(hasChildren);
+
     // ウィークリー/デイリーだけ、全展開ツリー(.someday-tree)が欄本体
     // (.calendar-unplanned)の中に直接入っている(今週中と同じ配置)ため、
     // 今週中と同じくボックス自体にもgroupedを付けて align-items を
@@ -5645,8 +5691,6 @@
     // ここではDOM上の表示/非表示だけを決める)。ウィークリー/デイリーは
     // 互いに独立した設定を持つので、今どちらのページを見ているかで参照
     // する設定を切り替える。
-    // 今週中の全展開中は、いつか欄をユーザー設定に関係なく自動的に隠し、
-    // 今週中の展開表示にスペースを譲る。
     const prefix = calendarUnplannedBox.id === "weeklyUnplannedBox" ? "weekly" : "calendar";
     const isWeekly = prefix === "weekly";
     // 「当日中」はウィークリーだけの表示切替設定(デイリーの今日中トレイ
@@ -5654,7 +5698,7 @@
     calendarUnscheduledRow.hidden = editing || (isWeekly && !displaySettings.showUnscheduledBoxWeekly);
     const showSomeday = isWeekly ? displaySettings.showSomedayBoxWeekly : displaySettings.showSomedayBoxDaily;
     const showThisWeek = isWeekly ? displaySettings.showThisWeekBoxWeekly : displaySettings.showThisWeekBoxDaily;
-    calendarUnplannedBox.hidden = editing || !showSomeday || thisWeekExpandAll;
+    calendarUnplannedBox.hidden = editing || !showSomeday;
     const thisWeekBox = document.getElementById(`${prefix}ThisWeekBox`);
     if (thisWeekBox) thisWeekBox.hidden = editing || !showThisWeek;
     // マンスリーのいつか欄は、ウィークリー/デイリーの表示設定とは無関係
@@ -6464,6 +6508,10 @@
     // ドリルダウン中のアイテムが週の切り替え等で今の一覧に無くなったら
     // 状態を捨てる(いつかのstale activeSomedayId処理と同じ考え方)。
     if (activeThisWeekItem && !items.includes(activeThisWeekItem)) activeThisWeekItem = null;
+    const hasChildren = items.some((item) => item.children?.some((child) => !child.parentId));
+    if (!hasChildren) thisWeekExpandAll = false;
+    updateThisWeekExpandAllBtns(hasChildren);
+
 
     // 全展開中だけ、今週中の行自体を「1行だけの横スクロール」から
     // いつかの全展開ツリーと同じ「列=アイテム・行=深さ」のグリッド
@@ -9633,37 +9681,40 @@
   // そもそも「いつか」欄自体が無い。
 
   const somedayExpandAllBtns = [calendarSomedayExpandAllBtn, weeklySomedayExpandAllBtn, monthlySomedayExpandAllBtn];
-  function updateSomedayExpandAllBtns() {
-    somedayExpandAllBtns.forEach((btn) => {
-      btn.textContent = somedayExpandAll ? "たたむ" : "全展開";
+  function updateSomedayExpandAllBtns(hasChildren) {
+    [calendarSomedayExpandAllBtn, weeklySomedayExpandAllBtn, monthlySomedayExpandAllBtn].forEach((btn) => {
+      btn.textContent = somedayExpandAll ? "すべて閉じる" : "すべて展開";
       btn.classList.toggle("active", somedayExpandAll);
       btn.setAttribute("aria-pressed", String(somedayExpandAll));
+      btn.title = somedayExpandAll ? "いつかの子孫タスクをすべて閉じる" : "いつかの子孫タスクをすべて展開する";
+      btn.hidden = !hasChildren;
     });
   }
   somedayExpandAllBtns.forEach((btn) =>
     btn.addEventListener("click", () => {
       somedayExpandAll = !somedayExpandAll;
-      updateSomedayExpandAllBtns();
+      // 全展開を解除しても、以前の個別展開へ戻さない。
+      activeSomedayIds = activeSomedayIds.map(() => null);
       renderSomedayList();
+      applyCalendarPlanEditingVisibility();
     })
   );
 
   const thisWeekExpandAllBtns = [dailyThisWeekExpandAllBtn, weeklyThisWeekExpandAllBtn];
-  function updateThisWeekExpandAllBtns() {
-    thisWeekExpandAllBtns.forEach((btn) => {
-      btn.textContent = thisWeekExpandAll ? "たたむ" : "全展開";
+  function updateThisWeekExpandAllBtns(hasChildren) {
+    [dailyThisWeekExpandAllBtn, weeklyThisWeekExpandAllBtn].forEach((btn) => {
+      btn.textContent = thisWeekExpandAll ? "すべて閉じる" : "すべて展開";
       btn.classList.toggle("active", thisWeekExpandAll);
       btn.setAttribute("aria-pressed", String(thisWeekExpandAll));
+      btn.title = thisWeekExpandAll ? "今週中の子孫タスクをすべて閉じる" : "今週中の子孫タスクをすべて展開する";
+      btn.hidden = !hasChildren;
     });
   }
   thisWeekExpandAllBtns.forEach((btn) =>
     btn.addEventListener("click", () => {
       thisWeekExpandAll = !thisWeekExpandAll;
-      updateThisWeekExpandAllBtns();
+      activeThisWeekItem = null;
       renderThisWeekTray();
-      // 全展開中はいつか欄を自動的に隠す(全展開でスペースを広く使うため) —
-      // applyCalendarPlanEditingVisibilityが毎renderCalendar後に呼ばれて
-      // 表示/非表示を決め直すが、ここではボタン操作直後に即反映させる。
       applyCalendarPlanEditingVisibility();
     })
   );
