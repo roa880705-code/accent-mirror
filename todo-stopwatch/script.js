@@ -1981,7 +1981,7 @@
     applyPlannerTimeline();
   });
 
-  const PLANNER_INKS = { pencil: "鉛筆", green: "緑", red: "赤", blue: "青" };
+  const PLANNER_INKS = { pencil: "シャーペン", green: "緑", red: "赤", blue: "青", black: "黒" };
   function plannerInkForPlan(plan) {
     if (Object.hasOwn(PLANNER_INKS, plan.plannerInk)) return plan.plannerInk;
     return plan.plannerKind === "task" || Object.hasOwn(plan, "somedayParentId") ? "green" : "pencil";

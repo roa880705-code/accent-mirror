@@ -514,6 +514,26 @@ test('calendar hints disappear after learning, preserve gestures and keep the mo
     assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').getAttribute('data-planner-ink'),'red');
     const colored=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1')));
     assert.equal(colored[today.daily][0].plannerInk,'red');
+    const inkSelect=page.getByRole('combobox',{name:'予定のインク色'});
+    assert.deepEqual(await inkSelect.locator('option').evaluateAll(es=>es.map(e=>e.value)),
+      ['auto','pencil','green','red','blue','black']);
+    const expectedInks={green:'rgb(0, 119, 64)',red:'rgb(200, 24, 32)',blue:'rgb(23, 73, 157)',black:'rgb(34, 34, 34)',pencil:'rgb(98, 98, 98)'};
+    for(const ink of Object.keys(expectedInks)){
+      await inkSelect.selectOption(ink);
+      const plan=page.locator('#calendarWeekGrid .cal-plan-block');
+      assert.equal(await plan.getAttribute('data-planner-ink'),ink);
+      assert.equal(await plan.evaluate(e=>getComputedStyle(e).color),expectedInks[ink]);
+    }
+    await inkSelect.selectOption('black');
+    await page.reload();
+    const blackPlan=page.locator('#calendarWeekGrid .cal-plan-block');
+    await blackPlan.waitFor();
+    assert.equal(await blackPlan.getAttribute('data-planner-ink'),'black');
+    assert.equal(await blackPlan.evaluate(e=>getComputedStyle(e).color),expectedInks.black);
+    await blackPlan.tap();
+    await page.getByRole('combobox',{name:'予定のインク色'}).selectOption('auto');
+    assert.equal(await blackPlan.getAttribute('data-planner-ink'),'pencil');
+    assert.equal(await page.evaluate(d=>Object.hasOwn(JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1'))[d][0],'plannerInk'),today.daily),false);
     await page.locator('#calendarNextBtn').tap();
     await page.locator('#dailyEmptyHint').waitFor({state:'hidden'});
     await page.locator('#calendarTodayBtn').tap();
@@ -1089,6 +1109,11 @@ test('paper ink can be reverted without modifying any task or plan data',async()
       const colors=()=>root.evaluate(e=>({border:getComputedStyle(e).borderTopColor,ink:getComputedStyle(e).color,root:getComputedStyle(document.documentElement).getPropertyValue('--planner-green').trim()}));
       assert.equal(await page.locator('html').getAttribute('data-planner-colors'),'paper');
       const paper=await colors();
+      const inks=await page.evaluate(()=>Object.fromEntries(['pencil','green','red','blue','black'].map(k=>[k,getComputedStyle(document.documentElement).getPropertyValue('--planner-'+k).trim()])));
+      assert.deepEqual(inks,scheme==='light'?
+        {pencil:'#626262',green:'#007740',red:'#c81820',blue:'#17499d',black:'#222222'}:
+        {pencil:'#bfc0c2',green:'#5bdc96',red:'#ff868a',blue:'#8cb9ff',black:'#f1f1f1'});
+
       const tasksBefore=await page.evaluate(()=>window.AppDataStorage.getItem('todoStopwatch:someday:v1'));
       await switchTab(page,'settings');
       await page.getByText('表示設定',{exact:true}).tap();

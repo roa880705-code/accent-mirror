@@ -4590,35 +4590,40 @@ body.account-gated #printArea {
   .calendar { gap: 3px; }
 }
 
-/* Paper-planner ink: semantics, not arbitrary label hashes. The classic
-   toggle leaves existing colors and family data untouched. */
+/* Paper-planner ink: approximate Surari Multi ink hues and graphite,
+   adjusted for screen contrast rather than measured manufacturer RGB values.
+   The classic toggle leaves existing colors and family data untouched. */
 :root {
-  --planner-pencil: #49554c;
-  --planner-green: #28723d;
-  --planner-red: #a83b3b;
-  --planner-blue: #285a96;
-  --planner-green-fill: #347b46;
+  --planner-pencil: #626262;
+  --planner-black: #222222;
+  --planner-green: #007740;
+  --planner-red: #c81820;
+  --planner-blue: #17499d;
+  --planner-green-fill: var(--planner-green);
   --planner-on-fill: #fff;
 }
 :root[data-theme="dark"] {
-  --planner-pencil: #ccd3cc;
-  --planner-green: #79cd88;
-  --planner-red: #f28c8c;
-  --planner-blue: #83b8f3;
-  --planner-green-fill: #79cd88;
+  --planner-pencil: #bfc0c2;
+  --planner-black: #f1f1f1;
+  --planner-green: #5bdc96;
+  --planner-red: #ff868a;
+  --planner-blue: #8cb9ff;
+  --planner-green-fill: var(--planner-green);
   --planner-on-fill: #12160f;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --planner-pencil: #ccd3cc;
-    --planner-green: #79cd88;
-    --planner-red: #f28c8c;
-    --planner-blue: #83b8f3;
-    --planner-green-fill: #79cd88;
+    --planner-pencil: #bfc0c2;
+    --planner-black: #f1f1f1;
+    --planner-green: #5bdc96;
+    --planner-red: #ff868a;
+    --planner-blue: #8cb9ff;
+    --planner-green-fill: var(--planner-green);
     --planner-on-fill: #12160f;
   }
 }
 [data-planner-ink="pencil"] { --planner-ink: var(--planner-pencil); }
+[data-planner-ink="black"] { --planner-ink: var(--planner-black); }
 [data-planner-ink="green"] { --planner-ink: var(--planner-green); }
 [data-planner-ink="red"] { --planner-ink: var(--planner-red); }
 [data-planner-ink="blue"] { --planner-ink: var(--planner-blue); }
@@ -4627,7 +4632,7 @@ body.account-gated #printArea {
   border-color: var(--planner-ink);
 }
 :root[data-planner-colors="paper"] .cal-plan-block.has-children[data-planner-ink] {
-  background: color-mix(in srgb, var(--planner-ink) 15%, var(--card-bg));
+  background: color-mix(in srgb, var(--planner-ink) 8%, var(--card-bg));
 }
 :root[data-planner-colors="paper"] .cal-plan-buffer-spine[data-planner-ink] {
   border-color: var(--planner-ink);
@@ -4645,7 +4650,7 @@ body.account-gated #printArea {
 }
 :root[data-planner-colors="paper"] button.cal-unplanned-chip.parent:is([data-depth="1"],[data-depth="2"],[data-depth="3"]),
 :root[data-planner-colors="paper"] button.cal-unplanned-chip.parent[data-planner-ink] {
-  background: color-mix(in srgb, var(--planner-ink, var(--planner-green)) 15%, var(--card-bg)) !important;
+  background: color-mix(in srgb, var(--planner-ink, var(--planner-green)) 8%, var(--card-bg)) !important;
   color: var(--planner-ink, var(--planner-green)) !important;
 }
 :root[data-planner-colors="paper"] .mc-event[data-planner-ink] { color: var(--planner-ink) !important; }
