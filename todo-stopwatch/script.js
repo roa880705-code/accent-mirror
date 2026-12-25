@@ -1909,6 +1909,84 @@
   }
   updateCalendarTaskTraysUI();
 
+  // Calendar controls are presentation-only, with no effect on cloud data.
+  function closeCalendarMenus() {
+    for (const prefix of ["weekly", "calendar"]) {
+      document.getElementById(prefix + "MorePanel").hidden = true;
+      document.getElementById(prefix + "MoreBtn").setAttribute("aria-expanded", "false");
+    }
+  }
+  for (const prefix of ["weekly", "calendar"]) {
+    const button = document.getElementById(prefix + "MoreBtn");
+    const panel = document.getElementById(prefix + "MorePanel");
+    button.addEventListener("click", () => {
+      const opening = panel.hidden;
+      closeCalendarMenus();
+      panel.hidden = !opening;
+      button.setAttribute("aria-expanded", String(opening));
+    });
+    document.addEventListener("pointerdown", e => {
+      if (!panel.hidden && !panel.contains(e.target) && !button.contains(e.target)) closeCalendarMenus();
+    });
+    panel.querySelector(".print-toggle-btn").addEventListener("click", closeCalendarMenus);
+  }
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    const openButton = document.querySelector(".calendar-more-btn[aria-expanded='true']");
+    if (openButton) {
+      closeCalendarMenus();
+      openButton.focus();
+    }
+  });
+
+  const CALENDAR_HINT_KEY = "todoStopwatch:calendarHintDismissed:v1";
+  let calendarHintDismissed = false;
+  try { calendarHintDismissed = localStorage.getItem(CALENDAR_HINT_KEY) === "1"; } catch {}
+  function dismissCalendarHint() {
+    calendarHintDismissed = true;
+    try { localStorage.setItem(CALENDAR_HINT_KEY, "1"); } catch {}
+    for (const id of ["dailyEmptyHint", "weeklyEmptyHint"]) document.getElementById(id).hidden = true;
+  }
+  document.querySelectorAll(".calendar-hint-close").forEach(button => button.addEventListener("click", dismissCalendarHint));
+
+  const PLANNER_COLORS_KEY = "todoStopwatch:plannerColors:v1";
+  let paperColors = true;
+  try { paperColors = localStorage.getItem(PLANNER_COLORS_KEY) !== "classic"; } catch {}
+  const plannerColorsToggle = document.getElementById("plannerColorsToggle");
+  function applyPlannerColors() {
+    document.documentElement.dataset.plannerColors = paperColors ? "paper" : "classic";
+    plannerColorsToggle.checked = paperColors;
+  }
+  applyPlannerColors();
+  plannerColorsToggle.addEventListener("change", () => {
+    paperColors = plannerColorsToggle.checked;
+    try { localStorage.setItem(PLANNER_COLORS_KEY, paperColors ? "paper" : "classic"); } catch {}
+    applyPlannerColors();
+  });
+
+  // The calendar surface and ink colors are independent device preferences.
+  // Neither preference changes plans, task data, time ranges or sync.
+  const PLANNER_TIMELINE_KEY = "todoStopwatch:plannerTimeline:v1";
+  let paperTimeline = true;
+  try { paperTimeline = localStorage.getItem(PLANNER_TIMELINE_KEY) !== "classic"; } catch {}
+  const plannerTimelineToggle = document.getElementById("plannerTimelineToggle");
+  function applyPlannerTimeline() {
+    document.documentElement.dataset.plannerTimeline = paperTimeline ? "paper" : "classic";
+    plannerTimelineToggle.checked = paperTimeline;
+  }
+  applyPlannerTimeline();
+  plannerTimelineToggle.addEventListener("change", () => {
+    paperTimeline = plannerTimelineToggle.checked;
+    try { localStorage.setItem(PLANNER_TIMELINE_KEY, paperTimeline ? "paper" : "classic"); } catch {}
+    applyPlannerTimeline();
+  });
+
+  const PLANNER_INKS = { pencil: "シャーペン", green: "緑", red: "赤", blue: "青", black: "黒" };
+  function plannerInkForPlan(plan) {
+    if (Object.hasOwn(PLANNER_INKS, plan.plannerInk)) return plan.plannerInk;
+    return plan.plannerKind === "task" || Object.hasOwn(plan, "somedayParentId") ? "green" : "pencil";
+  }
+
   function toggleDisplaySetting(key) {
     displaySettings[key] = !displaySettings[key];
     saveDisplaySettings();
@@ -4052,7 +4130,30 @@
     // (OFF/メモ/子タスク、こちらは表示切替の設定)という並びにする。
     const leftCol = document.createElement("div");
     leftCol.className = "cal-plan-detail-left-col";
-    leftCol.append(bufferRow, ...(bufferClearBtn ? [bufferClearBtn] : []), actions, blockDisplayRow);
+    const inkRow = document.createElement("label");
+    inkRow.className = "cal-plan-buffer-row planner-ink-row";
+    const inkCaption = document.createElement("span");
+    inkCaption.textContent = "インク色";
+    const inkSelect = document.createElement("select");
+    inkSelect.setAttribute("aria-label", "予定のインク色");
+    const autoInk = plan.plannerKind === "task" || Object.hasOwn(plan, "somedayParentId") ? "green" : "pencil";
+    for (const [value, label] of [["auto", "自動（" + PLANNER_INKS[autoInk] + "）"], ...Object.entries(PLANNER_INKS)]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      inkSelect.appendChild(option);
+    }
+    inkSelect.value = Object.hasOwn(PLANNER_INKS, plan.plannerInk) ? plan.plannerInk : "auto";
+    inkSelect.addEventListener("change", () => {
+      captureUndoSnapshot();
+      if (inkSelect.value === "auto") delete plan.plannerInk;
+      else plan.plannerInk = inkSelect.value;
+      savePlans();
+      renderCalendar();
+      showPlanDetail(dateStr, plan);
+    });
+    inkRow.append(inkCaption, inkSelect);
+    leftCol.append(bufferRow, ...(bufferClearBtn ? [bufferClearBtn] : []), actions, blockDisplayRow, inkRow);
 
     const body = document.createElement("div");
     body.className = "cal-plan-detail-body";
@@ -4364,6 +4465,7 @@
     const id = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
     addPlan(dateStr, { id, label, startMin, endMin });
+    dismissCalendarHint();
 
     const item = freshItem(label);
     item.planId = id;
@@ -5403,6 +5505,7 @@
     chip.type = "button";
     chip.className = "cal-unplanned-chip";
     const depth = somedayTaskDepth(task);
+    chip.dataset.depth = String(depth);
     if (isParentTask(task.id)) {
       // a parent: filled with its family's color, so it visibly reads as
       // a container rather than something you can schedule directly. The
@@ -6996,6 +7099,7 @@
     return buildTasklistTreeGrid(plan, getChildren, PLAN_CHILD_MAX_DEPTH, (task, depth) => {
       if (depth === 0) {
         const rootChip = createTasklistRowChip(labelOf(plan, "予定"), 0, { hasChildren: directChildCount > 0 });
+        rootChip.dataset.plannerInk = plannerInkForPlan(plan);
         if (directChildCount > 0) appendTasklistChildCountBadge(rootChip, directChildCount);
         rootChip.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -7929,7 +8033,7 @@
         const planId = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
         captureUndoSnapshot();
-        const newPlan = { id: planId, label: labelOf(item, fallbackLabel), startMin, endMin };
+        const newPlan = { id: planId, label: labelOf(item, fallbackLabel), startMin, endMin, plannerKind: "task" };
         // 子タスクを抱えていた場合はそのまま予定側の子タスクツリーへ運ぶ
         // (いつかから予定へスケジュールする時と同じ方針)。メモも一緒に
         // 引き継ぐ。
@@ -8008,7 +8112,7 @@
       const id = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
       captureUndoSnapshot();
-      addPlan(dateStr, { id, label: labelOf(item, fallbackLabel), startMin, endMin });
+      addPlan(dateStr, { id, label: labelOf(item, fallbackLabel), startMin, endMin, plannerKind: "task" });
       item.planId = id;
       // 最優先とスケジュール済みは互いに排他(最優先は常にplanIdなしで
       // 保存される前提)なので、スケジュールに乗せた時点でフラグを外す
@@ -8538,7 +8642,7 @@
       const endMin = startMin + PLAN_DEFAULT_MIN;
       const id = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-      const newPlan = { id, label: task.label, startMin, endMin, somedayParentId: task.parentId || null };
+      const newPlan = { id, label: task.label, startMin, endMin, plannerKind: "task", somedayParentId: task.parentId || null };
       // 血縁関係にある子孫ごとスケジュールへ落とした場合、その家系を
       // まるごと予定の子タスクツリーへコピーし、いつか側からは(昇格せず)
       // 家系全体を取り除く — 子タスクが無い普通のタスクはこれまで通り。
@@ -8886,7 +8990,9 @@
     // 背景の昼夜グラデーション(常に実時間0:00〜24:00にマッピングされる)は
     // グリッドの原点が表示時間帯の開始時刻にずれた分だけ位置も合わせて
     // ずらし、時間帯を絞っても色の対応がずれないようにする。
-    calendarWeekGrid.style.backgroundPosition = `top, 0 ${dayMinToPx(0)}px`;
+    // Anchor both the paper rules and the classic colors to real clock time,
+    // even if the visible range begins at e.g. 7:15 rather than a whole hour.
+    calendarWeekGrid.style.setProperty("--calendar-time-offset", `${dayMinToPx(0)}px`);
 
     for (let i = 0; i < CAL_DAYS; i++) {
       const dateStr = dayDates[i];
@@ -9020,6 +9126,7 @@
                 if (heightMin <= 0) return null;
                 const piece = document.createElement("div");
                 piece.className = `cal-plan-buffer-spine ${cls}`;
+                piece.dataset.plannerInk = plannerInkForPlan(p);
                 piece.style.top = `${dayMinToPx(topMin)}px`;
                 piece.style.height = `${minToPx(heightMin)}px`;
                 piece.style.left = spineLeft;
@@ -9072,6 +9179,7 @@
 
             const block = document.createElement("div");
             block.className = "cal-plan-block";
+            block.dataset.plannerInk = plannerInkForPlan(p);
             block.classList.toggle("has-buffer", hasBuffer);
             block.style.top = `${dayMinToPx(p.startMin)}px`;
             block.style.height = `${minToPx(Math.max(1, p.endMin - p.startMin))}px`;
@@ -9143,7 +9251,7 @@
     // A one-line hint only when the entire displayed timeline is empty.
     // A plan outside the chosen visible hours still counts as a plan.
     const emptyHint = document.getElementById(CAL_DAYS === 1 ? "dailyEmptyHint" : "weeklyEmptyHint");
-    emptyHint.hidden = !!calendarWeekGrid.querySelector(".cal-plan-block, .cal-block");
+    emptyHint.hidden = calendarHintDismissed || !!calendarWeekGrid.querySelector(".cal-plan-block, .cal-block");
 
     // 「時間未定」タスク(日付は決まっているが時刻は未定)の一覧: 存在する
     // 数だけ常に見えていてほしい(スクロールで隠れると「未定のまま」に
@@ -9281,10 +9389,21 @@
     // 0:00〜24:00固定表示でも24:00のラベルは出していなかったのと揃える。
     const lastHourExclusive = Math.ceil(calendarHourRange.endMin / 60);
     for (let h = firstHour; h < lastHourExclusive; h++) {
-      const label = document.createElement("div");
+      const label = document.createElement("time");
       label.className = "cal-hour-label";
       label.style.top = `${dayMinToPx(h * 60)}px`;
-      label.textContent = `${h}:00`;
+      const fullTime = `${pad2(h)}:00`;
+      label.dateTime = fullTime;
+      label.title = fullTime;
+      label.setAttribute("aria-label", `${h}時`);
+      if (h * 60 === calendarHourRange.startMin) label.classList.add("cal-hour-start");
+      const classic = document.createElement("span");
+      classic.className = "cal-hour-classic";
+      classic.textContent = `${h}:00`;
+      const paper = document.createElement("span");
+      paper.className = "cal-hour-paper";
+      paper.textContent = String(h);
+      label.append(classic, paper);
       hoursEl.appendChild(label);
     }
     if (!periodSettings.enabled) return;
@@ -9418,10 +9537,17 @@
   // (マンスリーの日付セルへ直接ドロップしたもの、またはウィークリー/
   // デイリー側でタップして「マンスリーにも表示」を選んだもの)だけを拾う。
   function labelsForDate(dateStr) {
+    return monthlyEventsForDate(dateStr).map(event => event.label);
+  }
+
+  function monthlyEventsForDate(dateStr) {
     return itemsArrayForDate(dateStr)
-      .filter((it) => it.showOnMonthly)
-      .map((it) => labelOf(it, ""))
-      .filter((label) => label);
+      .filter(it => it.showOnMonthly)
+      .map(it => {
+        const plan = it.planId && plansForDate(dateStr).find(p => p.id === it.planId);
+        return { label: labelOf(it, ""), ink: plan ? plannerInkForPlan(plan) : "green" };
+      })
+      .filter(event => event.label);
   }
 
   // (Re)builds one cell's date circle / month tag / event list in place —
@@ -9520,17 +9646,18 @@
     const titleRowCount = titles.length ? titles.length + 1 : 1;
 
     // shows as many events as actually fit next to the title(s)
-    const labels = labelsForDate(dateStr);
+    const labels = monthlyEventsForDate(dateStr);
     if (labels.length) {
       const list = document.createElement("div");
       list.className = "mc-events";
       const maxEvents = maxEventsForCell(titleRowCount);
       const showCount = labels.length > maxEvents ? Math.max(0, maxEvents - 1) : labels.length;
-      labels.slice(0, showCount).forEach((label) => {
+      labels.slice(0, showCount).forEach(({label, ink}) => {
         const row = document.createElement("span");
         row.className = "mc-event";
         row.textContent = label;
         row.style.color = colorForLabel(label);
+        row.dataset.plannerInk = ink;
         list.appendChild(row);
       });
       if (showCount < labels.length) {
@@ -9996,6 +10123,7 @@
   let weeklyEverShown = false; // so ウィークリー auto-scrolls to "now" on its first visit only, like デイリー already does at boot
 
   function setActiveTab(i, restoring = false) {
+    closeCalendarMenus();
     if (isCalendarPage(activePage) && !isCalendarPage(i) && selectedPlanId) {
       selectedPlanId = null;
       renderCalendar();

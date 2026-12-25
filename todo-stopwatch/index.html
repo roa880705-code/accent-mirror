@@ -112,12 +112,22 @@
           </details>
           <details class="settings-section">
             <summary class="settings-section-title">時間割</summary>
-            <p class="settings-section-note">曜日ごとに、時限表示に登録した各時限の科目名を入力できます。ウィークリー/デイリーの「時間割」ボタンで表示のオン/オフができます。</p>
+            <p class="settings-section-note">曜日ごとに、時限表示に登録した各時限の科目名を入力できます。ウィークリー/デイリーの「…」内の「時間割」で表示のオン/オフができます。</p>
             <div class="timetable-day-tabs" id="timetableDayTabs"></div>
             <div id="timetablePeriodList" class="timetable-period-list"></div>
           </details>
           <details class="settings-section">
             <summary class="settings-section-title">表示設定</summary>
+            <label class="settings-toggle-row">
+              <input type="checkbox" id="plannerColorsToggle" checked>
+              <span>手帳カラー（タスク：緑／予定：シャーペン）</span>
+            </label>
+            <p class="settings-section-note">タスクは緑、通常の予定はシャーペン色。予定の詳細から緑・赤・青・黒・シャーペンの5色を選べます。OFFで従来の配色に戻ります（端末ごとの設定）。</p>
+            <label class="settings-toggle-row">
+              <input type="checkbox" id="plannerTimelineToggle" checked>
+              <span>時間軸を手帳風に表示する</span>
+            </label>
+            <p class="settings-section-note">日・週の時間軸を無地の紙色、30分刻みの罫線、簡潔な時刻表示にします。日次メモは方眼に。OFFで従来の昼夜グラデーションに戻ります（端末ごとの設定）。</p>
             <p class="settings-section-note">ウィークリーとデイリーはそれぞれ独立して設定できます。</p>
             <label class="settings-toggle-row">
               <input type="checkbox" id="showUnscheduledBoxWeeklyToggle">
@@ -240,13 +250,17 @@
             </div>
             <div class="calendar-header-toggles">
               <button type="button" class="timetable-toggle-btn box-toggle-btn task-visibility-btn" id="weeklyTaskVisibilityBtn" aria-pressed="false" title="予定以外のタスク欄の表示切替">タスク OFF</button>
+              <button type="button" class="timetable-toggle-btn calendar-more-btn" id="weeklyMoreBtn" aria-label="週のその他の操作" aria-expanded="false" aria-controls="weeklyMorePanel">…</button>
+              <div class="calendar-more-panel" id="weeklyMorePanel" hidden>
               <button type="button" class="timetable-toggle-btn box-toggle-btn" id="weeklyUnscheduledToggleBtn" title="当日中欄の表示切替">当日中</button>
               <button type="button" class="timetable-toggle-btn box-toggle-btn" id="weeklyThisWeekToggleBtn" title="今週中欄の表示切替">今週中</button>
               <button type="button" class="timetable-toggle-btn box-toggle-btn" id="weeklySomedayToggleBtn" title="いつか欄の表示切替">いつか</button>
               <button type="button" class="timetable-toggle-btn print-toggle-btn" id="weeklyPrintBtn" title="この週をA4横向きで印刷">印刷</button>
+                <p class="calendar-menu-help">時間軸の空きスペースを長押しして予定を作成</p>
+              </div>
             </div>
           </div>
-          <p class="calendar-empty-hint weekly-empty-hint" id="weeklyEmptyHint" hidden>時間軸の空きスペースを長押しして予定を作成</p>
+          <p class="calendar-empty-hint weekly-empty-hint" id="weeklyEmptyHint" hidden><span>時間軸の空きスペースを長押しして予定を作成</span><button type="button" class="calendar-hint-close" aria-label="予定作成のヒントを閉じる">×</button></p>
           <div class="calendar-week-header" id="weeklyWeekHeader"></div>
           <div class="calendar-week-body-wrap">
             <div class="calendar-week-body" id="weeklyWeekBody">
@@ -305,13 +319,17 @@
             </div>
             <div class="calendar-header-toggles">
               <button type="button" class="timetable-toggle-btn box-toggle-btn task-visibility-btn" id="calendarTaskVisibilityBtn" aria-pressed="false" title="予定以外のタスク欄の表示切替">タスク OFF</button>
+              <button type="button" class="timetable-toggle-btn calendar-more-btn" id="calendarMoreBtn" aria-label="日のその他の操作" aria-expanded="false" aria-controls="calendarMorePanel">…</button>
+              <div class="calendar-more-panel" id="calendarMorePanel" hidden>
               <button type="button" class="timetable-toggle-btn" id="calendarTimetableToggleBtn" title="時間割の表示切替">時間割</button>
               <button type="button" class="timetable-toggle-btn box-toggle-btn" id="calendarThisWeekToggleBtn" title="今週中欄の表示切替">今週中</button>
               <button type="button" class="timetable-toggle-btn box-toggle-btn" id="calendarSomedayToggleBtn" title="いつか欄の表示切替">いつか</button>
               <button type="button" class="timetable-toggle-btn print-toggle-btn" id="dailyPrintBtn" title="この日をA4縦向きで印刷">印刷</button>
+                <p class="calendar-menu-help">時間軸の空きスペースを長押しして予定を作成</p>
+              </div>
             </div>
           </div>
-          <p class="calendar-empty-hint daily-empty-hint" id="dailyEmptyHint" hidden>時間軸の空きスペースを長押しして予定を作成</p>
+          <p class="calendar-empty-hint daily-empty-hint" id="dailyEmptyHint" hidden><span>時間軸の空きスペースを長押しして予定を作成</span><button type="button" class="calendar-hint-close" aria-label="予定作成のヒントを閉じる">×</button></p>
           <div class="daily-two-col-row">
             <div class="daily-left-col">
               <div class="calendar-unplanned" id="calendarPriorityBox">

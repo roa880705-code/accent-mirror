@@ -168,7 +168,7 @@ test('reopening log preserves its saved date, ordinary navigation to log still s
     state:{day:TODAY},isCalendarPage:i=>i===3||i===4,goToDate:date=>calls.push(date),
     tabBtns:Array.from({length:6},()=>({classList:{toggle(){}},setAttribute(k,v){this[k]=v}})),updateHeaderForTab(){},updateUndoBadges(){},
     pagesTrack:{style:{},children:Array.from({length:6},()=>({inert:false}))},LAST_PAGE_KEY:'last',localStorage:{setItem(){}},captureActiveView(){},
-    rememberViewNavigation(){}};
+    rememberViewNavigation(){},closeCalendarMenus(){}};
   vm.runInNewContext(section('  let weeklyEverShown = false;', '  function loadLastPage()'),sandbox);
   sandbox.goToPage(5,true);
   assert.deepEqual(calls,[]);

@@ -211,10 +211,21 @@ test('Today returns only the active date range; compact headers fit 320px',async
       if(tab!=='monthly') await page.locator('#'+prefix+'TaskVisibilityBtn').tap();
       const before=await readView(page);
       const header=page.locator('#pagesTrack > .page:not([inert]) .calendar-header');
-      const sizes=await header.locator('button').evaluateAll(els=>els.map(e=>{
+      const sizes=await header.locator('button').evaluateAll(els=>els.filter(e=>e.getClientRects().length).map(e=>{
         const r=e.getBoundingClientRect();return {x:r.left,y:r.top,r:r.right,b:r.bottom,w:r.width,h:r.height};
       }));
       assert(sizes.every(r=>r.x>=0&&r.r<=320&&r.h>=34&&r.w>=36),JSON.stringify(sizes));
+      if(tab!=='monthly'){
+        assert(Math.max(...sizes.map(r=>r.b))-Math.min(...sizes.map(r=>r.y))<=45,JSON.stringify(sizes));
+        const more=page.locator('#'+prefix+'MoreBtn'), panel=page.locator('#'+prefix+'MorePanel');
+        await more.tap();
+        await panel.waitFor();
+        assert.equal(await more.getAttribute('aria-expanded'),'true');
+        assert.equal(await panel.locator('.print-toggle-btn').isVisible(),true);
+        assert(await panel.locator('button').evaluateAll(els=>els.filter(e=>e.getClientRects().length).every(e=>e.getBoundingClientRect().height>=44)));
+        await more.tap();
+        assert.equal(await panel.isVisible(),false);
+      }
       await page.locator('#'+prefix+'PrevBtn').tap();
       assert.notEqual((await readView(page))[key],today[key]);
       await page.locator('#'+prefix+'TodayBtn').tap();
@@ -461,7 +472,7 @@ test('empty task list offers confirmed today/priority creation, disappears with 
   }finally{await context.close();}
 });
 
-test('calendar hints follow each displayed range, preserve gestures and keep the month on screen',async()=>{
+test('calendar hints disappear after learning, preserve gestures and keep the month on screen',async()=>{
   const {page,context,errors}=await openFresh(320,650);
   try {
     await page.locator('#beginnerGuideSkip').tap();
@@ -497,14 +508,40 @@ test('calendar hints follow each displayed range, preserve gestures and keep the
     await page.locator('#dailyEmptyHint').waitFor({state:'hidden'});
     const saved=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1')));
     assert.equal(saved[today.daily].length,1);
+    assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').getAttribute('data-planner-ink'),'pencil');
+    await page.locator('#calendarWeekGrid .cal-plan-block').tap();
+    await page.getByRole('combobox',{name:'予定のインク色'}).selectOption('red');
+    assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').getAttribute('data-planner-ink'),'red');
+    const colored=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1')));
+    assert.equal(colored[today.daily][0].plannerInk,'red');
+    const inkSelect=page.getByRole('combobox',{name:'予定のインク色'});
+    assert.deepEqual(await inkSelect.locator('option').evaluateAll(es=>es.map(e=>e.value)),
+      ['auto','pencil','green','red','blue','black']);
+    const expectedInks={green:'rgb(0, 119, 64)',red:'rgb(200, 24, 32)',blue:'rgb(23, 73, 157)',black:'rgb(34, 34, 34)',pencil:'rgb(98, 98, 98)'};
+    for(const ink of Object.keys(expectedInks)){
+      await inkSelect.selectOption(ink);
+      const plan=page.locator('#calendarWeekGrid .cal-plan-block');
+      assert.equal(await plan.getAttribute('data-planner-ink'),ink);
+      assert.equal(await plan.evaluate(e=>getComputedStyle(e).color),expectedInks[ink]);
+    }
+    await inkSelect.selectOption('black');
+    await page.reload();
+    const blackPlan=page.locator('#calendarWeekGrid .cal-plan-block');
+    await blackPlan.waitFor();
+    assert.equal(await blackPlan.getAttribute('data-planner-ink'),'black');
+    assert.equal(await blackPlan.evaluate(e=>getComputedStyle(e).color),expectedInks.black);
+    await blackPlan.tap();
+    await page.getByRole('combobox',{name:'予定のインク色'}).selectOption('auto');
+    assert.equal(await blackPlan.getAttribute('data-planner-ink'),'pencil');
+    assert.equal(await page.evaluate(d=>Object.hasOwn(JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1'))[d][0],'plannerInk'),today.daily),false);
     await page.locator('#calendarNextBtn').tap();
-    await page.locator('#dailyEmptyHint').waitFor({state:'visible'});
+    await page.locator('#dailyEmptyHint').waitFor({state:'hidden'});
     await page.locator('#calendarTodayBtn').tap();
     await page.locator('#dailyEmptyHint').waitFor({state:'hidden'});
     await switchTab(page,'weekly');
     assert.equal(await page.locator('#weeklyEmptyHint').isVisible(),false);
     await page.locator('#weeklyNextBtn').tap();
-    await page.locator('#weeklyEmptyHint').waitFor({state:'visible'});
+    await page.locator('#weeklyEmptyHint').waitFor({state:'hidden'});
     await page.locator('#weeklyTodayBtn').tap();
     await page.locator('#weeklyEmptyHint').waitFor({state:'hidden'});
     await switchTab(page,'monthly');
@@ -1027,6 +1064,7 @@ test('day and week task toggles reclaim vertical space, keep data local and pres
     await page.mouse.up();
     await page.locator('#calendarWeekGrid .cal-plan-block').waitFor();
     assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').count(),1);
+    assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').getAttribute('data-planner-ink'),'green');
     await page.locator('#calendarTaskVisibilityBtn').tap();
     assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').count(),1);
     assert.deepEqual(errors,[]);
@@ -1061,4 +1099,101 @@ test('expand and collapse weekly tree changes only that category, closing earlie
     assert.equal(await page.locator('#weeklyThisWeekList').getByText('今週の孫',{exact:true}).count(),0);
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
+});
+
+test('paper ink can be reverted without modifying any task or plan data',async()=>{
+  for(const scheme of ['light','dark']){
+    const {page,context,errors}=await open(390,740,true,scheme);
+    try{
+      const root=chip(page,family[0].label), child=chip(page,family[1].label);
+      const colors=()=>root.evaluate(e=>({border:getComputedStyle(e).borderTopColor,ink:getComputedStyle(e).color,root:getComputedStyle(document.documentElement).getPropertyValue('--planner-green').trim()}));
+      assert.equal(await page.locator('html').getAttribute('data-planner-colors'),'paper');
+      const paper=await colors();
+      const inks=await page.evaluate(()=>Object.fromEntries(['pencil','green','red','blue','black'].map(k=>[k,getComputedStyle(document.documentElement).getPropertyValue('--planner-'+k).trim()])));
+      assert.deepEqual(inks,scheme==='light'?
+        {pencil:'#626262',green:'#007740',red:'#c81820',blue:'#17499d',black:'#222222'}:
+        {pencil:'#bfc0c2',green:'#5bdc96',red:'#ff868a',blue:'#8cb9ff',black:'#f1f1f1'});
+
+      const tasksBefore=await page.evaluate(()=>window.AppDataStorage.getItem('todoStopwatch:someday:v1'));
+      await switchTab(page,'settings');
+      await page.getByText('表示設定',{exact:true}).tap();
+      await page.locator('#plannerColorsToggle').uncheck();
+      await switchTab(page,'tasklist');
+      assert.equal(await page.locator('html').getAttribute('data-planner-colors'),'classic');
+      assert.notEqual((await colors()).border,paper.border);
+      assert.equal(await page.evaluate(()=>window.AppDataStorage.getItem('todoStopwatch:someday:v1')),tasksBefore);
+      await page.reload();
+      await page.locator('.tab-tasklist.active').waitFor();
+      assert.equal(await page.locator('html').getAttribute('data-planner-colors'),'classic');
+      await switchTab(page,'settings');
+      const toggle=page.locator('#plannerColorsToggle');
+      if(!await toggle.isVisible())await page.getByText('表示設定',{exact:true}).tap();
+      await toggle.check();
+      await switchTab(page,'tasklist');
+      assert.equal((await colors()).border,paper.border);
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  }
+});
+
+test('paper timeline uses a clock-aligned half-hour grid and reversible local preference',async()=>{
+  for(const scheme of ['light','dark']){
+    const {page,context,errors}=await open(390,740,true,scheme,[]);
+    try {
+      assert.equal(await page.locator('html').getAttribute('data-planner-timeline'),'paper');
+      await switchTab(page,'settings');
+      // A non-whole-hour start is important: the rules must not shift to :15 and :45.
+      await page.getByText('表示時間帯',{exact:true}).tap();
+      await page.locator('#calendarHourRangeStartHour').selectOption('7');
+      await page.locator('#calendarHourRangeStartMinute').selectOption('15');
+      await page.locator('#calendarHourRangeEndHour').selectOption('23');
+      const storageKey='todoStopwatch:calendarHourRange:v1';
+      const rangeBefore=await page.evaluate(key=>window.AppDataStorage.getItem(key),storageKey);
+      assert.deepEqual(JSON.parse(rangeBefore),{startMin:435,endMin:1380});
+      const checkGrid=async(tab,hoursId,gridId)=>{
+        await switchTab(page,tab);
+        const hour=page.locator(hoursId+' .cal-hour-label').first();
+        assert.equal(await hour.innerText(),'8');
+        assert.equal(await hour.getAttribute('datetime'),'08:00');
+        assert.equal(await hour.getAttribute('aria-label'),'8時');
+        assert.equal(await hour.evaluate(el=>el.style.top),'30px');
+        const grid=await page.locator(gridId).evaluate(el=>{
+          const cs=getComputedStyle(el);
+          return {image:cs.backgroundImage,size:cs.backgroundSize,position:cs.backgroundPositionY,repeat:cs.backgroundRepeat,color:cs.backgroundColor,height:el.style.height,offset:el.style.getPropertyValue('--calendar-time-offset')};
+        });
+        assert.equal(grid.color,scheme==='light'?'rgb(252, 250, 245)':'rgb(36, 37, 32)');
+        assert.equal(grid.size,'100% 40px');
+        assert.equal(grid.position,'-290px');
+        assert.equal(grid.offset,'-290px');
+        assert.equal(grid.height,'630px');
+        assert(grid.image.includes('20px') && grid.image.includes('21px'),grid.image);
+        assert.equal(grid.repeat,'repeat-y');
+      };
+      await checkGrid('daily','#calendarHours','#calendarWeekGrid');
+      assert.notEqual(await page.locator('#dailyNotesInput').evaluate(el=>getComputedStyle(el).backgroundImage),'none');
+      await checkGrid('weekly','#weeklyHours','#weeklyWeekGrid');
+      assert.equal(await page.locator('#weeklyWeekGrid .calendar-day-col').count(),7);
+
+      await switchTab(page,'settings');
+      const toggle=page.locator('#plannerTimelineToggle');
+      if(!await toggle.isVisible()) await page.getByText('表示設定',{exact:true}).tap();
+      await toggle.uncheck();
+      await switchTab(page,'daily');
+      assert.equal(await page.locator('html').getAttribute('data-planner-timeline'),'classic');
+      assert.equal(await page.locator('html').getAttribute('data-planner-colors'),'paper');
+      assert.equal(await page.locator('#calendarHours .cal-hour-label').first().innerText(),'8:00');
+      assert.equal(await page.locator('#calendarWeekGrid').evaluate(el=>getComputedStyle(el).backgroundSize),'100% 40px, 100% 960px');
+      assert.equal(await page.locator('#dailyNotesInput').evaluate(el=>getComputedStyle(el).backgroundImage),'none');
+      assert.equal(await page.evaluate(key=>window.AppDataStorage.getItem(key),storageKey),rangeBefore);
+      await page.reload();
+      await page.locator('.tab-daily.active').waitFor();
+      assert.equal(await page.locator('html').getAttribute('data-planner-timeline'),'classic');
+      await switchTab(page,'settings');
+      if(!await toggle.isVisible()) await page.getByText('表示設定',{exact:true}).tap();
+      await toggle.check();
+      await checkGrid('daily','#calendarHours','#calendarWeekGrid');
+      assert.equal(await page.evaluate(key=>window.AppDataStorage.getItem(key),storageKey),rangeBefore);
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  }
 });
