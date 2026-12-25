@@ -1247,3 +1247,94 @@ test('paper timeline uses a clock-aligned half-hour grid and reversible local pr
     }finally{await context.close();}
   }
 });
+
+test('period badges follow per-date timetable switches without altering the registered timetable', async()=>{
+  const {page,context,errors}=await open(390,844,true,'light',[]);
+  try {
+    const today=await todayInfo(page);
+    const todayIndex=(new Date(today.daily+'T12:00:00Z').getUTCDay()+6)%7;
+    const subject='時間割のテスト科目';
+    const timetableKey='todoStopwatch:timetable:v1';
+    const readTimetable=()=>page.evaluate(key=>window.AppDataStorage.getItem(key),timetableKey);
+    const assertAxis=async(prefix,show)=>{
+      const hours=page.locator(prefix==='calendar'?'#calendarHours':'#weeklyHours');
+      assert.equal(await hours.locator('.cal-hour-label').count(),24);
+      const periods=hours.locator('.cal-period-label:visible');
+      assert.equal(await periods.count(),show?11:0);
+    };
+    const setDaily=async(on)=>{
+      const menu=page.locator('#calendarMoreBtn');
+      const toggle=page.locator('#calendarTimetableToggleBtn');
+      if(!await toggle.isVisible()) await menu.tap();
+      if((await toggle.getAttribute('aria-pressed')==='true')!==on) await toggle.tap();
+      assert.equal(await toggle.getAttribute('aria-pressed'),String(on));
+      if(await toggle.isVisible()) await menu.tap();
+    };
+    const weekToggle=i=>page.locator('#weeklyWeekHeader .cdh-timetable-toggle').nth(i);
+
+    // Set one real timetable subject through the existing settings UI.
+    await switchTab(page,'settings');
+    await page.locator('summary.settings-section-title').filter({hasText:/^時間割$/}).tap();
+    const input=page.locator('#timetablePeriodList .timetable-subject-input').nth(1);
+    await input.fill(subject);
+    await input.press('Tab');
+    const saved=await readTimetable();
+    assert(saved.includes(subject));
+
+    await switchTab(page,'daily');
+    await assertAxis('calendar',false);
+    await setDaily(true);
+    await assertAxis('calendar',true);
+    assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').filter({hasText:subject}).count(),1);
+    await page.locator('#calendarNextBtn').tap();
+    await assertAxis('calendar',false);
+    await page.locator('#calendarPrevBtn').tap();
+    await assertAxis('calendar',true);
+    await page.reload();
+    await page.locator('.tab-daily.active').waitFor();
+    await assertAxis('calendar',true);
+
+    // In a weekly view, the shared hour gutter stays visible while any
+    // day in this week is on, but not in a different, all-off week.
+    await switchTab(page,'weekly');
+    await assertAxis('weekly',true);
+    assert.equal(await weekToggle(todayIndex).getAttribute('aria-pressed'),'true');
+    await page.locator('#weeklyNextBtn').tap();
+    await assertAxis('weekly',false);
+    await page.locator('#weeklyPrevBtn').tap();
+    await assertAxis('weekly',true);
+    const otherIndex=(todayIndex+1)%7;
+    await weekToggle(otherIndex).tap();
+    await weekToggle(todayIndex).tap();
+    await assertAxis('weekly',true);
+    await weekToggle(otherIndex).tap();
+    await assertAxis('weekly',false);
+    assert.equal(await readTimetable(),saved);
+
+    await switchTab(page,'daily');
+    await assertAxis('calendar',false);
+    assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').filter({hasText:subject}).count(),0);
+    await setDaily(true);
+    await assertAxis('calendar',true);
+    assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').filter({hasText:subject}).count(),1);
+
+    // The existing global setting remains an additional opt-out, and the
+    // classic timeline follows the same date-based rule as paper mode.
+    await switchTab(page,'settings');
+    await page.getByText('時限表示',{exact:true}).tap();
+    await page.locator('#periodEnabledToggle').uncheck();
+    await switchTab(page,'daily');
+    await assertAxis('calendar',false);
+    await switchTab(page,'settings');
+    await page.locator('#periodEnabledToggle').check();
+    const timeline=page.locator('#plannerTimelineToggle');
+    if(!await timeline.isVisible()) await page.getByText('表示設定',{exact:true}).tap();
+    await timeline.uncheck();
+    await switchTab(page,'daily');
+    await assertAxis('calendar',true);
+    await setDaily(false);
+    await assertAxis('calendar',false);
+    assert.equal(await readTimetable(),saved);
+    assert.deepEqual(errors,[]);
+  } finally { await context.close(); }
+});
