@@ -1,11 +1,12 @@
 name: Singletask isolated draft verification
 
-# Only this non-production development branch triggers the check.
+# Only these non-production development branches trigger the check.
 # No deployment, production credentials, artifacts, or real account data.
 on:
   push:
     branches:
       - chatgpt/singletask-sync-safety
+      - chatgpt/singletask-calendar-task-toggle
 
 permissions:
   contents: read

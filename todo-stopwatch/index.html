@@ -207,7 +207,7 @@
           <div class="calendar-unplanned" id="monthlyUnplannedBox">
             <span class="calendar-unplanned-title">いつか</span>
             <div class="calendar-unplanned-list" id="monthlyUnplannedList"></div>
-            <button type="button" class="someday-expand-all-btn" id="monthlySomedayExpandAllBtn">全展開</button>
+            <button type="button" class="someday-expand-all-btn" id="monthlySomedayExpandAllBtn">すべて展開</button>
             <button type="button" class="calendar-someday-add" id="monthlySomedayAddBtn" aria-label="いつかを追加">＋</button>
           </div>
           <div class="someday-tree" id="monthlySomedayTree" hidden></div>
@@ -230,7 +230,7 @@
         </div>
       </section>
       <section class="page">
-        <div class="calendar">
+        <div class="calendar task-trays-hidden" id="weeklyCalendarView">
           <div class="calendar-header">
             <div class="calendar-header-nav">
               <button id="weeklyPrevBtn" class="calendar-nav-btn" type="button" aria-label="前の週">&#8249;</button>
@@ -239,6 +239,7 @@
               <button type="button" class="calendar-today-btn" id="weeklyTodayBtn" aria-label="今週に戻る">今日</button>
             </div>
             <div class="calendar-header-toggles">
+              <button type="button" class="timetable-toggle-btn box-toggle-btn task-visibility-btn" id="weeklyTaskVisibilityBtn" aria-pressed="false" title="予定以外のタスク欄の表示切替">タスク OFF</button>
               <button type="button" class="timetable-toggle-btn box-toggle-btn" id="weeklyUnscheduledToggleBtn" title="当日中欄の表示切替">当日中</button>
               <button type="button" class="timetable-toggle-btn box-toggle-btn" id="weeklyThisWeekToggleBtn" title="今週中欄の表示切替">今週中</button>
               <button type="button" class="timetable-toggle-btn box-toggle-btn" id="weeklySomedayToggleBtn" title="いつか欄の表示切替">いつか</button>
@@ -260,7 +261,7 @@
           <div class="calendar-unplanned" id="weeklyThisWeekBox">
             <span class="calendar-unplanned-title">今週中</span>
             <div class="calendar-unplanned-list" id="weeklyThisWeekList"></div>
-            <button type="button" class="someday-expand-all-btn" id="weeklyThisWeekExpandAllBtn">全展開</button>
+            <button type="button" class="someday-expand-all-btn" id="weeklyThisWeekExpandAllBtn">すべて展開</button>
             <button type="button" class="calendar-someday-add" id="weeklyThisWeekAddBtn" aria-label="今週中のタスクを追加">＋</button>
           </div>
           <div class="cal-thisweek-drilldown" id="weeklyThisWeekDrilldown" hidden>
@@ -271,7 +272,7 @@
             <span class="calendar-unplanned-title">いつか</span>
             <div class="calendar-unplanned-list" id="weeklyUnplannedList"></div>
             <div class="someday-tree" id="weeklySomedayTree" hidden></div>
-            <button type="button" class="someday-expand-all-btn" id="weeklySomedayExpandAllBtn">全展開</button>
+            <button type="button" class="someday-expand-all-btn" id="weeklySomedayExpandAllBtn">すべて展開</button>
             <button type="button" class="calendar-someday-add" id="weeklySomedayAddBtn" aria-label="いつかを追加">＋</button>
           </div>
           <div class="someday-branch" id="weeklySubtaskConnector" hidden></div>
@@ -294,7 +295,7 @@
         </div>
       </section>
       <section class="page">
-        <div class="calendar">
+        <div class="calendar task-trays-hidden" id="calendarCalendarView">
           <div class="calendar-header">
             <div class="calendar-header-nav">
               <button id="calendarPrevBtn" class="calendar-nav-btn" type="button" aria-label="前の日">&#8249;</button>
@@ -303,6 +304,7 @@
               <button type="button" class="calendar-today-btn" id="calendarTodayBtn" aria-label="今日に戻る">今日</button>
             </div>
             <div class="calendar-header-toggles">
+              <button type="button" class="timetable-toggle-btn box-toggle-btn task-visibility-btn" id="calendarTaskVisibilityBtn" aria-pressed="false" title="予定以外のタスク欄の表示切替">タスク OFF</button>
               <button type="button" class="timetable-toggle-btn" id="calendarTimetableToggleBtn" title="時間割の表示切替">時間割</button>
               <button type="button" class="timetable-toggle-btn box-toggle-btn" id="calendarThisWeekToggleBtn" title="今週中欄の表示切替">今週中</button>
               <button type="button" class="timetable-toggle-btn box-toggle-btn" id="calendarSomedayToggleBtn" title="いつか欄の表示切替">いつか</button>
@@ -337,7 +339,7 @@
           <div class="calendar-unplanned" id="calendarThisWeekBox">
             <span class="calendar-unplanned-title">今週中</span>
             <div class="calendar-unplanned-list" id="calendarThisWeekList"></div>
-            <button type="button" class="someday-expand-all-btn" id="calendarThisWeekExpandAllBtn">全展開</button>
+            <button type="button" class="someday-expand-all-btn" id="calendarThisWeekExpandAllBtn">すべて展開</button>
             <button type="button" class="calendar-someday-add" id="calendarThisWeekAddBtn" aria-label="今週中のタスクを追加">＋</button>
           </div>
           <div class="cal-thisweek-drilldown" id="calendarThisWeekDrilldown" hidden>
@@ -348,7 +350,7 @@
             <span class="calendar-unplanned-title">いつか</span>
             <div class="calendar-unplanned-list" id="calendarUnplannedList"></div>
             <div class="someday-tree" id="calendarSomedayTree" hidden></div>
-            <button type="button" class="someday-expand-all-btn" id="calendarSomedayExpandAllBtn">全展開</button>
+            <button type="button" class="someday-expand-all-btn" id="calendarSomedayExpandAllBtn">すべて展開</button>
             <button type="button" class="calendar-someday-add" id="calendarSomedayAddBtn" aria-label="いつかを追加">＋</button>
           </div>
           <div class="someday-branch" id="calendarSubtaskConnector" hidden></div>

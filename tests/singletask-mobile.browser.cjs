@@ -168,7 +168,8 @@ test('a single parent on month/week/day can close its expanded children by tappi
   const {page,context,errors}=await open(390,844,true);
   try{
     for(const [tab,prefix] of [['monthly','monthly'],['weekly','weekly'],['daily','calendar']]){
-      await page.locator('.tab-'+tab).tap();
+      await switchTab(page,tab);
+      if(tab!=='monthly') await page.locator('#'+prefix+'TaskVisibilityBtn').tap();
       const root=page.locator('#'+prefix+'UnplannedList [data-someday-id="r"]');
       const children=page.locator('#'+prefix+'SubtaskBox');
       await root.tap();
@@ -207,6 +208,7 @@ test('Today returns only the active date range; compact headers fit 320px',async
     const today=await todayInfo(page);
     for (const [tab,prefix,key] of [['monthly','monthly','month'],['weekly','weekly','weekly'],['daily','calendar','daily']]) {
       await switchTab(page,tab);
+      if(tab!=='monthly') await page.locator('#'+prefix+'TaskVisibilityBtn').tap();
       const before=await readView(page);
       const header=page.locator('#pagesTrack > .page:not([inert]) .calendar-header');
       const sizes=await header.locator('button').evaluateAll(els=>els.map(e=>{
@@ -969,6 +971,94 @@ test('support page is reachable from Settings, privacy notice and account-safety
     });
     await page.locator('#accountGate a[href="./support.html"]').tap();
     await page.waitForURL('**/support.html');
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
+test('day and week task toggles reclaim vertical space, keep data local and preserve real calendar drag/drop',async()=>{
+  const {page,context,errors}=await open(390,844,true);
+  try {
+    const getHeight=prefix=>page.locator('#'+prefix+'WeekBody').evaluate(e=>e.clientHeight);
+    const tasksBefore=await page.evaluate(()=>window.AppDataStorage.getItem('todoStopwatch:someday:v1'));
+    for (const [tab,prefix] of [['daily','calendar'],['weekly','weekly']]) {
+      await switchTab(page,tab);
+      const button=page.locator('#'+prefix+'TaskVisibilityBtn');
+      const box=page.locator('#'+prefix+'UnplannedBox');
+      assert.equal(await button.textContent(),'タスク OFF');
+      assert.equal(await box.isVisible(),false);
+      assert.equal(await page.locator('#'+prefix+'UnscheduledRow').isVisible(),false);
+      const off=await getHeight(prefix);
+      await button.tap();
+      await box.waitFor({state:'visible'});
+      assert.equal(await button.getAttribute('aria-pressed'),'true');
+      assert(off-await getHeight(prefix)>=50,tab+' did not reclaim at least 50px');
+      const root=page.locator('#'+prefix+'UnplannedList [data-someday-id="r"]');
+      await root.tap();
+      await page.locator('#'+prefix+'SubtaskBox').waitFor();
+      const expand=page.locator('#'+prefix+'SomedayExpandAllBtn');
+      await expand.tap();
+      assert.equal(await expand.textContent(),'すべて閉じる');
+      assert.equal(await page.locator('#'+prefix+'SomedayTree [data-someday-id]').count(),family.length);
+      await expand.tap();
+      assert.equal(await expand.textContent(),'すべて展開');
+      assert.equal(await page.locator('#'+prefix+'SubtaskBox').isVisible(),false);
+      assert.equal(await page.locator('#'+prefix+'SomedayTree').isVisible(),false);
+      await button.tap();
+      assert.equal(await box.isVisible(),false);
+      assert.equal(await getHeight(prefix),off);
+    }
+    assert.equal(await page.evaluate(()=>window.AppDataStorage.getItem('todoStopwatch:someday:v1')),tasksBefore);
+    await switchTab(page,'daily');
+    await page.locator('#calendarTaskVisibilityBtn').tap();
+    await page.reload();
+    await page.locator('.tab-daily.active').waitFor();
+    assert.equal(await page.locator('#calendarTaskVisibilityBtn').textContent(),'タスク ON');
+    assert.equal(await page.locator('#weeklyTaskVisibilityBtn').textContent(),'タスク OFF');
+    const source=page.locator('#calendarUnplannedList [data-someday-id="r"]');
+    await source.waitFor();
+    const r=await source.boundingBox();
+    const dest=await page.locator('#calendarWeekBody').boundingBox();
+    const target=await page.locator('#calendarWeekGrid .calendar-day-col').boundingBox();
+    const x=target.x+target.width/2, y=dest.y+Math.min(90,dest.height/2);
+    await page.mouse.move(r.x+r.width/2,r.y+r.height/2);
+    await page.mouse.down();
+    await page.mouse.move(r.x+r.width/2,y,{steps:8});
+    await page.mouse.move(x,y,{steps:8});
+    await page.mouse.up();
+    await page.locator('#calendarWeekGrid .cal-plan-block').waitFor();
+    assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').count(),1);
+    await page.locator('#calendarTaskVisibilityBtn').tap();
+    assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block').count(),1);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
+test('expand and collapse weekly tree changes only that category, closing earlier individual drilldown',async()=>{
+  const {page,context,errors}=await open(390,844,true);
+  try{
+    const {weekly}=await todayInfo(page);
+    await page.evaluate(week=>{
+      window.AppDataStorage.setItem('todoStopwatch:thisWeekTasks:v1',JSON.stringify({
+        [week]:[{label:'今週の親',memo:'',children:[
+          {id:'week-a',label:'今週の子',parentId:null},
+          {id:'week-aa',label:'今週の孫',parentId:'week-a'}
+        ]},{label:'今週の単独',memo:''}]
+      }));
+    },weekly);
+    await page.reload();
+    await switchTab(page,'weekly');
+    await page.locator('#weeklyTaskVisibilityBtn').tap();
+    await page.locator('#weeklyThisWeekList').getByText('今週の親',{exact:true}).tap();
+    await page.locator('#weeklyThisWeekDrilldown').waitFor();
+    const expand=page.locator('#weeklyThisWeekExpandAllBtn');
+    await expand.tap();
+    assert.equal(await expand.textContent(),'すべて閉じる');
+    assert.equal(await page.locator('#weeklyUnplannedBox').isVisible(),true);
+    await page.locator('#weeklyThisWeekList').getByText('今週の孫',{exact:true}).waitFor();
+    await expand.tap();
+    assert.equal(await expand.textContent(),'すべて展開');
+    assert.equal(await page.locator('#weeklyThisWeekDrilldown').isVisible(),false);
+    assert.equal(await page.locator('#weeklyThisWeekList').getByText('今週の孫',{exact:true}).count(),0);
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 });

@@ -4478,3 +4478,26 @@ body.account-gated #printArea {
 .beginner-guide-timer-demo .beginner-guide-log-demo { padding:4px; margin:0 0 8px; border:0; }
 .beginner-guide-timer-demo .beginner-guide-log-demo strong { white-space:nowrap; }
 .beginner-guide-timer-demo .beginner-guide-log-demo button { min-width:66px; }
+
+/* 日・週のタスク表示スイッチ。DOMを残すので再描画やドラッグ処理の
+   データには影響せず、非表示の行はflexレイアウトから完全に除外される。 */
+.calendar.task-trays-hidden .calendar-unplanned,
+.calendar.task-trays-hidden .unscheduled-week-row,
+.calendar.task-trays-hidden .cal-thisweek-drilldown,
+.calendar.task-trays-hidden .someday-branch,
+.calendar.task-trays-hidden .box-toggle-btn:not(.task-visibility-btn) {
+  display: none !important;
+}
+/* 個別設定や予定編集で親欄を隠した時、子孫だけが取り残されない。 */
+.calendar #weeklyThisWeekBox[hidden] + .cal-thisweek-drilldown,
+.calendar #calendarThisWeekBox[hidden] + .cal-thisweek-drilldown,
+.calendar #weeklyUnplannedBox[hidden] ~ :is(.calendar-subtask-row, .someday-branch),
+.calendar #calendarUnplannedBox[hidden] ~ :is(.calendar-subtask-row, .someday-branch),
+.someday-expand-all-btn[hidden] {
+  display: none !important;
+}
+/* 両方を全展開しても時間軸の領域を残す。長いツリーは欄内で閲覧する。 */
+.calendar .calendar-unplanned.grouped > :is(.someday-tree, .calendar-unplanned-list.grouped) {
+  max-height: min(21vh, 180px);
+  overflow-y: auto;
+}
