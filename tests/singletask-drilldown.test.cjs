@@ -134,15 +134,15 @@ test('long press placement keeps an exact 30-minute duration, snaps in both dire
   const dayCol={getBoundingClientRect:()=>({top:100})};
   const y=min=>100+(min-calendarHourRange.startMin)*40/60;
   const sandbox={
-    calendarHourRange,PLAN_DEFAULT_MIN:30,pxToDayMin:px=>px*60/40+calendarHourRange.startMin,
+    calendarHourRange,CAL_DAYS:1,PLAN_DEFAULT_MIN:30,pxToDayMin:px=>px*60/40+calendarHourRange.startMin,
     vibrate:()=>{},formatMinHM:min=>String(min),
     showDragPreview:(col,label,start,duration)=>previews.push([start,duration]),
     clearDragPreview:()=>{},finalizePlanRangeDraw:(date,start,end)=>saved.push([date,start,end]),
     document:{addEventListener:(kind,fn)=>listeners.set(kind,fn),removeEventListener:kind=>listeners.delete(kind)}
   };
   vm.runInNewContext(section('  let planDrawCtx = null;', '  function finalizePlanRangeDraw('),sandbox);
-  const move=min=>listeners.get('pointermove')({clientY:y(min),preventDefault(){}});
-  sandbox.startPlanRangeDraw(dayCol,'2026-12-25',y(600));
+  const move=min=>listeners.get('pointermove')({clientX:20,clientY:y(min),preventDefault(){}});
+  sandbox.startPlanRangeDraw(dayCol,'2026-12-25',20,y(600));
   assert.deepEqual(previews.at(-1),[600,30]);
   move(585);assert.deepEqual(previews.at(-1),[585,30]);
   move(615);assert.deepEqual(previews.at(-1),[615,30]);
@@ -151,9 +151,59 @@ test('long press placement keeps an exact 30-minute duration, snaps in both dire
   move(1380);assert.deepEqual(previews.at(-1),[1350,30]);
   listeners.get('pointerup')({type:'pointerup'});
   assert.deepEqual(saved,[['2026-12-25',1350,1380]]);
-  sandbox.startPlanRangeDraw(dayCol,'2026-12-25',y(720));
+  sandbox.startPlanRangeDraw(dayCol,'2026-12-25',20,y(720));
   move(700);
   listeners.get('pointercancel')({type:'pointercancel'});
+  assert.equal(saved.length,1);
+  assert.equal(listeners.size,0);
+});
+
+test('weekly placement moves across day boundaries without changing duration; the floating date/time stays visible and is cleared',()=>{
+  const dates=Array.from({length:7},(_,i)=>'2026-12-'+(21+i));
+  const columns=dates.map((date,i)=>({dataset:{date},isConnected:true,getBoundingClientRect:()=>({top:100,left:20+i*40,right:60+i*40})}));
+  for(const col of columns)col.parentElement={querySelectorAll:()=>columns};
+  const previews=[],saved=[],listeners=new Map(),vibrations=[];
+  const bubble={hidden:true,style:{},getBoundingClientRect:()=>({width:136,height:48})};
+  const fields={planDrawReadout:bubble,planDrawReadoutDate:{textContent:''},planDrawReadoutTime:{textContent:''}};
+  const y=min=>100+min*40/60;
+  const sandbox={
+    calendarHourRange:{startMin:0,endMin:1440},CAL_DAYS:7,PLAN_DEFAULT_MIN:30,
+    pxToDayMin:px=>px*60/40,vibrate:ms=>vibrations.push(ms),
+    formatDateLabel:date=>date,formatMinHM:min=>String(min),
+    showDragPreview:(col,label,start,duration)=>previews.push([col.dataset.date,start,duration]),
+    clearDragPreview:()=>{},finalizePlanRangeDraw:(date,start,end)=>saved.push([date,start,end]),
+    document:{getElementById:id=>fields[id],addEventListener:(kind,fn)=>listeners.set(kind,fn),removeEventListener:kind=>listeners.delete(kind)},
+    window:{innerWidth:320,innerHeight:650}
+  };
+  vm.runInNewContext(section('  let planDrawCtx = null;', '  function finalizePlanRangeDraw('),sandbox);
+  const move=(x,min)=>listeners.get('pointermove')({clientX:x,clientY:y(min),preventDefault(){}});
+  sandbox.startPlanRangeDraw(columns[2],dates[2],120,y(480));
+  assert.equal(bubble.hidden,false);
+  assert.deepEqual(previews.at(-1),[dates[2],480,30]);
+  assert.equal(fields.planDrawReadoutDate.textContent,dates[2]);
+  assert.equal(fields.planDrawReadoutTime.textContent,'480〜510');
+  move(240,480);
+  assert.deepEqual(previews.at(-1),[dates[5],480,30]);
+  assert.equal(vibrations.at(-1),16);
+  move(0,465);
+  assert.deepEqual(previews.at(-1),[dates[0],465,30]);
+  assert.equal(bubble.style.left,'8px');
+  move(320,500);
+  assert.deepEqual(previews.at(-1),[dates[6],500,30]);
+  assert.equal(bubble.style.left,'176px');
+  assert.equal(fields.planDrawReadoutDate.textContent,dates[6]);
+  assert.equal(fields.planDrawReadoutTime.textContent,'500〜530');
+  assert.equal(parseFloat(bubble.style.top)+48,y(500)-48);
+  listeners.get('pointerup')({type:'pointerup'});
+  assert.deepEqual(saved,[[dates[6],500,530]]);
+  assert.equal(bubble.hidden,true);
+  assert.equal(listeners.size,0);
+  sandbox.startPlanRangeDraw(columns[0],dates[0],40,y(0));
+  assert.equal(bubble.hidden,false);
+  assert.equal(bubble.style.top,'148px'); // near the top, flip below the finger
+  move(200,30);
+  listeners.get('pointercancel')({type:'pointercancel'});
+  assert.equal(bubble.hidden,true);
   assert.equal(saved.length,1);
   assert.equal(listeners.size,0);
 });

@@ -260,7 +260,7 @@
               </div>
             </div>
           </div>
-          <p class="calendar-empty-hint weekly-empty-hint" id="weeklyEmptyHint" hidden><span>長押しして30分枠を移動・指を離して予定を作成</span><button type="button" class="calendar-hint-close" aria-label="予定作成のヒントを閉じる">×</button></p>
+          <p class="calendar-empty-hint weekly-empty-hint" id="weeklyEmptyHint" hidden><span>長押しして曜日・時間を選択・指を離して予定を作成</span><button type="button" class="calendar-hint-close" aria-label="予定作成のヒントを閉じる">×</button></p>
           <div class="calendar-week-header" id="weeklyWeekHeader"></div>
           <div class="calendar-week-body-wrap">
             <div class="calendar-week-body" id="weeklyWeekBody">
@@ -620,6 +620,12 @@
      (renderPrintDay/renderPrintWeek参照)。画面表示中は常に非表示。 -->
 <style id="printPageStyle"></style>
 <div id="printArea"></div>
+
+<!-- Floating weekly placement readout: outside the clipped, swipeable grid. -->
+<div id="planDrawReadout" class="plan-draw-readout" aria-hidden="true" hidden>
+  <div id="planDrawReadoutDate" class="plan-draw-readout-date"></div>
+  <div id="planDrawReadoutTime" class="plan-draw-readout-time"></div>
+</div>
 
 <!-- Keep the new-plan editor outside the transformed swipeable pages. -->
 <div id="quickPlanNameDismiss" class="quick-plan-name-dismiss" aria-hidden="true" hidden></div>

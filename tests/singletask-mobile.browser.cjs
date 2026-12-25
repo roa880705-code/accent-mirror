@@ -1378,6 +1378,7 @@ test('new plans track either direction as a 30-minute frame; name and both edges
     assert.equal(await page.evaluate(({x,y})=>document.elementFromPoint(x,y)?.classList.contains('calendar-day-col'),point),true);
     await hold(point,'calendar');
     assert.equal(await preview('calendar').innerText(),'10:00〜10:30');
+    assert.equal(await page.locator('#planDrawReadout').isVisible(),false);
     assert.equal(await preview('calendar').evaluate(e=>e.style.height),'20px');
     await page.mouse.move(point.x,point.y-15*point.perMin,{steps:5});
     assert.equal(await preview('calendar').innerText(),'09:45〜10:15');
@@ -1423,24 +1424,97 @@ test('new plans track either direction as a 30-minute frame; name and both edges
     await switchTab(page,'weekly');
     const todayIndex=(new Date(today.daily+'T12:00:00Z').getUTCDay()+6)%7;
     const otherIndex=(todayIndex+1)%7;
-    const otherDate=await page.locator('#weeklyWeekGrid .calendar-day-col').nth(otherIndex).getAttribute('data-date');
+    const cols=page.locator('#weeklyWeekGrid .calendar-day-col');
+    const destIndex=(todayIndex+2)%7;
+    const otherDate=await cols.nth(otherIndex).getAttribute('data-date');
+    const destDate=await cols.nth(destIndex).getAttribute('data-date');
+    const dateLabel=date=>{const d=new Date(date+'T12:00:00Z');return (d.getUTCMonth()+1)+'/'+d.getUTCDate()+'('+['日','月','火','水','木','金','土'][d.getUTCDay()]+')';};
     const weekPoint=await position('weekly',otherIndex,720);
+    const destPoint=await position('weekly',destIndex,720);
+    const floating=page.locator('#planDrawReadout');
+    const readoutAt=async(date,time,point)=>{
+      assert.equal(await page.locator('#planDrawReadoutDate').textContent(),dateLabel(date));
+      assert.equal(await page.locator('#planDrawReadoutTime').textContent(),time);
+      assert.equal(await preview('weekly').evaluate(e=>e.parentElement.dataset.date),date);
+      assert.equal(await floating.evaluate((e,p)=>{
+        const r=e.getBoundingClientRect(),v=window.visualViewport;
+        return r.left>=v.offsetLeft&&r.right<=v.offsetLeft+v.width+1&&r.top>=v.offsetTop&&r.bottom<=v.offsetTop+v.height+1&&
+          (r.bottom<=p.y-40||r.top>=p.y+40)&&getComputedStyle(e).pointerEvents==='none';
+      },point),true);
+    };
     await hold(weekPoint,'weekly');
-    await page.mouse.move(weekPoint.x,weekPoint.y+10*weekPoint.perMin);
+    await floating.waitFor({state:'visible'});
+    await readoutAt(otherDate,'12:00〜12:30',weekPoint);
+    await page.mouse.move(destPoint.x,weekPoint.y,{steps:5});
+    await readoutAt(destDate,'12:00〜12:30',destPoint);
+    await page.mouse.move(weekPoint.x,weekPoint.y+10*weekPoint.perMin,{steps:5});
+    await readoutAt(otherDate,'12:10〜12:40',{...weekPoint,y:weekPoint.y+10*weekPoint.perMin});
     await page.evaluate(()=>document.dispatchEvent(new PointerEvent('pointercancel',{bubbles:true})));
     await page.mouse.up();
+    await floating.waitFor({state:'hidden'});
     assert.equal((await readPlans())[otherDate],undefined);
+    assert.equal((await readPlans())[destDate],undefined);
     await hold(weekPoint,'weekly');
-    await page.mouse.move(weekPoint.x,weekPoint.y-10*weekPoint.perMin,{steps:4});
+    await page.mouse.move(destPoint.x,weekPoint.y-10*weekPoint.perMin,{steps:6});
+    await readoutAt(destDate,'11:50〜12:20',{...destPoint,y:weekPoint.y-10*weekPoint.perMin});
     assert.equal(await preview('weekly').innerText(),'11:50〜12:20');
     await page.mouse.up();
+    await floating.waitFor({state:'hidden'});
     await name.waitFor({state:'visible'});
     assert.equal(await page.locator('#weeklyDetail').isVisible(),false);
-    assert.equal(await page.locator('#quickPlanNameTime').textContent(),'11:50〜12:20');
-    assert.deepEqual(await range(otherDate),[710,740,'予定']);
+    assert.equal(await page.locator('#quickPlanNameTime').textContent(),dateLabel(destDate)+'　11:50〜12:20');
+    assert.equal((await readPlans())[otherDate],undefined);
+    assert.deepEqual(await range(destDate),[710,740,'予定']);
     await page.locator('#quickPlanNameDone').tap();
     await page.locator('#quickPlanName').waitFor({state:'hidden'});
-    assert.deepEqual(await range(otherDate),[710,740,'予定']);
+    assert.deepEqual(await range(destDate),[710,740,'予定']);
     assert.deepEqual(errors,[]);
+  } finally { await context.close(); }
+});
+
+test('weekly finger gesture keeps the readout visible at both edges on a narrow touch screen', async()=>{
+  const {page,context,errors}=await open(320,650,true,'dark',[]);
+  try {
+    await switchTab(page,'weekly');
+    const cdp=await context.newCDPSession(page);
+    const points=await page.evaluate(()=>{
+      const body=document.getElementById('weeklyWeekBody');
+      body.scrollTop=360;
+      const cols=[...document.querySelectorAll('#weeklyWeekGrid .calendar-day-col')];
+      const a=cols[0].getBoundingClientRect(), b=cols.at(-1).getBoundingClientRect();
+      const y=Math.max(body.getBoundingClientRect().top+12,a.top+12);
+      return {a:{x:Math.round(a.left+a.width/2),y:Math.round(y)},b:{x:Math.round(b.left+b.width/2),y:Math.round(y)},
+        first:cols[0].dataset.date,last:cols.at(-1).dataset.date};
+    });
+    const touch=(type,point)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:point?[point]:[]});
+    const floating=page.locator('#planDrawReadout');
+    const assertReadout=async(point)=>{
+      await floating.waitFor({state:'visible'});
+      assert.equal(await floating.evaluate((e,p)=>{
+        const r=e.getBoundingClientRect(),v=window.visualViewport;
+        return r.left>=v.offsetLeft+7&&r.right<=v.offsetLeft+v.width-7&&r.top>=v.offsetTop&&r.bottom<=v.offsetTop+v.height&&
+          (r.bottom<=p.y-40||r.top>=p.y+40)&&getComputedStyle(e).pointerEvents==='none';
+      },point),true);
+    };
+    await touch('touchStart',points.a);
+    await assertReadout(points.a);
+    const preview=page.locator('#weeklyWeekGrid .cal-plan-preview');
+    assert.equal(await preview.evaluate(e=>e.parentElement.dataset.date),points.first);
+    const firstTime=await page.locator('#planDrawReadoutTime').textContent();
+    await touch('touchMove',points.b);
+    await page.waitForFunction(date=>document.querySelector('#weeklyWeekGrid .cal-plan-preview')?.parentElement.dataset.date===date,points.last);
+    await assertReadout(points.b);
+    assert.equal(await page.locator('#planDrawReadoutTime').textContent(),firstTime);
+    await touch('touchEnd');
+    await floating.waitFor({state:'hidden'});
+    await page.locator('#quickPlanNameInput').waitFor({state:'visible'});
+    assert.equal(await page.locator('#quickPlanNameInput').evaluate(e=>e===document.activeElement),true);
+    await page.locator('#quickPlanNameDone').tap();
+    const saved=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1')));
+    assert.equal(saved[points.first],undefined);
+    assert.equal(saved[points.last].length,1);
+    assert.equal(saved[points.last][0].endMin-saved[points.last][0].startMin,30);
+    assert.deepEqual(errors,[]);
+    await cdp.detach();
   } finally { await context.close(); }
 });

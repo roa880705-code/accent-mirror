@@ -4380,7 +4380,7 @@
       timer = null;
       cleanup();
       activeDayPress = null;
-      startPlanRangeDraw(dayCol, dateStr, startY);
+      startPlanRangeDraw(dayCol, dateStr, startX, startY);
     }, PLAN_LONGPRESS_MS);
   }
 
@@ -4397,12 +4397,58 @@
       Math.min(calendarHourRange.endMin - PLAN_DEFAULT_MIN, snapped));
   }
 
-  function startPlanRangeDraw(dayCol, dateStr, startClientY) {
+  // Weekly placement follows the actual column under the finger. Clamp at
+  // the two outer days, never trigger navigation to another week mid-drag.
+  function planDrawColumnAtX(columns, clientX) {
+    for (const col of columns) {
+      if (clientX < col.getBoundingClientRect().right) return col;
+    }
+    return columns[columns.length - 1];
+  }
+
+  // A separate, full-size readout stays above the finger even when the
+  // 30-minute block is entirely hidden by it. It lives outside the
+  // transformed page track, so neither the grid nor its scroller clips it.
+  function showPlanDrawReadout(ctx, clientX, clientY) {
+    const readout = document.getElementById("planDrawReadout");
+    const date = document.getElementById("planDrawReadoutDate");
+    const time = document.getElementById("planDrawReadoutTime");
+    const dateText = formatDateLabel(ctx.dateStr);
+    const timeText = `${formatMinHM(ctx.startMin)}〜${formatMinHM(ctx.endMin)}`;
+    if (date.textContent !== dateText) date.textContent = dateText;
+    if (time.textContent !== timeText) time.textContent = timeText;
+    readout.hidden = false;
+    const viewport = window.visualViewport;
+    const left = viewport?.offsetLeft || 0;
+    const top = viewport?.offsetTop || 0;
+    const width = viewport?.width || window.innerWidth;
+    const height = viewport?.height || window.innerHeight;
+    const margin = 8;
+    const fingerGap = 48;
+    const rect = readout.getBoundingClientRect();
+    readout.style.left = `${Math.max(left + margin, Math.min(left + width - rect.width - margin, clientX - rect.width / 2))}px`;
+    const above = clientY - fingerGap - rect.height;
+    const below = clientY + fingerGap;
+    // Near the upper edge there isn't enough room above the finger; flip
+    // underneath rather than clipping the date or time off the screen.
+    const preferredTop = above >= top + margin ? above : below;
+    readout.style.top = `${Math.max(top + margin, Math.min(top + height - rect.height - margin, preferredTop))}px`;
+  }
+
+  function clearPlanDrawReadout() {
+    document.getElementById("planDrawReadout").hidden = true;
+  }
+
+  function startPlanRangeDraw(dayCol, dateStr, startClientX, startClientY) {
     vibrate(20);
     const startMin = planStartAtPointer(dayCol, startClientY);
     planDrawCtx = {
       dayCol,
       dateStr,
+      // Daily remains precisely the same. Weekly can move freely across
+      // all seven columns once the long press has actually been armed.
+      columns: CAL_DAYS > 1 ? Array.from(dayCol.parentElement.querySelectorAll(".calendar-day-col")) : null,
+      startClientX,
       startClientY,
       startMin,
       endMin: startMin + PLAN_DEFAULT_MIN,
@@ -4410,6 +4456,7 @@
       lastVibrateMin: startMin,
     };
     showDragPreview(dayCol, `${formatMinHM(startMin)}〜${formatMinHM(planDrawCtx.endMin)}`, startMin, PLAN_DEFAULT_MIN);
+    if (planDrawCtx.columns) showPlanDrawReadout(planDrawCtx, startClientX, startClientY);
 
     document.addEventListener("pointermove", onPlanRangeDrawMove);
     document.addEventListener("pointerup", onPlanRangeDrawEnd);
@@ -4420,30 +4467,47 @@
     if (!planDrawCtx) return;
     e.preventDefault();
     const ctx = planDrawCtx;
-    // A 5-minute step is roughly 3 px in the compact timeline, so apply
-    // a smaller initial jitter threshold after the long press is armed.
-    if (!ctx.moved && Math.abs(e.clientY - ctx.startClientY) < 3) return;
+    // A background refresh can rebuild the grid during an active gesture.
+    // Never save a frame whose originating view is no longer connected.
+    if (ctx.dayCol.isConnected === false) {
+      onPlanRangeDrawEnd({ type: "pointercancel" });
+      return;
+    }
+    // A 5-minute step is roughly 3 px in the compact timeline. In weekly
+    // view, a purely horizontal movement must also activate placement.
+    const dy = e.clientY - ctx.startClientY;
+    const dx = e.clientX - ctx.startClientX;
+    if (!ctx.moved && (ctx.columns ? Math.hypot(dx, dy) : Math.abs(dy)) < 3) return;
     ctx.moved = true;
+    let dayChanged = false;
+    if (ctx.columns) {
+      const col = planDrawColumnAtX(ctx.columns, e.clientX);
+      dayChanged = col !== ctx.dayCol;
+      ctx.dayCol = col;
+      ctx.dateStr = col.dataset.date;
+    }
     const startMin = planStartAtPointer(ctx.dayCol, e.clientY);
     ctx.startMin = startMin;
     ctx.endMin = startMin + PLAN_DEFAULT_MIN;
-    if (startMin !== ctx.lastVibrateMin) {
-      vibrate(8);
+    if (dayChanged || startMin !== ctx.lastVibrateMin) {
+      vibrate(dayChanged ? 16 : 8);
       ctx.lastVibrateMin = startMin;
     }
     showDragPreview(ctx.dayCol, `${formatMinHM(startMin)}〜${formatMinHM(ctx.endMin)}`, startMin, PLAN_DEFAULT_MIN);
+    if (ctx.columns) showPlanDrawReadout(ctx, e.clientX, e.clientY);
   }
 
   function onPlanRangeDrawEnd(e) {
     if (!planDrawCtx) return;
-    const { dateStr, startMin, endMin } = planDrawCtx;
+    const { dateStr, startMin, endMin, dayCol, columns } = planDrawCtx;
     document.removeEventListener("pointermove", onPlanRangeDrawMove);
     document.removeEventListener("pointerup", onPlanRangeDrawEnd);
     document.removeEventListener("pointercancel", onPlanRangeDrawEnd);
     clearDragPreview();
+    if (columns) clearPlanDrawReadout();
     planDrawCtx = null;
     // A cancelled system gesture must not register an unintended plan.
-    if (e.type === "pointercancel") return;
+    if (e.type === "pointercancel" || dayCol.isConnected === false) return;
     vibrate(20);
     finalizePlanRangeDraw(dateStr, startMin, endMin);
   }
@@ -4539,7 +4603,8 @@
     finishQuickPlanName();
     quickPlanNameSession = { dateStr, planId: plan.id };
     quickPlanNameInput.value = "";
-    quickPlanNameTime.textContent = `${formatMinHM(plan.startMin)}〜${formatMinHM(plan.endMin)}`;
+    const datePrefix = CAL_DAYS > 1 ? `${formatDateLabel(dateStr)}　` : "";
+    quickPlanNameTime.textContent = `${datePrefix}${formatMinHM(plan.startMin)}〜${formatMinHM(plan.endMin)}`;
     quickPlanNameDismiss.hidden = false;
     quickPlanName.hidden = false;
     positionQuickPlanName(true);
