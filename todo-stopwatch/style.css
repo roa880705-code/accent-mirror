@@ -3273,7 +3273,8 @@ body {
   flex: 1;
   min-width: 0;
   font-family: inherit;
-  font-size: 0.8rem;
+  /* Prevent iOS Safari from zooming in when the new plan is focused. */
+  font-size: 16px;
   font-weight: 700;
   color: var(--ink);
   background: transparent;
