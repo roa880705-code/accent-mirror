@@ -20,6 +20,17 @@ let practiceViewMode = "story";
 let validationAuthenticated = false;
 let labBusy = false;
 let labRecordingPlan = null;
+let labConfiguredSetId = "";
+let labPatternId = null;
+let labSetLoadError = "";
+// These are the experimenter's intended conditions, never phonetic evidence.
+// They are copied to the validation log, not into /api/assess or voice generation.
+const LAB_GUIDED_PATTERNS = Object.freeze([
+  Object.freeze({id:"natural",label:"① 自然な発音（基準）",condition:"natural",target:"文全体",aspect:"baseline",intended:"文全体を自然に発音する。意図的な癖なし。",expected:"自然な日本語音声。"}),
+  Object.freeze({id:"me-weak-m",label:"② me の子音の弱化",condition:"single",target:"me の語頭 m",aspect:"consonant_weakness",intended:"me の語頭の m だけを弱く、不明瞭に発音する。ほかの部分は自然に保つ。",expected:"「私」の冒頭（わ）だけが不明瞭になる。"}),
+  Object.freeze({id:"me-long-vowel",label:"③ me の母音の引き伸ばし",condition:"single",target:"me の母音",aspect:"length",intended:"me の母音だけを通常の2〜3倍ほど長く伸ばす。他の単語や音程は自然に保つ。",expected:"「私」の「し」だけが伸びる。"})
+]);
+const LAB_GUIDED_VERSION = "could-me-v1";
 let labFeedback = {};
 let labMirrorSource = "not-generated";
 let labModelSource = "not-generated";
@@ -39,6 +50,101 @@ const comparisonAxes = {
 
 function isLabMode() { return practiceViewMode === "lab"; }
 function labSetList() { return contrastSets.filter(set => set.labOnly); }
+function guidedPatternsForSet(set) { return set?.id === "lab-could" ? LAB_GUIDED_PATTERNS : []; }
+function currentLabPattern() { return guidedPatternsForSet(currentSet()).find(p=>p.id===labPatternId) || null; }
+function labSetupLocked() { return labBusy || !!activeRecorder || !validationAuthenticated || (!!labRecordingPlan && !latestAttempt); }
+function setLabPickerOpen(open) {
+  $("labSetOptions").classList.toggle("hidden",!open);
+  $("labSetToggle").setAttribute("aria-expanded",String(open));
+}
+function chooseLabSentence(id) {
+  if (!isLabMode() || labSetupLocked() || !labSetList().some(set=>set.id===id)) return;
+  if (currentSet()?.id===id) { setLabPickerOpen(false); return; }
+  if (latestAttempt?.labPlan && !queueValidationSave()) return;
+  selectContrastSet(contrastSets.findIndex(set=>set.id===id));
+  setLabPickerOpen(false);
+}
+function renderLabSentencePicker() {
+  const sets=labSetList(), selected=sets.find(set=>set.id===currentSet()?.id);
+  const holder=$("labSetOptions");
+  const disabled=labSetupLocked();
+  // Native <select> was intermittently empty on iOS after rebuilding its
+  // options. Use ordinary buttons with a permanent text label instead.
+  $("labSetCurrent").textContent=selected?.text || (labSetLoadError ? "英文を読み込めませんでした" : "英文を読み込み中…");
+  $("labSetToggle").disabled=disabled || !sets.length;
+  $("labSetError").classList.toggle("hidden",!labSetLoadError);
+  $("labSetError").textContent=labSetLoadError;
+  if (holder.children.length!==sets.length || sets.some((s,i)=>holder.children[i]?.dataset.labSetId!==s.id)) {
+    holder.replaceChildren();
+    sets.forEach(set=>{
+      const button=document.createElement("button");
+      button.type="button";
+      button.className="lab-choice";
+      button.dataset.labSetId=set.id;
+      button.textContent=set.text+" ／ "+set.label;
+      button.onclick=()=>chooseLabSentence(set.id);
+      holder.appendChild(button);
+    });
+  }
+  Array.from(holder.children).forEach(button=>{
+    button.disabled=disabled;
+    button.setAttribute("aria-pressed",String(button.dataset.labSetId===selected?.id));
+  });
+  if(disabled || !sets.length) setLabPickerOpen(false);
+}
+function applyLabPattern(id) {
+  const preset=guidedPatternsForSet(currentSet()).find(p=>p.id===id);
+  labPatternId=preset?.id || null;
+  if(preset) {
+    $("labCondition").value=preset.condition;
+    $("labIntended").value=preset.intended;
+  }
+}
+function resetLabPatternSetup(set) {
+  labConfiguredSetId=set?.id || "";
+  $("labCondition").value="natural";
+  $("labIntended").value="";
+  applyLabPattern(guidedPatternsForSet(set)[0]?.id || null);
+}
+function chooseLabPattern(id) {
+  if(!isLabMode() || labSetupLocked() || !guidedPatternsForSet(currentSet()).length) return;
+  if(id!==null && !guidedPatternsForSet(currentSet()).some(p=>p.id===id)) return;
+  if(labPatternId===id) return;
+  if(latestAttempt?.labPlan && !queueValidationSave()) return;
+  if(latestAttempt || lastRecording) clearResult();
+  applyLabPattern(id);
+  renderLabControls();
+}
+function renderLabPatternControls() {
+  const presets=guidedPatternsForSet(currentSet()), selected=currentLabPattern();
+  $("labPatternSection").classList.toggle("hidden",!presets.length);
+  $("labManualFields").classList.toggle("hidden",!!selected);
+  $("labPresetDetails").classList.toggle("hidden",!selected);
+  $("labPresetInstruction").textContent=selected?.intended || "";
+  $("labPresetExpected").textContent=selected?.expected || "";
+  const holder=$("labPatternChoices");
+  const options=presets.length ? [...presets,{id:null,label:"自由設定"}] : [];
+  if(holder.children.length!==options.length || options.some((p,i)=>holder.children[i]?.dataset.labPatternId!==(p.id||"free"))) {
+    holder.replaceChildren();
+    options.forEach(p=>{
+      const button=document.createElement("button");
+      button.type="button";
+      button.className="lab-choice";
+      button.dataset.labPatternId=p.id || "free";
+      button.textContent=p.label;
+      button.onclick=()=>chooseLabPattern(p.id);
+      holder.appendChild(button);
+    });
+  }
+  const disabled=labSetupLocked();
+  Array.from(holder.children).forEach(button=>{
+    button.disabled=disabled;
+    button.setAttribute("aria-pressed",String(button.dataset.labPatternId===(selected?.id || "free")));
+  });
+  const index=presets.indexOf(selected);
+  $("labRepeatButton").textContent=selected ? "同じパターンでもう一度" : "同じ英文でもう一度";
+  $("labNextButton").textContent=index>=0 && index<presets.length-1 ? "次の検証パターンへ" : "次の英文へ";
+}
 function setMatchesMode(set, mode) {
   if (!set) return false;
   if (mode === "lab") return set.labOnly === true;
@@ -65,18 +171,24 @@ function renderLabControls() {
     if (el.id !== "backToHomeButton" && el.classList.contains("locked")) return;
     el.disabled = locked;
   });
-  ["labSetSelect","labRepeatButton","labNextButton","labCondition","labIntended"].forEach(id => {
+  ["labRepeatButton","labNextButton"].forEach(id => {
     $(id).disabled = locked || needAuth;
+  });
+  ["labCondition","labIntended"].forEach(id => {
+    $(id).disabled = labSetupLocked();
   });
   if (lab || wasLab) ["profileGender","profileAge","profileScene"].forEach(id => {
     $(id).disabled = locked || (lab && !!labRecordingPlan);
   });
   if (lab) {
-    $("recordLocalButton").disabled = !activeRecorder && (needAuth || locked);
-    $("azureButton").disabled = locked || needAuth || !lastRecording || !!latestAttempt;
-    $("mirrorVoiceButton").disabled = locked || needAuth || !latestAssessment;
-    $("modelVoiceButton").disabled = locked || needAuth;
-    $("modelMirrorVoiceButton").disabled = locked || needAuth;
+    renderLabSentencePicker();
+    renderLabPatternControls();
+    const hasSentence=labSetList().some(set=>set.id===currentSet()?.id);
+    $("recordLocalButton").disabled = !activeRecorder && (needAuth || locked || !hasSentence);
+    $("azureButton").disabled = locked || needAuth || !hasSentence || !lastRecording || !!latestAttempt;
+    $("mirrorVoiceButton").disabled = locked || needAuth || !hasSentence || !latestAssessment;
+    $("modelVoiceButton").disabled = locked || needAuth || !hasSentence;
+    $("modelMirrorVoiceButton").disabled = locked || needAuth || !hasSentence;
   } else if (wasLab && !locked) {
     ["recordLocalButton","azureButton","mirrorVoiceButton","modelVoiceButton","modelMirrorVoiceButton"].forEach(id => $(id).disabled = false);
   }
@@ -247,7 +359,9 @@ function resetLabFeedback() {
   if ($("labAttemptLabel")) $("labAttemptLabel").textContent = "録音・診断後に評価できます。";
 }
 function readLabPlan() {
+  const preset=currentLabPattern();
   return { condition:$("labCondition").value, intended:$("labIntended").value.trim(),
+    ...(preset ? { guidedPattern:{version:LAB_GUIDED_VERSION,id:preset.id,label:preset.label,target:preset.target,aspect:preset.aspect,expected:preset.expected} } : {}),
     setId:currentSet().id, focus:currentSet().label, profile:{...mirrorProfile} };
 }
 function updateLabFeedback() {
@@ -260,12 +374,20 @@ function setLabBusy(busy) { labBusy = busy; renderLabControls(); }
 function repeatLab(next = false) {
   if (!isLabMode() || labBusy || !validationAuthenticated) return;
   if (latestAttempt?.labPlan && !queueValidationSave()) return;
+  const presets=guidedPatternsForSet(currentSet()), presetIndex=presets.indexOf(currentLabPattern());
+  if (next && presetIndex>=0 && presetIndex<presets.length-1) {
+    clearResult();
+    applyLabPattern(presets[presetIndex+1].id);
+    renderLabControls();
+    $("labPatternSection").scrollIntoView({behavior:"smooth",block:"start"});
+    return;
+  }
   const sets = labSetList();
   const i = sets.findIndex(set => set.id === currentSet()?.id);
   const target = next ? sets[(i+1)%sets.length] : currentSet();
   if (target) selectContrastSet(contrastSets.indexOf(target));
-  if (next) { $("labCondition").value = "natural"; $("labIntended").value = ""; }
-  scrollToRecordSection();
+  if(next) $("labSetToggle").scrollIntoView({behavior:"smooth",block:"center"});
+  else scrollToRecordSection();
 }
 
 let mirrorProfile = {
@@ -798,7 +920,8 @@ function selectContrastSet(index) {
   selectedIndex = index;
   if (isLabMode()) {
     labRecordingPlan = null;
-    $("labSetSelect").value = currentSet().id;
+    if(labConfiguredSetId!==currentSet().id) resetLabPatternSetup(currentSet());
+    setLabPickerOpen(false);
   }
   renderContrastButtons();
   renderReference();
@@ -857,14 +980,7 @@ function renderContrastButtons() {
   renderPracticeModeTabs();
 
   if (isLabMode()) {
-    const select = $("labSetSelect");
-    select.replaceChildren();
-    labSetList().forEach(set => {
-      const option = document.createElement("option");
-      option.value = set.id; option.textContent = set.label + " — " + set.text;
-      select.appendChild(option);
-    });
-    select.value = currentSet()?.id || "";
+    renderLabSentencePicker();
   } else if (practiceViewMode === "story") {
     const storySets = contrastSets.filter((set) => set.stage);
     const stageNumbers = [...new Set(storySets.map((set) => set.stage))].sort((a, b) => a - b);
@@ -956,6 +1072,7 @@ async function loadContrastSets() {
   const body = await response.json();
   contrastSets = body.contrastSets || [];
   storyStages = body.storyStages || [];
+  labSetLoadError=labSetList().length ? "" : "検証英文が見つかりません。ページを再読み込みしてください。";
   setPracticeViewMode(practiceViewMode);
   renderHomeStage();
   renderSugorokuBoard();
@@ -1125,7 +1242,7 @@ function describeRecordingError(error) {
 async function localRecord() {
   const button = $("recordLocalButton");
   const lab = isLabMode();
-  if (lab && !activeRecorder && (!validationAuthenticated || labBusy)) return;
+  if (lab && !activeRecorder && (!validationAuthenticated || labBusy || !labSetList().some(set=>set.id===currentSet()?.id))) return;
   if (lab && !activeRecorder && latestAttempt?.labPlan && !queueValidationSave()) return;
   if (activeRecorder) {
     const recorder = activeRecorder;
@@ -2440,9 +2557,8 @@ $("startStoryModeButton").onclick = () => {
   showPracticeScreen();
 };
 $("startLabModeButton").onclick = () => { setPracticeViewMode("lab"); showPracticeScreen(); };
-$("labSetSelect").onchange = () => {
-  if (latestAttempt?.labPlan && !queueValidationSave()) { $("labSetSelect").value=currentSet().id; return; }
-  selectContrastSet(contrastSets.findIndex(set => set.id === $("labSetSelect").value));
+$("labSetToggle").onclick = () => {
+  if (!labSetupLocked()) setLabPickerOpen($("labSetToggle").getAttribute("aria-expanded")!=="true");
 };
 ["labDetection","labReproduction","labMissing","labNote"].forEach(id => $(id).addEventListener("input", updateLabFeedback));
 $("labRepeatButton").onclick = () => repeatLab();
@@ -2518,6 +2634,9 @@ async function importCorpusRecording() {
   const rate=view.getUint32(24,true), samples=new Float32Array((buffer.byteLength-44)/2);
   for(let i=0;i<samples.length;i++) samples[i]=view.getInt16(44+i*2,true)/32768;
   clearResult();
+  // Imported corpus recordings retain their originally recorded condition,
+  // never the current guided preset.
+  applyLabPattern(null);
   $("labCondition").value=record.patternId==="natural"?"natural":"single";
   $("labIntended").value=[pattern?.label,pattern?.location,record.note].filter(Boolean).join(" ／ ");
   labRecordingPlan={...readLabPlan(),corpusRecordingId:record.id,corpusPatternId:record.patternId};
@@ -2562,6 +2681,10 @@ renderHomeCrowd();
 loadContrastSets().then(importCorpusRecording).catch((error) => {
   console.error(error);
   $("contrastButtons").textContent = error.message;
+  if(!labSetList().length) {
+    labSetLoadError="検証英文を読み込めませんでした。ページを再読み込みしてください。";
+    if(isLabMode()) renderLabControls();
+  }
   if (new URLSearchParams(location.search).has("corpus")) $("localStatus").textContent = error.message;
 });
 loadMirrorProfile();

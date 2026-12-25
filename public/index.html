@@ -13,7 +13,16 @@
 #practiceScreen.lab-mode .profile-grid select{padding:8px 4px;font-size:14px}
 #practiceScreen.lab-mode .english{font-size:clamp(24px,6.5vw,32px)}
 .lab-form label{display:block;font-weight:700;font-size:14px;margin-top:12px}
-.lab-form select,.lab-form input,.lab-form textarea,#labSetSelect{display:block;width:100%;box-sizing:border-box;border:1px solid #cbd5e1;border-radius:12px;background:#fff;color:#172437;padding:12px;margin-top:6px;font:inherit;font-size:16px}
+.lab-form select,.lab-form input,.lab-form textarea{display:block;width:100%;box-sizing:border-box;border:1px solid #cbd5e1;border-radius:12px;background:#fff;color:#172437;padding:12px;margin-top:6px;font:inherit;font-size:16px}
+.lab-picker-button,.lab-choice{display:block;width:100%;box-sizing:border-box;text-align:left;border:1px solid #cbd5e1;border-radius:12px;background:#fff;color:#172437;padding:12px;margin:6px 0 0;font:inherit;font-size:16px;line-height:1.5;overflow-wrap:anywhere;min-height:48px}
+.lab-picker-button{font-weight:700;background:#f8fafc;display:flex;justify-content:space-between;align-items:center;gap:12px}
+.lab-choice[aria-pressed="true"]{border:2px solid #202124;background:#eef0f5;font-weight:700}
+.lab-choice:disabled,.lab-picker-button:disabled{opacity:.65}
+#labSetOptions,#labPatternChoices{display:grid;gap:6px;margin-top:6px}
+#labSetOptions.hidden,#labPatternSection.hidden,#labPresetDetails.hidden,#labManualFields.hidden,#labSetError.hidden{display:none}
+#labPresetDetails{padding:12px;margin-top:12px;border-radius:12px;background:#f1f5f9;line-height:1.65;color:#172437}
+#labPresetDetails p{margin:5px 0}
+#labSetError{color:#92400e;line-height:1.6}
 .lab-form textarea{min-height:64px;resize:vertical}
 .lab-form fieldset{border:0;padding:0;margin:0;min-width:0}
 .lab-form fieldset:disabled{opacity:.65}
@@ -126,13 +135,26 @@
 <div id="labConnectionMount"></div>
 <button type="button" id="openRecordingCorpus" class="secondary-button">録音データ収集モード</button>
 <p id="labAuthNotice" class="hidden">最初に検証ログへ接続してください。接続後に録音できます。</p>
-<label for="labSetSelect">検証英文</label>
-<select id="labSetSelect"></select>
+<label for="labSetToggle">検証英文</label>
+<button type="button" id="labSetToggle" class="lab-picker-button" aria-expanded="false" aria-controls="labSetOptions" disabled><span id="labSetCurrent">英文を読み込み中…</span><span aria-hidden="true">▾</span></button>
+<div id="labSetOptions" class="hidden" role="group" aria-label="検証英文の選択"></div>
+<p id="labSetError" class="minor hidden" role="status"></p>
 <p id="labFocus" class="minor"></p>
+<div id="labPatternSection" class="hidden">
+<label id="labPatternHeading">検証パターン</label>
+<div id="labPatternChoices" role="group" aria-labelledby="labPatternHeading"></div>
+<div id="labPresetDetails" class="hidden" aria-live="polite">
+<strong>今回試す箇所・発音の仕方</strong>
+<p id="labPresetInstruction"></p>
+<p><strong>想定する日本語ミラー：</strong><span id="labPresetExpected"></span></p>
+</div>
+</div>
+<div id="labManualFields">
 <label for="labCondition">今回の発音方法</label>
 <select id="labCondition"><option value="natural">自然な発音（基準）</option><option value="single">一種類の癖を意図的に強調</option><option value="combined">複数の癖を組み合わせる</option></select>
 <label for="labIntended">今回試す箇所・発音の仕方（任意）</label>
 <input id="labIntended" placeholder="例：could の後に母音を追加">
+</div>
 </div>
 <div class="profile-grid">
 <label>学習者の声
@@ -336,7 +358,7 @@
 </section>
 <footer>v0.12.0はミラータイムラインから音声スクリプトを生成します。検証ポートは3003です。</footer>
 </main>
-<script src="app.js?v=explicit-object-v1"></script>
+<script src="app.js?v=lab-guided-patterns-v1"></script>
 </body>
 </html>
 

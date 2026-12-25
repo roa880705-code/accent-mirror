@@ -187,3 +187,13 @@ access, iPhone audio playback and log synchronization before judging voice quali
 最初の実装は Could you help me?（通常：手伝ってもらえますか？／ミラー：私を手伝ってもらえますか？）。
 me の対応先は「私（わたし）」で、助詞「を」には局所的な癖を移さない。
 録音収集の日本語訳は録音ごとに保存する。旧録音の訳文や音声を新しい訳文に置換しない。
+
+### Lab のガイド付き検証（lab-guided-patterns-v1）
+
+検証英文は iPhone のネイティブ選択欄を避け、選択中の英文を常時表示するボタンと
+12英文のボタン一覧で選ぶ。Could you help me? に限り、自然読み・me の m の弱化・
+me の母音引き伸ばしの3パターンを選択できる。自由設定と他の11英文の従来の設定も残す。
+録音開始時の選択を `lab.guidedPattern`（版・ID・対象・種類・期待結果）および
+`lab.condition`・`lab.intended` に記録し、診断APIには一切渡さない。
+同じパターンを繰り返すか、次の検証パターンへ進むかを選べる。
+保存済み録音の取り込み時は元の録音条件を維持し、ガイド付きパターンへ自動分類しない。
