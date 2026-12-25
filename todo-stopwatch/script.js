@@ -8978,6 +8978,10 @@
       d.setDate(start.getDate() + i);
       return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
     });
+    // The hour gutter is shared by the whole displayed date range. Show
+    // period badges only when at least one visible day has its timetable on.
+    // On the daily page this naturally means just the selected date.
+    calendarHours.classList.toggle("show-period-labels", dayDates.some(isTimetableVisibleForDate));
     const dayUnscheduled = {};
     dayDates.forEach((dateStr) => {
       dayUnscheduled[dateStr] = itemsArrayForDate(dateStr).filter((it) => !it.planId && !it.priority && !it.completed);
@@ -9038,6 +9042,7 @@
         timetableToggle.textContent = "時間割";
         timetableToggle.title = "この日の時間割の表示切替";
         timetableToggle.classList.toggle("active", isTimetableVisibleForDate(dateStr));
+        timetableToggle.setAttribute("aria-pressed", String(isTimetableVisibleForDate(dateStr)));
         timetableToggle.addEventListener("click", (e) => {
           e.stopPropagation();
           toggleTimetableVisibleForDate(dateStr);

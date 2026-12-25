@@ -2094,6 +2094,12 @@ body {
   white-space: nowrap;
 }
 
+/* The calendar's existing per-date timetable switch controls the badges.
+   Clock labels and the time-grid dimensions stay unchanged. */
+.calendar-hours:not(.show-period-labels) .cal-period-label {
+  display: none;
+}
+
 .calendar-week-grid {
   flex: 1;
   min-width: 0;
