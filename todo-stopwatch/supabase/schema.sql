@@ -88,76 +88,87 @@ create policy "device_stats_update_anyone" on public.device_stats
 create policy "device_stats_select_anyone" on public.device_stats
   for select using (true);
 
--- 個人開発ゆえの「同期バグで気づかないうちにデータが消える/変わる」
--- 不安への保険として、app_dataの内容を1日1回自動でこの
--- app_data_snapshotsへ複製し、直近90日分だけ残す。アプリ自体が同期
--- バグを持っていても影響しないよう、書き込みはアプリ(フロント)からは
--- 一切行わず、Supabase側のpg_cronだけが行う(下記のtake_app_data_
--- snapshot()参照)。読み取りは本人のみ(app_dataと同じRLS方針)。
---
--- 【既存プロジェクトへの追加手順】このブロックだけをSQL Editorへ貼って
--- 実行すればよい(schema.sql全体の再実行は、create policyがIF NOT
--- EXISTSに対応していないため「policy already exists」エラーになる)。
--- pg_cron拡張が有効化できない場合はDashboard → Database →
--- Extensions で「pg_cron」を先にオンにしてから再実行する。
-create extension if not exists pg_cron;
+-- 90日間バックアップ: 本番プロジェクトには migration
+-- singletask_daily_app_data_snapshots として 2026-12-24 に適用済み。
+-- 新規プロジェクトでは下記ブロックを含む全体を一度だけ実行する。
+-- 既存プロジェクトではバックアップ未導入の場合に限り下記ブロックだけを実行。
+-- バックアップは同じデータベース内の控えであり、全DBの外部バックアップではない。
 
-create table if not exists public.app_data_snapshots (
-  id bigint generated always as identity primary key,
-  user_id uuid not null references auth.users(id) on delete cascade,
-  key text not null,
-  value jsonb not null,
-  -- 「その日のいつ時点か」ではなく「どの日の控えか」を表す日付。
-  -- 日本時間0:05頃に走らせるジョブが、直前(=前日の終わり)の内容を
-  -- その「前日」の日付として記録する設計(take_app_data_snapshot参照)。
-  snapshot_date date not null,
-  captured_at timestamptz not null default now()
+-- Add-only backup infrastructure for Schedule for Singletask.
+-- Does not change app_data, its policies, or authentication.
+CREATE EXTENSION IF NOT EXISTS pg_cron WITH SCHEMA pg_catalog;
+GRANT USAGE ON SCHEMA cron TO postgres;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA cron TO postgres;
+
+CREATE TABLE public.app_data_snapshots (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  key text NOT NULL,
+  value jsonb NOT NULL,
+  snapshot_date date NOT NULL,
+  captured_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT app_data_snapshots_user_key_date UNIQUE (user_id, key, snapshot_date)
 );
+CREATE INDEX app_data_snapshots_user_date ON public.app_data_snapshots (user_id, snapshot_date DESC);
+ALTER TABLE public.app_data_snapshots ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.app_data_snapshots FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON SEQUENCE public.app_data_snapshots_id_seq FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.app_data_snapshots TO authenticated;
+CREATE POLICY app_data_snapshots_select_own ON public.app_data_snapshots
+  FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
 
-create unique index if not exists app_data_snapshots_user_key_date
-  on public.app_data_snapshots (user_id, key, snapshot_date);
+CREATE SCHEMA singletask_internal;
+REVOKE ALL ON SCHEMA singletask_internal FROM PUBLIC, anon, authenticated, service_role;
 
-create index if not exists app_data_snapshots_user_date
-  on public.app_data_snapshots (user_id, snapshot_date);
+CREATE FUNCTION singletask_internal.take_app_data_snapshot(p_snapshot_date date)
+RETURNS bigint
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $body$
+DECLARE
+  v_today date := (now() AT TIME ZONE 'Asia/Tokyo')::date;
+  v_count bigint;
+BEGIN
+  IF p_snapshot_date NOT IN (v_today, v_today - 1) OR p_snapshot_date IS NULL THEN
+    RAISE EXCEPTION 'Invalid snapshot date';
+  END IF;
+  -- The source table is only read; each snapshot is written atomically.
+  INSERT INTO public.app_data_snapshots (user_id, key, value, snapshot_date, captured_at)
+  SELECT user_id, key, value, p_snapshot_date, now()
+    FROM public.app_data
+  ON CONFLICT (user_id, key, snapshot_date) DO UPDATE
+    SET value = excluded.value, captured_at = excluded.captured_at;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  -- Never delete live app_data. Retain the prior 90 Japanese calendar days.
+  -- Retention is performed only after a successful nonempty capture.
+  IF v_count > 0 THEN
+    DELETE FROM public.app_data_snapshots WHERE snapshot_date < v_today - 90;
+  END IF;
+  RETURN v_count;
+END;
+$body$;
+REVOKE ALL ON FUNCTION singletask_internal.take_app_data_snapshot(date) FROM PUBLIC, anon, authenticated, service_role;
 
-alter table public.app_data_snapshots enable row level security;
-
-create policy "app_data_snapshots_select_own" on public.app_data_snapshots
-  for select using (auth.uid() = user_id);
-
--- insert/update/delete用のポリシーは意図的に置かない。この後のジョブは
--- SQL Editorと同じpostgresロール(テーブル所有者)で実行され、テーブル
--- 所有者はFORCE ROW LEVEL SECURITYを付けない限りRLSの対象外のため、
--- アプリ側(anonキー)からはこのテーブルへ一切書き込めない。
-
-create or replace function public.take_app_data_snapshot()
-returns void
-language plpgsql
-as $$
-begin
-  insert into public.app_data_snapshots (user_id, key, value, snapshot_date, captured_at)
-  select user_id, key, value, (now() at time zone 'Asia/Tokyo')::date - 1, now()
-  from public.app_data
-  on conflict (user_id, key, snapshot_date) do update
-    set value = excluded.value, captured_at = excluded.captured_at;
-
-  delete from public.app_data_snapshots
-  where snapshot_date < (now() at time zone 'Asia/Tokyo')::date - 90;
-end;
-$$;
-
--- 同じジョブ名が既にあれば一旦解除してから登録し直す(このブロックを
--- 再実行しても重複登録にならないようにするため)。日本時間0:05
--- (=UTC 15:05)に毎日実行。
-do $$
-begin
-  perform cron.unschedule(jobid) from cron.job where jobname = 'daily_app_data_snapshot';
-exception when others then
-  null; -- pg_cronのジョブテーブルが無い/未初期化などは無視して先へ進む
-end $$;
-
-select cron.schedule(
-  'daily_app_data_snapshot',
-  '5 15 * * *',
-  $$select public.take_app_data_snapshot();$$
-);
+-- Capture the actual current date now; do not label it a historical backup.
+SELECT singletask_internal.take_app_data_snapshot((now() AT TIME ZONE 'Asia/Tokyo')::date);
+-- Supabase's cron scheduler is UTC/GMT by default. Abort on unexpected timezone.
+DO $schedule$
+DECLARE
+  v_cron_tz text := coalesce(current_setting('cron.timezone', true), 'GMT');
+  v_schedule text;
+BEGIN
+  IF v_cron_tz IN ('GMT', 'UTC', 'Etc/UTC', 'Etc/GMT') THEN
+    v_schedule := '5 15 * * *';
+  ELSIF v_cron_tz IN ('Asia/Tokyo', 'Japan') THEN
+    v_schedule := '5 0 * * *';
+  ELSE
+    RAISE EXCEPTION 'Unexpected cron timezone: %', v_cron_tz;
+  END IF;
+  PERFORM cron.schedule(
+    'daily_app_data_snapshot',
+    v_schedule,
+    $job$SELECT singletask_internal.take_app_data_snapshot((now() AT TIME ZONE 'Asia/Tokyo')::date - 1);$job$
+  );
+END
+$schedule$;

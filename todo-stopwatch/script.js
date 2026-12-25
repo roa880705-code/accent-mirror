@@ -17,6 +17,21 @@
     new Promise((resolve) => setTimeout(resolve, APP_SYNC_READY_TIMEOUT_MS)),
   ]);
 
+  const dataStorage = window.AppDataStorage;
+  // Never fall back to the old shared data keys. If auth is not verified,
+  // sync.js displays a recovery/retry gate and the main UI does not load.
+  if (!dataStorage || !dataStorage.openView()) {
+    if (!dataStorage) {
+      document.body.classList.add("account-gated");
+      const gate = document.getElementById("accountGate");
+      if (gate) gate.hidden = false;
+      const message = document.getElementById("accountGateMessage");
+      if (message) message.textContent = "安全のため、アカウントの確認が必要です。ページを再読み込みしてください。";
+      document.getElementById("accountGateRetry")?.addEventListener("click", () => location.reload());
+    }
+    return;
+  }
+
   const STORAGE_KEY = "todoStopwatch:v6";
   const HISTORY_KEY = "todoStopwatch:history:v1";
   const DRAFTS_KEY = "todoStopwatch:drafts:v1";
@@ -50,6 +65,8 @@
   // 「今この端末でどのタブを見ていたか」というこの端末だけのUI状態
   // なので、あえてクラウド同期はしない(LOCAL_KEY_MAPに載せない)。
   const LAST_PAGE_KEY = "todoStopwatch:lastPage:v1";
+  // Viewport only: do not put this in the Supabase sync key map.
+  const VIEW_MEMORY_KEY = "todoStopwatch:viewMemory:v1";
   const MAX_HISTORY = 60;
   const MAX_COUNT = 40;
   const WEEKDAYS = ["日", "月", "火", "水", "木", "金", "土"];
@@ -84,7 +101,7 @@
 
   function loadState() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = dataStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (
@@ -127,7 +144,7 @@
 
   function loadHistory() {
     try {
-      const raw = localStorage.getItem(HISTORY_KEY);
+      const raw = dataStorage.getItem(HISTORY_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) return parsed;
@@ -140,7 +157,7 @@
 
   function loadDrafts() {
     try {
-      const raw = localStorage.getItem(DRAFTS_KEY);
+      const raw = dataStorage.getItem(DRAFTS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -170,7 +187,7 @@
 
   function loadPlans() {
     try {
-      const raw = localStorage.getItem(PLANS_KEY);
+      const raw = dataStorage.getItem(PLANS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
@@ -183,7 +200,7 @@
 
   function loadThisWeekTasks() {
     try {
-      const raw = localStorage.getItem(THIS_WEEK_TASKS_KEY);
+      const raw = dataStorage.getItem(THIS_WEEK_TASKS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
@@ -200,7 +217,7 @@
   // として引き継ぐ(移行直後にどちらかが急に表示/非表示へ変わらないため)。
   function loadDisplaySettings() {
     try {
-      const raw = localStorage.getItem(DISPLAY_SETTINGS_KEY);
+      const raw = dataStorage.getItem(DISPLAY_SETTINGS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object") {
@@ -224,13 +241,13 @@
   }
 
   function saveDisplaySettings() {
-    localStorage.setItem(DISPLAY_SETTINGS_KEY, JSON.stringify(displaySettings));
+    dataStorage.setItem(DISPLAY_SETTINGS_KEY, JSON.stringify(displaySettings));
     window.AppSync?.markDirty("displaySettings:v1", displaySettings);
   }
 
   function loadSomeday() {
     try {
-      const raw = localStorage.getItem(SOMEDAY_KEY);
+      const raw = dataStorage.getItem(SOMEDAY_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         // parentId links a subtask to its parent いつか task; older saves
@@ -251,7 +268,7 @@
   // ので、読み込み時に単日(start===end)のエントリへ移行する。
   function loadDayTitles() {
     try {
-      const raw = localStorage.getItem(DAY_TITLES_KEY);
+      const raw = dataStorage.getItem(DAY_TITLES_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
@@ -289,7 +306,7 @@
 
   function loadBriefingMemos() {
     try {
-      const raw = localStorage.getItem(BRIEFING_MEMO_KEY);
+      const raw = dataStorage.getItem(BRIEFING_MEMO_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
@@ -302,7 +319,7 @@
 
   function loadDailyNotes() {
     try {
-      const raw = localStorage.getItem(DAILY_NOTES_KEY);
+      const raw = dataStorage.getItem(DAILY_NOTES_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
@@ -323,7 +340,7 @@
   function migratePriorityTasksToItems() {
     let raw;
     try {
-      raw = localStorage.getItem(PRIORITY_TASKS_KEY);
+      raw = dataStorage.getItem(PRIORITY_TASKS_KEY);
     } catch (e) {
       return;
     }
@@ -351,7 +368,7 @@
         saveDrafts();
       }
     }
-    localStorage.removeItem(PRIORITY_TASKS_KEY);
+    dataStorage.removeItem(PRIORITY_TASKS_KEY);
     // 他のsave*()と違い、このキーは書き込むための専用ラッパーを持たない
     // ままここでbareにremoveItemしていたため、クラウド側の(移行前の)古い
     // 値がいつまでも残り続けていた — サインイン中の別端末がリロードする
@@ -398,7 +415,7 @@
   // 戻す。
   function loadCalendarHourRange() {
     try {
-      const raw = localStorage.getItem(CALENDAR_HOUR_RANGE_KEY);
+      const raw = dataStorage.getItem(CALENDAR_HOUR_RANGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && Number.isFinite(parsed.startMin) && Number.isFinite(parsed.endMin)) {
@@ -415,7 +432,7 @@
 
   function loadPeriodSettings() {
     try {
-      const raw = localStorage.getItem(PERIOD_SETTINGS_KEY);
+      const raw = dataStorage.getItem(PERIOD_SETTINGS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && Array.isArray(parsed.periods)) {
@@ -461,7 +478,7 @@
   // [periodId]: "科目名" } }。
   function loadTimetable() {
     try {
-      const raw = localStorage.getItem(TIMETABLE_KEY);
+      const raw = dataStorage.getItem(TIMETABLE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
@@ -478,7 +495,7 @@
   // キー自体を持たないことで表す(触っていない日は常にオフがデフォルト)。
   function loadTimetableVisibleDates() {
     try {
-      const raw = localStorage.getItem(TIMETABLE_VISIBLE_KEY);
+      const raw = dataStorage.getItem(TIMETABLE_VISIBLE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
@@ -511,32 +528,32 @@
   let calendarHourRange = loadCalendarHourRange();
 
   function saveState() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    dataStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     window.AppSync?.markDirty("v6", state);
   }
 
   function saveHistory() {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+    dataStorage.setItem(HISTORY_KEY, JSON.stringify(history));
     window.AppSync?.markDirty("history:v1", history);
   }
 
   function saveDrafts() {
-    localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+    dataStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
     window.AppSync?.markDirty("drafts:v1", drafts);
   }
 
   function savePlans() {
-    localStorage.setItem(PLANS_KEY, JSON.stringify(plans));
+    dataStorage.setItem(PLANS_KEY, JSON.stringify(plans));
     window.AppSync?.markDirty("plans:v1", plans);
   }
 
   function saveSomeday() {
-    localStorage.setItem(SOMEDAY_KEY, JSON.stringify(someday));
+    dataStorage.setItem(SOMEDAY_KEY, JSON.stringify(someday));
     window.AppSync?.markDirty("someday:v1", someday);
   }
 
   function saveThisWeekTasks() {
-    localStorage.setItem(THIS_WEEK_TASKS_KEY, JSON.stringify(thisWeekTasks));
+    dataStorage.setItem(THIS_WEEK_TASKS_KEY, JSON.stringify(thisWeekTasks));
     window.AppSync?.markDirty("thisWeekTasks:v1", thisWeekTasks);
   }
 
@@ -555,17 +572,17 @@
   }
 
   function saveDayTitles() {
-    localStorage.setItem(DAY_TITLES_KEY, JSON.stringify(dayTitles));
+    dataStorage.setItem(DAY_TITLES_KEY, JSON.stringify(dayTitles));
     window.AppSync?.markDirty("dayTitles:v1", dayTitles);
   }
 
   function saveBriefingMemos() {
-    localStorage.setItem(BRIEFING_MEMO_KEY, JSON.stringify(briefingMemos));
+    dataStorage.setItem(BRIEFING_MEMO_KEY, JSON.stringify(briefingMemos));
     window.AppSync?.markDirty("briefingMemo:v1", briefingMemos);
   }
 
   function saveDailyNotes() {
-    localStorage.setItem(DAILY_NOTES_KEY, JSON.stringify(dailyNotes));
+    dataStorage.setItem(DAILY_NOTES_KEY, JSON.stringify(dailyNotes));
     window.AppSync?.markDirty("dailyNotes:v1", dailyNotes);
   }
 
@@ -575,23 +592,23 @@
   // 別端末(や別オリジンのミラー)では時間割の科目名だけが同期されて
   // 時限定義が無いまま=登録した時間割が消えて見える不具合だった。
   function savePeriodSettings() {
-    localStorage.setItem(PERIOD_SETTINGS_KEY, JSON.stringify(periodSettings));
+    dataStorage.setItem(PERIOD_SETTINGS_KEY, JSON.stringify(periodSettings));
     window.AppSync?.markDirty("periodSettings:v1", periodSettings);
   }
 
   function saveCalendarHourRange() {
-    localStorage.setItem(CALENDAR_HOUR_RANGE_KEY, JSON.stringify(calendarHourRange));
+    dataStorage.setItem(CALENDAR_HOUR_RANGE_KEY, JSON.stringify(calendarHourRange));
     window.AppSync?.markDirty("calendarHourRange:v1", calendarHourRange);
   }
 
   function saveTimetable() {
-    localStorage.setItem(TIMETABLE_KEY, JSON.stringify(timetable));
+    dataStorage.setItem(TIMETABLE_KEY, JSON.stringify(timetable));
     window.AppSync?.markDirty("timetable:v1", timetable);
   }
 
   // 端末ごとの表示設定なので、他の設定と違いデバイス間の同期はしない。
   function saveTimetableVisibleDates() {
-    localStorage.setItem(TIMETABLE_VISIBLE_KEY, JSON.stringify(timetableVisibleDates));
+    dataStorage.setItem(TIMETABLE_VISIBLE_KEY, JSON.stringify(timetableVisibleDates));
   }
 
   function isTimetableVisibleForDate(dateStr) {
@@ -956,17 +973,14 @@
   const settingsSyncBadge = document.getElementById("settingsSyncBadge");
   const settingsAnnouncementsList = document.getElementById("settingsAnnouncementsList");
   const settingsFaqList = document.getElementById("settingsFaqList");
-  const devPasswordGate = document.getElementById("devPasswordGate");
-  const devPasswordInput = document.getElementById("devPasswordInput");
-  const devPasswordUnlockBtn = document.getElementById("devPasswordUnlockBtn");
-  const devPasswordError = document.getElementById("devPasswordError");
-  const devStatsPanel = document.getElementById("devStatsPanel");
-  const devStatsSummary = document.getElementById("devStatsSummary");
-  const devStatsList = document.getElementById("devStatsList");
-  const devTestWriteBtn = document.getElementById("devTestWriteBtn");
-  const devTestWriteResult = document.getElementById("devTestWriteResult");
+  const usageConsentSection = document.getElementById("usageConsentSection");
+  const usageConsentToggle = document.getElementById("usageConsentToggle");
+  const usageAdminSection = document.getElementById("usageAdminSection");
+  const usageSummary = document.getElementById("usageSummary");
+  const usageRefreshBtn = document.getElementById("usageRefreshBtn");
   const snapshotHistorySection = document.getElementById("snapshotHistorySection");
   const snapshotHistoryMessage = document.getElementById("snapshotHistoryMessage");
+  const snapshotConflictPanel = document.getElementById("snapshotConflictPanel");
   const snapshotDateList = document.getElementById("snapshotDateList");
   const snapshotDetail = document.getElementById("snapshotDetail");
   const periodEnabledToggle = document.getElementById("periodEnabledToggle");
@@ -1182,9 +1196,19 @@
       list.appendChild(node);
     });
 
+    const empty = rowEls.length === 0;
+    if (empty) {
+      const hint = document.createElement("p");
+      hint.id = "logEmptyHint";
+      hint.className = "empty-start-panel log-empty-hint";
+      hint.textContent = live
+        ? "タスクを追加して名前を入力し、「開始」で計測しましょう。"
+        : "タスクを追加して名前を入力できます。時間の計測は今日の画面で行います。";
+      list.appendChild(hint);
+    }
     const addRow = document.createElement("button");
     addRow.type = "button";
-    addRow.className = "add-row";
+    addRow.className = empty ? "add-row log-empty-add" : "add-row";
     addRow.textContent = "＋ タスクの追加";
     addRow.addEventListener("click", addWatch);
     list.appendChild(addRow);
@@ -1228,10 +1252,13 @@
   function addWatch() {
     const items = ensureItemsArrayForDate(viewingDate);
     if (items.length >= MAX_COUNT) return;
+    const first = items.length === 0;
     items.push(freshItem(""));
     persistItemsChange();
     buildRows();
     render();
+    // The user's explicit first-add tap leads directly to naming the row.
+    if (first) rowEls[0]?.input.focus({preventScroll: true});
     requestAnimationFrame(() => {
       listWrap.scrollTop = listWrap.scrollHeight;
     });
@@ -1604,23 +1631,16 @@
   // SUPABASE_ANON_KEY が未設定の間は完全に無効なので、その場合はボタン自体
   // を表示しない。
   if (window.AppSync?.isConfigured()) {
-    syncBtn.hidden = false;
-    const signedIn = window.AppSync.isSignedIn();
-    settingsSyncBadge.hidden = false;
-    settingsSyncBadge.classList.toggle("signed-in", signedIn);
-    settingsSyncBadge.title = signedIn ? "クラウド同期: ログイン中" : "クラウド同期: 未ログイン";
-    if (signedIn) {
-      const email = window.AppSync.userEmail() || "";
-      syncBtn.textContent = email ? `${email.split("@")[0]} ログアウト` : "ログアウト";
-      syncBtn.addEventListener("click", async () => {
+    // sync.js updates the label, indicator and disabled state dynamically.
+    syncBtn.addEventListener("click", async () => {
+      if (window.AppSync.isSignedIn()) {
         const ok = await openConfirmModal("ログアウトします。よろしいですか?");
         if (!ok) return;
-        window.AppSync.signOut();
-      });
-    } else {
-      syncBtn.textContent = "Googleでログイン";
-      syncBtn.addEventListener("click", () => window.AppSync.signIn());
-    }
+        await window.AppSync.signOut();
+      } else {
+        await window.AppSync.signIn();
+      }
+    });
   }
 
   // --- 設定ページ: 時限表示 ---
@@ -1836,10 +1856,15 @@
     showSomedayBoxDailyToggle.checked = displaySettings.showSomedayBoxDaily;
     showUnscheduledBoxWeeklyToggle.checked = displaySettings.showUnscheduledBoxWeekly;
     weeklyThisWeekToggleBtn.classList.toggle("active", displaySettings.showThisWeekBoxWeekly);
+    weeklyThisWeekToggleBtn.setAttribute("aria-pressed", String(displaySettings.showThisWeekBoxWeekly));
     calendarThisWeekToggleBtn.classList.toggle("active", displaySettings.showThisWeekBoxDaily);
+    calendarThisWeekToggleBtn.setAttribute("aria-pressed", String(displaySettings.showThisWeekBoxDaily));
     weeklySomedayToggleBtn.classList.toggle("active", displaySettings.showSomedayBoxWeekly);
+    weeklySomedayToggleBtn.setAttribute("aria-pressed", String(displaySettings.showSomedayBoxWeekly));
     calendarSomedayToggleBtn.classList.toggle("active", displaySettings.showSomedayBoxDaily);
+    calendarSomedayToggleBtn.setAttribute("aria-pressed", String(displaySettings.showSomedayBoxDaily));
     weeklyUnscheduledToggleBtn.classList.toggle("active", displaySettings.showUnscheduledBoxWeekly);
+    weeklyUnscheduledToggleBtn.setAttribute("aria-pressed", String(displaySettings.showUnscheduledBoxWeekly));
   }
 
   function toggleDisplaySetting(key) {
@@ -2003,7 +2028,6 @@
     { date: "2026-09-15", text: "「今週中」タスクも、未完了のまま週をまたいだら(日曜日から月曜日になるタイミングで)直前の週の分だけ自動的に今週の欄へ引き継がれるようにしました(「最優先」「今日中」の日またぎ引き継ぎと同じ考え方です)。これまでは引き継ぎが無く、週が変わると前の週に残ったまま画面に出てこなくなっていました。" },
     { date: "2026-09-14", text: "端末がスリープ/バックグラウンドから復帰した際、その間に他端末が日付をまたいで正しく進めていた内容(いつかタスクの復元、最優先/今日中タスクの引き継ぎなど)を、スリープ前の古い内容で誤って上書きしてしまうことがある不具合を修正しました。これが原因で、いつかタスクが重複したり、最優先/今日中タスクが日をまたいで引き継がれていないように見えることがありました。" },
     { date: "2026-09-12", text: "他の端末で追加・変更した内容を、タブを開いたままにしていても数十秒ごと・タブに戻ってきたタイミングで自動的に取り込むようにしました(入力中の場合は邪魔しないよう見送ります)。以前は同じタブを開きっぱなしのままだと、再読み込みするまで他端末の更新が反映されませんでした。" },
-    { date: "2026-09-11", text: "設定ページの一番下に「開発者用」欄を追加しました(パスワードで保護)。アクセス端末数、直近7日/30日以内にアクセスした台数、合計編集回数、端末ごとの初回/最終アクセス日時・利用期間・編集回数を確認できます。" },
     { date: "2026-09-11", text: "複数端末でのGoogle同期で、しばらく開いたままにした端末の「最優先」「今日中」タスクが、他の端末で追加した内容を取り込めず古いままになってしまう不具合を修正しました。" },
     { date: "2026-09-10", text: "ログページから「いつか」欄を排除しました。「いつか」タスクの確認・追加・編集は、タスクページ・ウィークリー・デイリー・マンスリーから引き続き行えます。" },
     { date: "2026-09-10", text: "ウィークリー/デイリーの時間軸の右端に、スクロール位置が常に分かる縦スクロールバーを追加しました(タスクページと同じ方式です)。つまみを直接ドラッグしてスクロールすることもできます。" },
@@ -2096,7 +2120,10 @@
     { q: "タスクの並び順はどうやって変えますか?", a: "チップを長押しして保持してから、横方向にドラッグすると並べ替えられます。保持後は指が多少上下にぶれても並べ替えのまま続けられ、トレイの端まで持っていくと自動でスクロールして見えていなかった項目も並べ替え対象にできます。" },
     { q: "バッファ(移動時間)とは何ですか?どう設定しますか?", a: "予定の前後に確保しておきたい移動時間などの余白です。予定をタップして詳細を開くと「バッファ」欄があり、前後それぞれ何分か入力できます。不要になったら「クリア」で一括で外せます。" },
     { q: "時限・時間割の設定はどこでしますか?", a: "設定ページの「時限表示」でコマ(時限)ごとの時刻・記号・表示位置を登録し、「時間割」で曜日ごとの科目名を入力します。ウィークリー/デイリーの「時間割」ボタンで、その日の表示オン/オフを切り替えられます。" },
-    { q: "他の端末でも同じデータを見られますか?", a: "「アカウント」からGoogleアカウントでログインすると、その端末のデータがクラウドへ同期され、同じアカウントでログインした他の端末でも同じ内容を見られます。ログインしていない場合、データはその端末のブラウザだけに保存されます。" },
+    { q: "他の端末でも同じデータを見られますか?", a: "「設定」の「アカウント」からGoogleでログインすると、同じアカウントのデータを他の端末でも確認できます。ログイン前のゲスト領域のデータは別に保存され、自動でアカウントに移行しません。複数端末で使うなら、大切な予定を登録する前にログインしましょう。" },
+    { q: "Googleカレンダーの予定を読み込めますか?", a: "現在はGoogleログインを本人確認と端末間の同期にのみ使用します。GoogleカレンダーやGmailの内容は読み込みません。" },
+    { q: "ログインしないと使えませんか?", a: "ログインなしでも使えます。データはこのブラウザ内に保存されます。ブラウザのデータを削除すると失われる場合があります。ゲストとログイン後のデータは別々で、自動移行しません。" },
+    { q: "同期できない場合やデータが見つからない場合は?", a: "同じGoogleアカウントでログインしているか、通信状態や設定の同期表示を確認し、「今すぐ同期」を試してください。慌ててブラウザのデータを消さず、「バックアップ履歴」から今の端末データの保存や履歴の確認を行ってください。" },
     { q: "うっかり操作を間違えたら元に戻せますか?", a: "直前の操作は「元に戻す」で取り消せます(対応する操作の直後に表示されるボタン、または該当ページのUndo操作から)。誤って削除・移動してしまった場合はすぐに試してみてください。" },
   ];
 
@@ -2117,145 +2144,39 @@
   }
   renderSettingsFaq();
 
-  // --- 設定ページ: 開発者用(アクセス端末数の確認) ---
-  // ブラウザ内で完結する以上、このパスワードは「うっかり開かないための
-  // 目隠し」でしかなく、ソースを見れば誰でも分かる(本物のセキュリティ
-  // ではない)。実データ自体もdevice_stats(匿名・個人情報なし)への
-  // select許可(schema.sql参照)で取得しているため、匿名キーを直接
-  // 叩けば同じ内容は技術的には誰でも読める。
-  const DEV_PANEL_PASSWORD = "8888";
-
-  function formatDevTimestamp(iso) {
-    if (!iso) return "-";
-    const d = new Date(iso);
-    return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  }
-
-  // 経過日数の表示用(相対日数): ミリ秒差を日数に丸めるだけの単純な計算
-  // なので、タイムゾーンをまたぐ端末混在では多少前後する可能性がある —
-  // 開発者向けの目安表示としては十分。
-  function daysBetween(fromIso, toIso) {
-    const from = new Date(fromIso).getTime();
-    const to = toIso ? new Date(toIso).getTime() : Date.now();
-    return Math.max(0, Math.round((to - from) / (24 * 60 * 60 * 1000)));
-  }
-
-  function addDevSummaryStat(label, value) {
-    const stat = document.createElement("div");
-    stat.className = "dev-stats-stat";
-    const valueEl = document.createElement("div");
-    valueEl.className = "dev-stats-stat-value";
-    valueEl.textContent = value;
-    const labelEl = document.createElement("div");
-    labelEl.className = "dev-stats-stat-label";
-    labelEl.textContent = label;
-    stat.append(valueEl, labelEl);
-    devStatsSummary.appendChild(stat);
-  }
-
-  function renderDevStatsMessage(message) {
-    devStatsSummary.innerHTML = "";
-    devStatsList.innerHTML = "";
-    const note = document.createElement("p");
-    note.className = "settings-section-note";
-    note.textContent = message;
-    devStatsSummary.appendChild(note);
-  }
-
-  async function unlockDevPanel() {
-    devStatsPanel.hidden = false;
-    devPasswordGate.hidden = true;
-    renderDevStatsMessage("読み込み中…");
-    if (!window.AppSync || !window.AppSync.isConfigured()) {
-      renderDevStatsMessage("同期機能が設定されていません");
-      return;
+  // The server authorizes the aggregate read. Never expose raw rows or a
+  // client-side password. The admin section is hidden until that read succeeds.
+  async function refreshUsageAdmin() {
+    if (!usageAdminSection || !usageSummary || !window.AppSync?.getUsageSummary) return;
+    usageAdminSection.hidden = true;
+    usageSummary.replaceChildren();
+    const result = await window.AppSync.getUsageSummary();
+    if (!result || !window.AppSync.isSignedIn()) return;
+    const labels = [["today", "今日"], ["last7", "過去7日間"], ["last30", "過去30日間"], ["editedToday", "今日 編集操作あり"]];
+    for (const [key, label] of labels) {
+      const stat = document.createElement("div");
+      stat.className = "usage-stat";
+      const value = document.createElement("div");
+      value.className = "usage-stat-value";
+      value.textContent = `${result[key]}人`;
+      const note = document.createElement("div");
+      note.className = "usage-stat-label";
+      note.textContent = label;
+      stat.append(value, note);
+      usageSummary.appendChild(stat);
     }
-    const rows = await window.AppSync.getDeviceStats();
-    if (rows === null) {
-      renderDevStatsMessage("取得に失敗しました");
-      return;
-    }
-    devStatsSummary.innerHTML = "";
-    devStatsList.innerHTML = "";
-    if (!rows.length) {
-      addDevSummaryStat("端末数", "0台");
-      const note = document.createElement("p");
-      note.className = "settings-section-note";
-      note.textContent =
-        "0台のまま変わらない場合、SupabaseのSQL Editorでdevice_statsテーブルへのselectポリシー(schema.sql参照)がまだ有効になっていない可能性があります。";
-      devStatsList.appendChild(note);
-      return;
-    }
-    const now = Date.now();
-    const activeWithin = (ms) => rows.filter((r) => now - new Date(r.last_seen).getTime() <= ms).length;
-    const totalEdits = rows.reduce((sum, r) => sum + (r.edit_count || 0), 0);
-    addDevSummaryStat("端末数", `${rows.length}台`);
-    addDevSummaryStat("直近7日以内", `${activeWithin(7 * 24 * 60 * 60 * 1000)}台`);
-    addDevSummaryStat("直近30日以内", `${activeWithin(30 * 24 * 60 * 60 * 1000)}台`);
-    addDevSummaryStat("合計編集回数", `${totalEdits}回`);
-
-    // 今まさにこのページを見ている端末自身のID(sync.jsが生成・保存する
-    // ものと同じキー)。一覧の中でどれが自分かひと目で分かるよう印を付ける。
-    let thisDeviceId = null;
-    try {
-      thisDeviceId = localStorage.getItem("todoStopwatch:deviceId:v1");
-    } catch (e) {
-      // localStorageが使えない環境では印を諦める(致命的ではない)
-    }
-
-    rows.forEach((row) => {
-      const isThisDevice = thisDeviceId && row.device_id === thisDeviceId;
-      const rowEl = document.createElement("div");
-      rowEl.className = "dev-stats-row";
-      rowEl.classList.toggle("dev-stats-row-self", isThisDevice);
-      const idEl = document.createElement("div");
-      idEl.className = "dev-stats-row-id";
-      idEl.textContent = isThisDevice ? `${row.device_id}(この端末)` : row.device_id;
-      const detailEl = document.createElement("div");
-      detailEl.className = "dev-stats-row-detail";
-      const lastSeenDaysAgo = daysBetween(row.last_seen, null);
-      const usageSpanDays = daysBetween(row.first_seen, row.last_seen);
-      detailEl.textContent =
-        `初回: ${formatDevTimestamp(row.first_seen)} / 最終: ${formatDevTimestamp(row.last_seen)}` +
-        `(${lastSeenDaysAgo === 0 ? "今日" : `${lastSeenDaysAgo}日前`}) / ` +
-        `利用期間${usageSpanDays}日 / 編集${row.edit_count}回`;
-      rowEl.append(idEl, detailEl);
-      devStatsList.appendChild(rowEl);
+    usageAdminSection.hidden = false;
+  }
+  if (usageConsentSection && usageConsentToggle && window.AppSync?.usageAvailable?.()) {
+    usageConsentSection.hidden = false;
+    usageConsentToggle.checked = window.AppSync.hasUsageConsent();
+    usageConsentToggle.addEventListener("change", () => {
+      window.AppSync.setUsageConsent(usageConsentToggle.checked);
+      usageConsentToggle.checked = window.AppSync.hasUsageConsent();
     });
   }
-
-  function tryUnlockDevPanel() {
-    if (devPasswordInput.value !== DEV_PANEL_PASSWORD) {
-      devPasswordError.hidden = false;
-      devPasswordInput.value = "";
-      return;
-    }
-    devPasswordError.hidden = true;
-    unlockDevPanel();
-  }
-
-  devPasswordUnlockBtn.addEventListener("click", tryUnlockDevPanel);
-  devPasswordInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") tryUnlockDevPanel();
-  });
-
-  // コンソールを開きにくい端末(iPad等)でも、device_statsへの書き込みが
-  // 実際に成功するかその場で確認できるようにするテストボタン。
-  devTestWriteBtn.addEventListener("click", async () => {
-    devTestWriteResult.hidden = false;
-    devTestWriteResult.textContent = "書き込み中…";
-    if (!window.AppSync) {
-      devTestWriteResult.textContent = "同期機能が読み込まれていません";
-      return;
-    }
-    const result = await window.AppSync.testDeviceStatsWrite();
-    if (result.ok) {
-      devTestWriteResult.textContent = `書き込み成功(端末ID: ${result.deviceId})。下の一覧を更新します…`;
-      await unlockDevPanel();
-    } else {
-      devTestWriteResult.textContent = `書き込み失敗: ${result.message}`;
-    }
-  });
+  usageRefreshBtn?.addEventListener("click", refreshUsageAdmin);
+  refreshUsageAdmin();
 
   // --- 設定ページ: バックアップ履歴 ---
   // Supabase側でpg_cronが日本時間0:05頃に自動保存する、直近90日分の
@@ -2287,9 +2208,162 @@
   }
 
   let activeSnapshotDate = null;
+  let snapshotRenderVersion = 0;
 
-  function renderSnapshotDetail(rows) {
+  function snapshotKeyLabel(key) {
+    return Object.prototype.hasOwnProperty.call(SNAPSHOT_KEY_LABELS, key) ? SNAPSHOT_KEY_LABELS[key] : key;
+  }
+
+  function snapshotNote(parent, message) {
+    const note = document.createElement("p");
+    note.className = "settings-section-note";
+    note.textContent = message;
+    parent.appendChild(note);
+    return note;
+  }
+
+  function downloadRecoveryFile(json, filename) {
+    if (!json) return false;
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    try { link.click(); } finally {
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+    return true;
+  }
+
+  document.getElementById("deviceBackupBtn")?.addEventListener("click", () => {
+    const message = document.getElementById("deviceBackupMessage");
+    try {
+      const file = window.AppSync?.deviceArchive?.();
+      message.textContent = downloadRecoveryFile(file, `singletask-device-${todayStr()}.json`)
+        ? "ファイルの保存を開始しました。個人情報を含むため、安全な場所に保管してください。"
+        : "このブラウザに保存されたデータがありません。";
+    } catch {
+      message.textContent = "ファイルを保存できませんでした。もう一度お試しください。";
+    }
+  });
+
+  function recoveryDownloadButton(label, getJson, filename, message) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn snapshot-download-btn";
+    button.textContent = label;
+    button.addEventListener("click", () => {
+      try {
+        message.textContent = downloadRecoveryFile(getJson(), filename)
+          ? "ファイルの保存を開始しました。保存先をご確認ください。"
+          : "データを取得できません。バックアップ履歴を開き直してください。";
+      } catch (err) {
+        message.textContent = "ファイルを保存できませんでした。もう一度お試しください。";
+      }
+    });
+    return button;
+  }
+
+  function renderConflictPanel() {
+    snapshotConflictPanel.innerHTML = "";
+    snapshotConflictPanel.hidden = true;
+    const conflict = window.AppSync?.conflictArchive?.();
+    let prior = null;
+    try { prior = window.AppSync?.previousGenerationArchive?.(); } catch {}
+    const restoreEnabled = window.AppSync?.restorationEnabled?.();
+    if (!conflict && !prior && !restoreEnabled) return;
+    snapshotConflictPanel.hidden = false;
+    const message = document.createElement("p");
+    message.className = "settings-section-note";
+    message.setAttribute("role", "status");
+    if (conflict) {
+      snapshotNote(snapshotConflictPanel, "別端末との競合で反映できなかった編集が、この端末に退避されています。必要に応じてファイルとして保存してください。");
+      snapshotConflictPanel.appendChild(recoveryDownloadButton("この端末の退避データを保存", () => window.AppSync.conflictArchive(), "singletask-device-conflicts.json", message));
+    }
+    if (prior) {
+      snapshotNote(snapshotConflictPanel, "同期方式の更新や復元前の端末データが残っています。新しいクラウドに自動送信されることはありません。");
+      snapshotConflictPanel.appendChild(recoveryDownloadButton("以前の端末データを保存", () => window.AppSync.previousGenerationArchive(), "singletask-previous-device-data.json", message));
+    }
+    if (restoreEnabled) {
+      let pendingRequests = [];
+      try { pendingRequests = window.AppSync.pendingRestoreRequests(); }
+      catch { snapshotNote(snapshotConflictPanel, "復元結果の確認情報を読み込めません。"); }
+      for (const request of pendingRequests) {
+        snapshotNote(snapshotConflictPanel, `復元結果が未確認です（${request.snapshotDate || "日付不明"}）。`);
+        const resolve = document.createElement("button");
+        resolve.type = "button";
+        resolve.className = "btn snapshot-download-btn";
+        resolve.textContent = "結果を確認（未実行なら中止）";
+        resolve.addEventListener("click", async () => {
+          if (resolve.disabled) return;
+          resolve.disabled = true;
+          message.textContent = "復元結果を確認しています…";
+          try {
+            const result = await window.AppSync.resolveRecovery(request.requestId);
+            if (result.status === "restored") {
+              resolve.hidden = true;
+              message.textContent = "復元は完了しています。必要に応じて最新の画面へ切り替えます。";
+            } else if (result.status === "cancelled") {
+              resolve.hidden = true;
+              message.textContent = "復元は実行されていません。遅れて処理されることもありません。";
+            } else {
+              message.textContent = "まだ確認できません。通信状態を確認し、再度結果を確認してください。";
+            }
+          } catch { message.textContent = "復元結果を確認できませんでした。"; }
+          finally { resolve.disabled = false; }
+        });
+        snapshotConflictPanel.appendChild(resolve);
+      }
+      const history = document.createElement("button");
+      history.type = "button";
+      history.className = "btn snapshot-download-btn";
+      history.textContent = "復元直前のクラウド控えを確認";
+      const historyList = document.createElement("div");
+      history.addEventListener("click", async () => {
+        if (history.disabled) return;
+        history.disabled = true;
+        historyList.innerHTML = "";
+        message.textContent = "控えの一覧を取得しています…";
+        try {
+          const rows = await window.AppSync.listRestoreBackups();
+          if (!window.AppSync.restorationEnabled()) return;
+          if (!rows) { message.textContent = "控えを取得できませんでした。"; return; }
+          message.textContent = rows.length ? "" : "保存されている復元直前の控えはありません。";
+          for (const row of rows) {
+            const download = document.createElement("button");
+            download.type = "button";
+            download.className = "btn snapshot-download-btn";
+            const date = new Date(row.createdAt);
+            const label = Number.isFinite(date.getTime()) ? date.toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"}) : "日時不明";
+            download.textContent = `${label} の控えを保存（復元先: ${row.snapshotDate}）`;
+            download.addEventListener("click", async () => {
+              if (download.disabled) return;
+              download.disabled = true;
+              try {
+                const json = await window.AppSync.restoreBackupArchive(row.requestId);
+                if (!window.AppSync.restorationEnabled()) return;
+                message.textContent = downloadRecoveryFile(json,`singletask-before-restore-${row.requestId}.json`)
+                  ? "控えの保存を開始しました。保存先をご確認ください。" : "控えを取得できませんでした。";
+              } catch { message.textContent = "控えの保存に失敗しました。"; }
+              finally { download.disabled = false; }
+            });
+            historyList.appendChild(download);
+          }
+        } catch { message.textContent = "控えを取得できませんでした。"; }
+        finally { history.disabled = false; }
+      });
+      snapshotConflictPanel.append(history,historyList);
+    }
+    snapshotConflictPanel.appendChild(message);
+  }
+
+  function renderSnapshotDetail(preview, notice = "") {
+    const renderVersion = ++snapshotRenderVersion;
     snapshotDetail.innerHTML = "";
+    if (notice) snapshotNote(snapshotDetail, notice);
+    const rows = preview.rows;
     if (!rows || !rows.length) {
       const empty = document.createElement("p");
       empty.className = "settings-section-note";
@@ -2297,25 +2371,156 @@
       snapshotDetail.appendChild(empty);
       return;
     }
+    const captureValues = rows.map(row => new Date(row.captured_at).getTime()).filter(Number.isFinite);
+    const capturedAt = captureValues.length ? new Intl.DateTimeFormat("ja-JP", {
+      timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+    }).format(Math.max(...captureValues)) : "不明";
+    snapshotNote(snapshotDetail, `最終取得時刻: ${capturedAt}（日本時間）`);
+    const comparison = new Map(preview.changes.map(row => [row.key, row.status]));
+    const changes = preview.currentRows === null ? null : preview.changes.filter(row => row.status !== "same");
+    snapshotNote(snapshotDetail, changes === null
+      ? "現在のクラウドデータとの比較に失敗しました。バックアップ自体は保存できます。"
+      : changes.length === 0 ? "現在のクラウドデータと一致しています。" : `現在のクラウドデータと異なるデータ項目: ${changes.length}種類`);
+    const actions = document.createElement("div");
+    actions.className = "snapshot-download-actions";
+    const message = document.createElement("p");
+    message.className = "settings-section-note";
+    message.setAttribute("role", "status");
+    actions.appendChild(recoveryDownloadButton("この日のバックアップを保存", () => window.AppSync.recoveryArchive(preview, "snapshot"), `singletask-backup-${preview.snapshotDate}.json`, message));
+    if (preview.currentRows?.length) {
+      actions.appendChild(recoveryDownloadButton("比較時のクラウドデータを保存", () => window.AppSync.recoveryArchive(preview, "current"), `singletask-current-${preview.comparedAt.slice(0, 10)}.json`, message));
+    }
+    snapshotDetail.appendChild(actions);
+    snapshotNote(snapshotDetail, "保存ファイルには予定・メモなどの個人情報が含まれます。安全な場所に保管してください。ファイルの保存だけでデータが上書きされることはありません。");
+    snapshotDetail.appendChild(message);
+    const plan = window.AppSync.recoveryPlan?.(preview);
+    if (plan) {
+      const planBlock = document.createElement("div");
+      planBlock.className = "snapshot-prepare-panel";
+      const heading = document.createElement("h4");
+      heading.textContent = "復元準備";
+      planBlock.appendChild(heading);
+      const restoreKeys = plan.actions.filter(row => row.action === "restore").map(row => row.key);
+      const keepKeys = plan.actions.filter(row => ["keep", "keep-unknown"].includes(row.action)).map(row => row.key);
+      const skippedKeys = plan.actions.filter(row => row.action === "skip-unknown").map(row => row.key);
+      const labels = keys => keys.map(snapshotKeyLabel).join("、");
+      snapshotNote(planBlock, restoreKeys.length ? `復元候補（${restoreKeys.length}種類）: ${labels(restoreKeys)}` : "復元候補となる変更はありません。");
+      if (keepKeys.length) snapshotNote(planBlock, `現在のまま保持: ${labels(keepKeys)}`);
+      if (skippedKeys.length) snapshotNote(planBlock, `非対応の履歴項目（復元対象外）: ${labels(skippedKeys)}`);
+      if (plan.invalid.length) snapshotNote(planBlock, `形式の確認が必要: ${labels(plan.invalid)}`);
+      if (plan.incomplete.length) snapshotNote(planBlock, `関連項目が履歴にないため、復元前に確認が必要: ${labels(plan.incomplete)}`);
+      snapshotNote(planBlock, "この日の履歴と現在のクラウド・この端末のデータを再確認し、まとめて控えを保存できます。この操作でデータを上書きすることはありません。");
+      const prepButton = document.createElement("button");
+      prepButton.type = "button";
+      prepButton.className = "btn snapshot-download-btn";
+      prepButton.textContent = "再確認して復元準備の控えを保存";
+      const executeButton = document.createElement("button");
+      executeButton.type = "button";
+      executeButton.className = "btn snapshot-download-btn";
+      executeButton.textContent = "確認してこの日のデータを復元";
+      executeButton.hidden = true;
+      const executeMessage = document.createElement("p");
+      executeMessage.className = "settings-section-note";
+      executeMessage.setAttribute("role", "status");
+      executeButton.addEventListener("click", async () => {
+        if (executeButton.hidden || executeButton.disabled || renderVersion !== snapshotRenderVersion ||
+            !window.AppSync.restorationEnabled?.()) return;
+        const yes = window.confirm(`${preview.snapshotDate} のバックアップから ${restoreKeys.length} 種類の項目を復元します。現在のクラウドデータは直前の控えとして保存されます。履歴にない項目は保持します。過去のタイマーは停止した状態に戻ります。保存済みの控えを確認しましたか？`);
+        if (!yes) return;
+        executeButton.disabled = true;
+        prepButton.disabled = true;
+        executeMessage.textContent = "復元しています。通信が切れても再実行せず、結果を確認してください。";
+        try {
+          const result = await window.AppSync.executeRecovery(preview,true);
+          if (renderVersion !== snapshotRenderVersion) return;
+          if (result.status === "restored") {
+            executeButton.hidden = true;
+            executeMessage.textContent = "復元が完了しました。最新のデータを読み込みます。";
+          } else if (result.status === "unknown") {
+            executeButton.hidden = true;
+            executeMessage.textContent = "復元結果が未確認です。再実行せず、バックアップ履歴の「結果を確認」を押してください。";
+            renderConflictPanel();
+          } else if (result.status === "changed" && result.preview) {
+            renderSnapshotDetail(result.preview,"比較後にデータが変わりました。最新の比較内容をご確認ください。復元していません。");
+          } else {
+            executeButton.hidden = true;
+            executeMessage.textContent = result.status === "active-timer" ? "計測中のタイマーを停止してから、再準備してください。復元していません。" :
+              "データや同期状態が変わったか、復元できない状態です。再確認してください。復元していません。";
+          }
+        } catch {
+          executeButton.hidden = true;
+          executeMessage.textContent = "復元結果が未確認です。再実行せず、バックアップ履歴を開き直してください。";
+        } finally { executeButton.disabled = false; prepButton.disabled = false; }
+      });
+      const prepMessage = document.createElement("p");
+      prepMessage.className = "settings-section-note";
+      prepMessage.setAttribute("role", "status");
+      prepButton.addEventListener("click", async () => {
+        if (prepButton.disabled) return;
+        prepButton.disabled = true;
+        executeButton.hidden = true;
+        executeMessage.textContent = "";
+        prepMessage.textContent = "最新のデータを確認しています…";
+        try {
+          const result = await window.AppSync.prepareRecovery(preview);
+          // A different day, history refresh, or account switch invalidates
+          // this async action. Do not download from a discarded screen.
+          if (renderVersion !== snapshotRenderVersion || !window.AppSync.recoveryPlan(preview)) return;
+          if (result.status === "changed") {
+            renderSnapshotDetail(result.preview, "比較後にデータが変わりました。新しい比較内容をご確認ください。まだ控えの保存・復元は行っていません。");
+            return;
+          }
+          if (result.status !== "prepared") {
+            prepMessage.textContent = "最新データを取得できませんでした。通信状態を確認して再試行してください。";
+            return;
+          }
+          const saved = downloadRecoveryFile(result.archive, `singletask-pre-restore-${preview.snapshotDate}.json`);
+          const issues = [];
+          if (result.unsent.length) issues.push(`未送信の変更: ${labels(result.unsent)}`);
+          if (result.deviceDifferences.length) issues.push(`クラウドと端末で異なる項目: ${labels(result.deviceDifferences)}`);
+          if (result.syncBusy) issues.push("同期が未確認です");
+          if (result.plan.invalid.length || result.plan.incomplete.length) issues.push("履歴の形式・関連項目に確認が必要です");
+          prepMessage.textContent = (saved ? "控えの保存を開始しました。保存先をご確認ください。"
+            : "控えを保存できませんでした。") + (issues.length ? ` 復元前の注意: ${issues.join("。")}。` : "") +
+            " 復元はまだ実行していません。";
+          if (saved && !issues.length && restoreKeys.length && window.AppSync.restorationEnabled?.()) {
+            executeButton.hidden = false;
+            executeMessage.textContent = "過去のタイマーは停止し、記録済みの計測時間・区間のみを復元します。未確定の計測分は含みません。";
+          }
+        } catch {
+          if (renderVersion === snapshotRenderVersion) prepMessage.textContent = "準備に失敗しました。もう一度お試しください。";
+        } finally {
+          prepButton.disabled = false;
+        }
+      });
+      planBlock.append(prepButton, prepMessage);
+      if (window.AppSync.restorationEnabled?.()) planBlock.append(executeButton,executeMessage);
+      snapshotDetail.appendChild(planBlock);
+    }
+    const statusNames = { same: "一致", changed: "変更あり", "backup-only": "履歴のみ", "current-only": "現在のみ" };
     rows
       .slice()
-      .sort((a, b) => (SNAPSHOT_KEY_LABELS[a.key] || a.key).localeCompare(SNAPSHOT_KEY_LABELS[b.key] || b.key, "ja"))
+      .sort((a, b) => snapshotKeyLabel(a.key).localeCompare(snapshotKeyLabel(b.key), "ja"))
       .forEach((row) => {
         const block = document.createElement("details");
         block.className = "snapshot-key-block";
         const title = document.createElement("summary");
         title.className = "snapshot-key-title";
-        title.textContent = SNAPSHOT_KEY_LABELS[row.key] || row.key;
+        title.textContent = snapshotKeyLabel(row.key) + (comparison.has(row.key) ? `（${statusNames[comparison.get(row.key)]}）` : "");
         const pre = document.createElement("pre");
         pre.className = "snapshot-key-json";
         pre.textContent = JSON.stringify(row.value, null, 2);
         block.append(title, pre);
         snapshotDetail.appendChild(block);
       });
+    for (const row of preview.changes.filter(row => row.status === "current-only")) {
+      snapshotNote(snapshotDetail, `${snapshotKeyLabel(row.key)}（現在のみ。選択した履歴には含まれていません）`);
+    }
   }
 
   async function loadSnapshotDetail(dateStr) {
     activeSnapshotDate = dateStr;
+    const requestVersion = ++snapshotRenderVersion;
     Array.from(snapshotDateList.children).forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.date === dateStr);
     });
@@ -2325,9 +2530,10 @@
     loading.className = "settings-section-note";
     loading.textContent = "読み込み中…";
     snapshotDetail.appendChild(loading);
-    const rows = await window.AppSync.getSnapshot(dateStr);
-    if (activeSnapshotDate !== dateStr) return; // 別の日付が選ばれ直した後なら結果を捨てる
-    if (rows === null) {
+    let preview;
+    try { preview = await window.AppSync.getRecoveryPreview(dateStr); } catch (err) { preview = null; }
+    if (activeSnapshotDate !== dateStr || requestVersion !== snapshotRenderVersion) return; // 古い応答は破棄
+    if (preview === null) {
       snapshotDetail.innerHTML = "";
       const err = document.createElement("p");
       err.className = "settings-section-note";
@@ -2335,7 +2541,7 @@
       snapshotDetail.appendChild(err);
       return;
     }
-    renderSnapshotDetail(rows);
+    renderSnapshotDetail(preview);
   }
 
   function renderSnapshotDateList(dates) {
@@ -2351,13 +2557,24 @@
     });
   }
 
-  let snapshotDatesLoaded = false;
+  let snapshotDatesLoading = false;
   async function loadSnapshotDates() {
-    if (snapshotDatesLoaded) return;
-    snapshotDatesLoaded = true;
+    if (snapshotDatesLoading) return;
+    // Refresh on each open so a failed request, a later sign-in, or the
+    // next day's automatic backup can be seen without reloading the app.
+    snapshotHistoryMessage.hidden = false;
+    snapshotHistoryMessage.textContent = "読み込み中…";
+    snapshotDateList.innerHTML = "";
+    activeSnapshotDate = null;
+    ++snapshotRenderVersion;
+    snapshotDetail.hidden = true;
+    snapshotDetail.innerHTML = "";
+    renderConflictPanel();
     if (!window.AppSync || !window.AppSync.isConfigured()) {
       snapshotHistoryMessage.hidden = false;
-      snapshotHistoryMessage.textContent = "同期機能が設定されていません。";
+      snapshotHistoryMessage.textContent = window.AppSync?.isLibraryMissing?.()
+        ? "ログイン機能を読み込めませんでした。通信状態を確認して再読み込みしてください。"
+        : "同期機能が設定されていません。";
       return;
     }
     if (!window.AppSync.isSignedIn()) {
@@ -2365,10 +2582,18 @@
       snapshotHistoryMessage.textContent = "サインインすると、ここでバックアップ履歴を確認できます。";
       return;
     }
-    const dates = await window.AppSync.listSnapshotDates();
+    snapshotDatesLoading = true;
+    let dates;
+    try {
+      dates = await window.AppSync.listSnapshotDates();
+    } catch (err) {
+      dates = null;
+    } finally {
+      snapshotDatesLoading = false;
+    }
     if (dates === null) {
       snapshotHistoryMessage.hidden = false;
-      snapshotHistoryMessage.textContent = "取得に失敗しました。";
+      snapshotHistoryMessage.textContent = "取得に失敗しました。通信状態を確認して、履歴を開き直してください。";
       return;
     }
     if (!dates.length) {
@@ -2911,6 +3136,11 @@
   let selectedDayDetail = null; // date string whose textual summary is shown below the grid
   let selectedPlanId = null; // plan currently tapped; shows a resize handle on its block
   let calendarAutoScrollPending = true;
+  let viewMemoryReady = false;
+  let viewMemoryDay = null;
+  let viewScroll = { daily: null, weekly: null, tasklist: null, log: null };
+  let viewSaveTimer = null;
+  const pendingViewScrolls = new Map();
   // live-updating pieces, refreshed every second without a full rebuild
   let calendarLiveBlocks = []; // { el, startMs, dayStart }
   let calendarNowLineEl = null;
@@ -3051,8 +3281,15 @@
     const start = parseDateStr(weekAnchor);
     start.setDate(start.getDate() + delta * CAL_DAYS);
     weekAnchor = `${start.getFullYear()}-${pad2(start.getMonth() + 1)}-${pad2(start.getDate())}`;
+    // Keep each tab's own anchor current even when switching through the
+    // task/month/settings tabs (not just when entering another calendar).
+    const key = CAL_DAYS === 7 ? "weekly" : "daily";
+    if (key === "weekly") weeklyWeekAnchor = weekAnchor;
+    else dailyWeekAnchor = weekAnchor;
+    viewScroll[key] = null;
     calendarAutoScrollPending = true;
     renderCalendar();
+    rememberViewNavigation();
   }
 
   function closedSegmentsForDate(dateStr) {
@@ -3062,11 +3299,14 @@
   }
 
   function goToDate(dateStr) {
+    const changed = viewingDate !== dateStr;
     viewingDate = dateStr;
     dayPicker.value = viewingDate;
     applyModeUI();
     buildRows();
     render();
+    if (changed) viewScroll.log = null;
+    rememberViewNavigation();
   }
 
   function onCalendarHeaderClick(dateStr) {
@@ -3949,7 +4189,7 @@
         lastScrollTopSample = scrollBody.scrollTop;
       } else if (gestureAxis === "h") lastDx = dx;
     }
-    function onUp() {
+    function onUp(ev) {
       cleanup();
       activeDayPress = null;
       if (gestureAxis === "h" && Math.abs(lastDx) > SWIPE_NAV_MIN_DX) {
@@ -3965,6 +4205,13 @@
           },
           velocity
         );
+      }
+      // A blank-cell tap may never produce a usable click on touch
+      // browsers. Dismiss only a short, stationary release, not a swipe,
+      // a scroll, long-press scheduling or pointer cancellation.
+      if (ev.type === "pointerup" && !scrolling &&
+          Math.hypot(ev.clientX - startX, ev.clientY - startY) <= PLAN_MOVE_TOLERANCE) {
+        collapseAllDrilldowns();
       }
       if (selectedPlanId) {
         selectedPlanId = null;
@@ -5509,7 +5756,7 @@
         somedayChoiceMemoBtn.removeEventListener("click", onMemo);
         somedayChoiceDeleteBtn.removeEventListener("click", onDelete);
         somedayChoiceCancelBtn.removeEventListener("click", onCancel);
-        somedayChoiceModal.removeEventListener("mousedown", onBackdrop);
+        somedayChoiceModal.removeEventListener("pointerdown", onBackdrop);
         resolve(result);
       }
       function onEdit() {
@@ -5544,7 +5791,9 @@
       somedayChoiceMemoBtn.addEventListener("click", onMemo);
       somedayChoiceDeleteBtn.addEventListener("click", onDelete);
       somedayChoiceCancelBtn.addEventListener("click", onCancel);
-      somedayChoiceModal.addEventListener("mousedown", onBackdrop);
+      // Use a new physical press, not the compatibility mousedown generated
+      // by the same touch release which opened this modal.
+      somedayChoiceModal.addEventListener("pointerdown", onBackdrop);
     });
   }
 
@@ -5822,7 +6071,7 @@
     if (!tasks.length) {
       const empty = document.createElement("span");
       empty.className = "calendar-unplanned-empty";
-      empty.textContent = "最優先のタスクなし";
+      empty.textContent = "なし";
       calendarPriorityList.appendChild(empty);
       return;
     }
@@ -6163,7 +6412,7 @@
     if (!items.length) {
       const empty = document.createElement("span");
       empty.className = "calendar-unplanned-empty";
-      empty.textContent = "今週中のタスクなし";
+      empty.textContent = "なし";
       listEl.appendChild(empty);
       return;
     }
@@ -6232,7 +6481,7 @@
       if (!items.length) {
         const empty = document.createElement("span");
         empty.className = "calendar-unplanned-empty";
-        empty.textContent = "今週中のタスクなし";
+        empty.textContent = "なし";
         list.appendChild(empty);
         return;
       }
@@ -6250,11 +6499,15 @@
       listEl.innerHTML = "";
       listEl.appendChild(buildThisWeekChildrenTree(activeThisWeekItem));
     });
+    const renderedItem = activeThisWeekItem;
     requestAnimationFrame(() => {
+      // A close tap can occur before this frame runs. Do not draw a
+      // connector for a previously expanded (or now null) parent.
+      if (thisWeekExpandAll || activeThisWeekItem !== renderedItem) return;
       [weeklyThisWeekDrilldownEl, dailyThisWeekDrilldownEl].forEach((drilldownEl) => {
         drilldownEl.querySelectorAll(".someday-branch-line").forEach((el) => el.remove());
         const rootEl = drilldownEl.closest(".calendar, .page");
-        if (rootEl) drawThisWeekConnectorLines(drilldownEl, rootEl, rootEl, thisWeekConnectorPairs(activeThisWeekItem));
+        if (rootEl) drawThisWeekConnectorLines(drilldownEl, rootEl, rootEl, thisWeekConnectorPairs(renderedItem));
       });
     });
   }
@@ -6278,10 +6531,14 @@
   // 横トレイのtrayDragCtxの"scroll"フェーズと同じ考え方で、ここでも
   // listEl(実質.tasklist-page)のscrollTopをJS側で直接動かす。
   let tasklistScrollMomentumCancel = null;
+  let tasklistLayoutRefreshPending = false;
 
   function startTasklistChipDrag(e, chip, listEl, onTapLikeRelease, onReorderCommit) {
     if (e.button !== undefined && e.button !== 0) return;
     e.stopPropagation();
+    // A touch release opens the editor itself. Suppress compatibility mouse
+    // events that could hit the newly opened backdrop rather than this chip.
+    if (e.pointerType === "touch") e.preventDefault();
     if (tasklistScrollMomentumCancel) {
       tasklistScrollMomentumCancel();
       tasklistScrollMomentumCancel = null;
@@ -6393,7 +6650,7 @@
     }
   }
 
-  function onTasklistChipDragEnd() {
+  function onTasklistChipDragEnd(event) {
     if (!tasklistReorderCtx) return;
     const ctx = tasklistReorderCtx;
     document.removeEventListener("pointermove", onTasklistChipDragMove);
@@ -6401,10 +6658,15 @@
     document.removeEventListener("pointercancel", onTasklistChipDragEnd);
     if (ctx.longPressTimer) clearTimeout(ctx.longPressTimer);
     tasklistReorderCtx = null;
+    const refreshLayout = tasklistLayoutRefreshPending;
+    tasklistLayoutRefreshPending = false;
+    if (refreshLayout && ctx.phase !== "reorder") {
+      requestAnimationFrame(renderTasklistUnifiedList);
+    }
 
     if (ctx.phase === "pending") {
       ctx.chip.classList.remove("armed");
-      ctx.onTapLikeRelease();
+      if (event?.type !== "pointercancel") ctx.onTapLikeRelease();
       return;
     }
 
@@ -6463,6 +6725,17 @@
   // ごと動かすことで子孫が置き去りにならないようにする。子孫行自身も
   // cal-unplanned-chipクラスを持つが、listElの直接の子ではなくwrapperの
   // 子なので、並べ替えの対象(listEl.children)には数えられない。
+  function bindTasklistReorderChip(chip, wrapper, list, onTap, onReorder) {
+    chip.addEventListener("pointerdown", (e) =>
+      startTasklistChipDrag(e, wrapper, list, onTap, onReorder)
+    );
+    // キーボードや支援技術からのclickはpointerdownを通らない。
+    chip.addEventListener("click", (e) => {
+      if (e.detail === 0) onTap();
+    });
+    chip.classList.add("tasklist-reorder-handle");
+  }
+
   function createTasklistFamilyWrapper() {
     const wrapper = document.createElement("div");
     wrapper.className = "cal-unplanned-chip tasklist-family-block";
@@ -6473,6 +6746,7 @@
     const chip = document.createElement("button");
     chip.type = "button";
     chip.className = "cal-unplanned-chip";
+    chip.setAttribute("aria-label", String(labelText));
     chip.dataset.depth = String(depth);
     if (hasChildren) chip.classList.add("parent");
     const label = document.createElement("span");
@@ -6486,6 +6760,8 @@
     const badge = document.createElement("span");
     badge.className = "cal-child-count-badge";
     badge.dataset.count = String(count);
+    badge.setAttribute("aria-hidden", "true");
+    chip.setAttribute("aria-description", `子タスク${count}件`);
     chip.appendChild(badge);
   }
 
@@ -6502,6 +6778,10 @@
     btn.className = "calendar-someday-add";
     btn.setAttribute("aria-label", ariaLabel);
     btn.textContent = "＋";
+    const label = document.createElement("span");
+    label.className = "tasklist-add-label";
+    label.textContent = ariaLabel;
+    btn.appendChild(label);
     btn.addEventListener("click", onAdd);
     list.appendChild(btn);
   }
@@ -6523,17 +6803,15 @@
         PLAN_CHILD_MAX_DEPTH,
         () => {
           const chip = createTasklistRowChip(labelOf(item, fallbackLabel), 0);
-          chip.addEventListener("pointerdown", (e) =>
-            startTasklistChipDrag(e, wrapper, list, () => promptRegularTaskEdit(dateStr, item), () => {
-              captureUndoSnapshot();
-              const newOrder = Array.from(list.children)
-                .filter((c) => c.classList.contains("cal-unplanned-chip"))
-                .map((c) => c.trayItem);
-              applyReorderedSubset(itemsArrayForDate(dateStr), newOrder);
-              persistItemsForDate(dateStr);
-              renderCalendar();
-            })
-          );
+          bindTasklistReorderChip(chip, wrapper, list, () => promptRegularTaskEdit(dateStr, item), () => {
+            captureUndoSnapshot();
+            const newOrder = Array.from(list.children)
+              .filter((c) => c.classList.contains("cal-unplanned-chip"))
+              .map((c) => c.trayItem);
+            applyReorderedSubset(itemsArrayForDate(dateStr), newOrder);
+            persistItemsForDate(dateStr);
+            renderCalendar();
+          });
           return chip;
         },
         () => TASKLIST_TREE_ROOT_ID
@@ -6564,8 +6842,41 @@
   //     場合だけ呼び出し側が合成idを返すカスタム版を渡す)
   // 親/子/孫/ひ孫の列見出し(deviceの深さと対応、常にこの4つの並び)。
   const TASKLIST_TREE_DEPTH_LABELS = ["親", "子", "孫", "ひ孫"];
+  // スマホなど狭い画面では4分割せず、親→子孫の順に縦並びで表示する。
+  // データ・タップ処理・並べ替え単位はPCの樹形図と共有する。
+  const tasklistCompactLayout = window.matchMedia("(max-width: 600px)");
+
+  function buildTasklistCompactTree(rootTask, getChildren, maxDepth, createChipFn, getId) {
+    const tree = document.createElement("div");
+    tree.className = "tasklist-family-tree tasklist-family-tree-compact";
+
+    function appendBranch(list, task, depth) {
+      const item = document.createElement("li");
+      const chip = createChipFn(task, depth);
+      chip.dataset.somedayId = getId(task);
+      item.appendChild(chip);
+      list.appendChild(item);
+
+      const children = depth < maxDepth ? getChildren(task) : [];
+      if (children.length) {
+        const branch = document.createElement("ul");
+        branch.setAttribute("role", "list");
+        item.appendChild(branch);
+        children.forEach((child) => appendBranch(branch, child, depth + 1));
+      }
+    }
+
+    const root = document.createElement("ul");
+    root.setAttribute("role", "list");
+    tree.appendChild(root);
+    appendBranch(root, rootTask, 0);
+    return tree;
+  }
 
   function buildTasklistTreeGrid(rootTask, getChildren, maxDepth, createChipFn, getId = (t) => t.id) {
+    if (tasklistCompactLayout.matches) {
+      return buildTasklistCompactTree(rootTask, getChildren, maxDepth, createChipFn, getId);
+    }
     const levels = [[rootTask], [], [], []];
     function walk(task, depth) {
       if (depth >= maxDepth) return;
@@ -6678,17 +6989,15 @@
       if (depth === 0) {
         const rootChip = createTasklistRowChip(labelOf(item, "今週中タスク"), 0, { hasChildren: directChildCount > 0 });
         if (directChildCount > 0) appendTasklistChildCountBadge(rootChip, directChildCount);
-        rootChip.addEventListener("pointerdown", (e) =>
-          startTasklistChipDrag(e, wrapper, listEl, () => promptWeeklyTaskEdit(weekStart, item), () => {
-            captureUndoSnapshot();
-            const newOrder = Array.from(listEl.children)
-              .filter((c) => c.classList.contains("cal-unplanned-chip"))
-              .map((c) => c.trayItem);
-            applyReorderedSubset(itemsArrayForWeek(weekStart), newOrder);
-            persistItemsForWeek(weekStart);
-            renderCalendar();
-          })
-        );
+        bindTasklistReorderChip(rootChip, wrapper, listEl, () => promptWeeklyTaskEdit(weekStart, item), () => {
+          captureUndoSnapshot();
+          const newOrder = Array.from(listEl.children)
+            .filter((c) => c.classList.contains("cal-unplanned-chip"))
+            .map((c) => c.trayItem);
+          applyReorderedSubset(itemsArrayForWeek(weekStart), newOrder);
+          persistItemsForWeek(weekStart);
+          renderCalendar();
+        });
         return rootChip;
       }
       return createTasklistThisWeekDescendantChip(weekStart, item, task, depth);
@@ -6748,17 +7057,15 @@
         }
         const childCount = childrenOf(t.id).length;
         if (childCount > 0) appendTasklistChildCountBadge(rootChip, childCount);
-        rootChip.addEventListener("pointerdown", (e) =>
-          startTasklistChipDrag(e, wrapper, listEl, () => handleSomedayChipTap(t, true), () => {
-            captureUndoSnapshot();
-            const newOrder = Array.from(listEl.children)
-              .filter((c) => c.classList.contains("cal-unplanned-chip"))
-              .map((c) => c.trayItem);
-            applyReorderedSubset(someday, newOrder);
-            saveSomeday();
-            renderCalendar();
-          })
-        );
+        bindTasklistReorderChip(rootChip, wrapper, listEl, () => handleSomedayChipTap(t, true), () => {
+          captureUndoSnapshot();
+          const newOrder = Array.from(listEl.children)
+            .filter((c) => c.classList.contains("cal-unplanned-chip"))
+            .map((c) => c.trayItem);
+          applyReorderedSubset(someday, newOrder);
+          saveSomeday();
+          renderCalendar();
+        });
         return rootChip;
       }
       return createTasklistSomedayDescendantChip(t, depth);
@@ -6815,11 +7122,20 @@
     });
 
     appendTasklistSomedayCluster(tasklistUnifiedList);
+    // Add controls alone are not tasks. The same family-tree DOM is used
+    // for every actual entry (including future dates and nested tasks).
+    document.getElementById("tasklistEmptyPanel").hidden =
+      !!tasklistUnifiedList.querySelector(".tasklist-family-tree");
     updateTasklistScrollbar();
     // 追加/削除直後はまだレイアウトが確定しておらず、scrollHeightが1フレーム
     // 古い値のままのことがあるため、確定後にもう一度合わせ直す。
     requestAnimationFrame(updateTasklistScrollbar);
   }
+
+  // Empty-list shortcuts use the same confirmed name-entry paths as the
+  // daily trays. No sample records or automatic task creation.
+  document.getElementById("emptyAddTodayBtn").addEventListener("click", () => addUnscheduledTask(state.day));
+  document.getElementById("emptyAddPriorityBtn").addEventListener("click", () => addPriorityTaskForDate(state.day));
 
   // 右端に常時重ねる縦スクロールバーのつまみの高さ・位置を、実際の
   // スクロール量(#tasklistScrollAreaのscrollTop/scrollHeight)に合わせて
@@ -6846,6 +7162,14 @@
   }
   tasklistScrollArea.addEventListener("scroll", updateTasklistScrollbar, { passive: true });
   window.addEventListener("resize", updateTasklistScrollbar);
+  tasklistCompactLayout.addEventListener("change", () => {
+    // 幅の切り替え時にだけ再描画。ドラッグ中は指を離すまで待つ。
+    if (tasklistReorderCtx) {
+      tasklistLayoutRefreshPending = true;
+    } else {
+      renderTasklistUnifiedList();
+    }
+  });
 
   // つまみ自体を直接ドラッグしてスクロールする — チップの長押し判定
   // (タップ/並べ替え/スクロールの3択)を経由しない独立した操作なので、
@@ -8477,6 +8801,7 @@
       dailyNotesInput.setSelectionRange(0, 0);
       renderPriorityBox();
       calendarTimetableToggleBtn.classList.toggle("active", isTimetableVisibleForDate(weekAnchor));
+      calendarTimetableToggleBtn.setAttribute("aria-pressed", String(isTimetableVisibleForDate(weekAnchor)));
     } else {
       calendarWeekLabel.textContent = `${start.getMonth() + 1}/${start.getDate()} 〜 ${end.getMonth() + 1}/${end.getDate()}`;
     }
@@ -8767,6 +9092,11 @@
       calendarWeekGrid.appendChild(dayCol);
     }
 
+    // A one-line hint only when the entire displayed timeline is empty.
+    // A plan outside the chosen visible hours still counts as a plan.
+    const emptyHint = document.getElementById(CAL_DAYS === 1 ? "dailyEmptyHint" : "weeklyEmptyHint");
+    emptyHint.hidden = !!calendarWeekGrid.querySelector(".cal-plan-block, .cal-block");
+
     // 「時間未定」タスク(日付は決まっているが時刻は未定)の一覧: 存在する
     // 数だけ常に見えていてほしい(スクロールで隠れると「未定のまま」に
     // 気づけないので、放置するほど邪魔になって早く時間帯を決めたくなる、
@@ -8801,7 +9131,7 @@
       } else {
         const empty = document.createElement("span");
         empty.className = "calendar-unplanned-empty";
-        empty.textContent = "今日中のタスクなし";
+        empty.textContent = "なし";
         list.appendChild(empty);
       }
       calendarUnscheduledRow.appendChild(list);
@@ -8852,11 +9182,16 @@
 
     if (calendarAutoScrollPending) {
       calendarAutoScrollPending = false;
-      requestAnimationFrame(() => {
-        const now = new Date();
-        const nowMin = now.getHours() * 60 + now.getMinutes();
-        calendarWeekBody.scrollTop = Math.max(0, dayMinToPx(nowMin - 90));
-      });
+      const key = CAL_DAYS === 7 ? "weekly" : "daily";
+      // Capture the actual body/date so switching tabs before the frame
+      // executes cannot accidentally scroll the other calendar.
+      const body = calendarWeekBody;
+      const anchor = weekAnchor;
+      const saved = viewScroll[key];
+      const now = new Date();
+      const nowMin = now.getHours() * 60 + now.getMinutes();
+      const minute = saved?.anchor === anchor ? saved.minute : nowMin - 90;
+      scheduleViewScroll(key, body, dayMinToPx(minute), anchor);
     }
 
     updateDailyCalScrollbar();
@@ -8983,7 +9318,17 @@
   }
 
   function jumpDailyToDate(dateStr) {
-    dailyWeekAnchor = dateStr;
+    if (dailyWeekAnchor !== dateStr) {
+      viewScroll.daily = null;
+      dailyWeekAnchor = dateStr;
+      calendarAutoScrollPending = true;
+    }
+    if (activePage === DAILY_PAGE) {
+      weekAnchor = dateStr;
+      renderCalendar();
+      rememberViewNavigation();
+      return;
+    }
     goToPage(DAILY_PAGE);
   }
 
@@ -9174,6 +9519,15 @@
         refreshMonthlyCellContent(cell, cell.dataset.date);
       });
     });
+    updateMonthlyEmptyHint();
+  }
+
+  function updateMonthlyEmptyHint() {
+    // Count only entries represented on this month's screen, not adjacent
+    // month cells, nor schedules that were never marked for monthly display.
+    document.getElementById("monthlyEmptyHint").hidden = !!monthlyWeeks.querySelector(
+      ".monthly-cell:not(.other-month) .mc-day-title:not(.empty), .monthly-cell:not(.other-month) .mc-event"
+    );
   }
 
   // (Re)builds the whole visible grid for whichever month monthAnchor falls
@@ -9197,21 +9551,24 @@
     for (let cursor = gridStart; cursor <= lastDayStr; cursor = addDaysStr(cursor, 7)) {
       monthlyWeeks.appendChild(buildMonthlyWeekRow(cursor));
     }
+    updateMonthlyEmptyHint();
 
     // monthlyRowH depends on how many weeks this month needed and on the
     // viewport, so it's only known for sure once the rows are actually laid
     // out (they're flex:1 siblings that split whatever height is
     // available) — remeasure now and, if it moved, redraw every cell's
     // event count against the real number.
-    requestAnimationFrame(() => {
-      const rowEl = monthlyWeeks.querySelector(".monthly-week-row");
-      if (!rowEl) return;
-      const measured = rowEl.getBoundingClientRect().height;
-      if (measured > 0 && Math.abs(measured - monthlyRowH) > 1) {
-        monthlyRowH = measured;
-        refreshAllMonthlyContent();
-      }
-    });
+    requestAnimationFrame(measureMonthlyRows);
+  }
+
+  function measureMonthlyRows() {
+    const rowEl = monthlyWeeks.querySelector(".monthly-week-row");
+    if (!rowEl) return;
+    const measured = rowEl.getBoundingClientRect().height;
+    if (measured > 0 && Math.abs(measured - monthlyRowH) > 1) {
+      monthlyRowH = measured;
+      refreshAllMonthlyContent();
+    }
   }
 
   function shiftMonthlyMonth(delta) {
@@ -9219,6 +9576,7 @@
     d.setMonth(d.getMonth() + delta);
     monthAnchor = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-01`;
     renderMonthlyGrid();
+    rememberViewNavigation();
   }
 
   function initMonthlyCalendar() {
@@ -9232,6 +9590,33 @@
     renderMonthlyGrid();
   }
 
+  // Calendar Today buttons use the actual local day, not the previous
+  // selected date or the last synchronized date. Preserve other tab anchors.
+  function returnCalendarToToday(page) {
+    if (activePage !== page) return;
+    const today = todayStr();
+    if (page === MONTHLY_PAGE) {
+      monthAnchor = firstOfMonthStr(today);
+      renderMonthlyGrid();
+    } else if (page === WEEKLY_PAGE || page === DAILY_PAGE) {
+      selectedPlanId = null;
+      selectedDayDetail = null;
+      if (page === WEEKLY_PAGE) {
+        weekAnchor = weeklyWeekAnchor = mondayOfWeek(today);
+        viewScroll.weekly = null;
+      } else {
+        weekAnchor = dailyWeekAnchor = today;
+        viewScroll.daily = null;
+      }
+      calendarAutoScrollPending = true;
+      renderCalendar();
+    }
+    rememberViewNavigation();
+  }
+
+  document.getElementById("monthlyTodayBtn").addEventListener("click", () => returnCalendarToToday(MONTHLY_PAGE));
+  document.getElementById("weeklyTodayBtn").addEventListener("click", () => returnCalendarToToday(WEEKLY_PAGE));
+  document.getElementById("calendarTodayBtn").addEventListener("click", () => returnCalendarToToday(DAILY_PAGE));
   monthlyPrevBtn.addEventListener("click", () => shiftMonthlyMonth(-1));
   monthlyNextBtn.addEventListener("click", () => shiftMonthlyMonth(1));
 
@@ -9252,6 +9637,7 @@
     somedayExpandAllBtns.forEach((btn) => {
       btn.textContent = somedayExpandAll ? "たたむ" : "全展開";
       btn.classList.toggle("active", somedayExpandAll);
+      btn.setAttribute("aria-pressed", String(somedayExpandAll));
     });
   }
   somedayExpandAllBtns.forEach((btn) =>
@@ -9267,6 +9653,7 @@
     thisWeekExpandAllBtns.forEach((btn) => {
       btn.textContent = thisWeekExpandAll ? "たたむ" : "全展開";
       btn.classList.toggle("active", thisWeekExpandAll);
+      btn.setAttribute("aria-pressed", String(thisWeekExpandAll));
     });
   }
   thisWeekExpandAllBtns.forEach((btn) =>
@@ -9290,31 +9677,62 @@
   });
   window.addEventListener("resize", repositionSomedayConnectors);
 
-  // tapping anywhere outside the いつか/子/孫/ひ孫タスク trays (the grid, a
-  // day header, a plan block, ...) collapses back to just いつか — but not
-  // a tab switch (state should still carry over between デイリー/マンスリー)
-  // or a modal click (those already manage this state deliberately)。
-  // 今週中のドリルダウン欄も同じ考え方: 展開したままよそをタップ(予定を
-  // 開く等)すると、展開中の欄が画面に残って邪魔になるだけなので、
-  // ここで一緒に閉じる。
-  // 予定ブロックのタップは自分のpointerdownでpreventDefault()しており
-  // (=本物のclickイベント自体が発火しない)、そもそもこのリスナーには
-  // 届かない。そちらはonPlanBlockClickから直接collapseAllDrilldowns()を
-  // 呼んで対応済み(このリスナーをcapture段階にして無理に拾おうとすると、
-  // 今週中チップ自体の横スワイプ操作が意図せず展開を閉じてしまう副作用が
-  // 出たため、bubble段階のままにしている)。
-  document.addEventListener("click", (e) => {
-    if (suppressNextOutsideTapCollapse) {
-      suppressNextOutsideTapCollapse = false;
-      return;
+  // Treat non-interactive space inside a task tray as background too.
+  // A parent/child chip, full-expand/add button, input or modal remains
+  // interactive: their existing tap behavior must not be interrupted.
+  const DRILLDOWN_TRAY = ".calendar-unplanned, .cal-thisweek-drilldown, .someday-tree";
+  const DRILLDOWN_CONTROL = "button, input, textarea, select, a, [role='button'], [contenteditable='true'], .cal-unplanned-chip";
+
+  function drilldownTrayControl(target) {
+    return !!(target?.closest?.(DRILLDOWN_TRAY) && target.closest(DRILLDOWN_CONTROL));
+  }
+
+  function bindDrilldownDismissal(doc) {
+    // Track the real gesture without preventing native scrolling or
+    // interfering with the app's separate pointer drag handlers.
+    let gesture = null;
+    doc.addEventListener("pointerdown", (e) => {
+      if (e.isPrimary === false || (e.button !== undefined && e.button !== 0)) return;
+      gesture = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false,
+        fromControl: drilldownTrayControl(e.target) };
+    }, true);
+    function trackMovement(e) {
+      if (!gesture || gesture.id !== e.pointerId) return;
+      if (Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) > PLAN_MOVE_TOLERANCE) gesture.moved = true;
     }
-    if (!document.contains(e.target)) return; // stale target from a chip rebuilt this same tap
-    if (e.target.closest(".calendar-unplanned")) return;
-    if (e.target.closest(".cal-thisweek-drilldown")) return;
-    if (e.target.closest(".modal-backdrop")) return;
-    if (e.target.closest(".tabs")) return;
-    collapseAllDrilldowns();
-  });
+    doc.addEventListener("pointermove", trackMovement, true);
+    doc.addEventListener("pointerup", trackMovement, true);
+    doc.addEventListener("pointercancel", (e) => {
+      if (gesture?.id === e.pointerId) gesture.moved = true;
+    }, true);
+
+    // Keep this click handler in the bubble phase: a chip handler may
+    // already have replaced its DOM during the same action.
+    doc.addEventListener("click", (e) => {
+      const previous = gesture;
+      gesture = null;
+      if (suppressNextOutsideTapCollapse) {
+        suppressNextOutsideTapCollapse = false;
+        return;
+      }
+      if (e.detail !== 0 && previous && (previous.moved || previous.fromControl)) return;
+      if (!doc.contains(e.target) || !e.target.closest) return;
+      if (e.target.closest(".modal-backdrop, .tabs")) return;
+      if (drilldownTrayControl(e.target)) return;
+      collapseAllDrilldowns();
+    });
+
+    // Also supply an unambiguous close action for a crowded tray, or a
+    // single parent with no other task available to switch to.
+    doc.querySelectorAll(".drilldown-close-btn").forEach((button) => {
+      button.addEventListener("click", (e) => {
+        e.stopPropagation();
+        collapseAllDrilldowns();
+      });
+    });
+  }
+
+  bindDrilldownDismissal(document);
 
   initCalendarHours(dailyHoursEl);
   initCalendarHours(weeklyHoursEl);
@@ -9526,7 +9944,7 @@
 
   let weeklyEverShown = false; // so ウィークリー auto-scrolls to "now" on its first visit only, like デイリー already does at boot
 
-  function setActiveTab(i) {
+  function setActiveTab(i, restoring = false) {
     if (isCalendarPage(activePage) && !isCalendarPage(i) && selectedPlanId) {
       selectedPlanId = null;
       renderCalendar();
@@ -9540,7 +9958,7 @@
     // ログは常に「開いたら今日」— 他のページから切り替えて入るたびに
     // viewingDateを今日へ戻す(ページ内の日付ピッカーで別の日に移っても、
     // 一度離れてまた開けばまた今日から)。
-    if (i === TASK_PAGE && activePage !== TASK_PAGE) {
+    if (i === TASK_PAGE && activePage !== TASK_PAGE && !restoring) {
       goToDate(state.day);
     }
     if (isCalendarPage(i)) {
@@ -9555,21 +9973,189 @@
       }
     }
     activePage = i;
-    tabBtns.forEach((b, idx) => b.classList.toggle("active", idx === i));
+    tabBtns.forEach((b, idx) => {
+      const active = idx === i;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-current", active ? "page" : "false");
+    });
+    // Off-screen pages remain laid out for the horizontal slide, but cannot
+    // receive keyboard focus or be exposed as active controls to assistive tech.
+    Array.from(pagesTrack.children).forEach((page, idx) => { page.inert = idx !== i; });
     updateHeaderForTab();
     updateUndoBadges();
   }
 
-  function goToPage(i) {
+  function goToPage(i, restoring = false) {
+    if (!restoring) captureActiveView();
+    // 初期表示だけは横スライドせず、保存されたページを即座に表示する。
+    if (restoring) pagesTrack.style.transition = "none";
     pagesTrack.style.transform = `translateX(-${i * 100}%)`;
-    setActiveTab(i);
-    localStorage.setItem(LAST_PAGE_KEY, String(i));
+    setActiveTab(i, restoring);
+    if (restoring) {
+      void pagesTrack.offsetWidth;
+      pagesTrack.style.transition = "";
+    }
+    try { localStorage.setItem(LAST_PAGE_KEY, String(i)); } catch {}
+    if (!restoring) rememberViewNavigation();
   }
 
   function loadLastPage() {
-    const raw = localStorage.getItem(LAST_PAGE_KEY);
-    const i = raw === null ? NaN : Number(raw);
-    return Number.isInteger(i) && i >= SETTINGS_PAGE && i <= TASK_PAGE ? i : DAILY_PAGE;
+    try {
+      const raw = localStorage.getItem(LAST_PAGE_KEY);
+      const i = raw === null ? NaN : Number(raw);
+      return Number.isInteger(i) && i >= SETTINGS_PAGE && i <= TASK_PAGE ? i : DAILY_PAGE;
+    } catch {
+      return DAILY_PAGE;
+    }
+  }
+
+  // ---- Device-only viewport memory ----
+  // Never store actual task data here. Invalid or yesterday's data is
+  // ignored, and localStorage restrictions must not break the app.
+  function validViewDate(value) {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const [y, m, d] = value.split("-").map(Number);
+    if (y < 1000 || y > 9999) return false;
+    const date = parseDateStr(value);
+    return date.getFullYear() === y && date.getMonth() + 1 === m && date.getDate() === d;
+  }
+
+  function validViewOffset(value, max) {
+    return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= max ? value : null;
+  }
+
+  function readViewMemory(today) {
+    try {
+      const raw = JSON.parse(localStorage.getItem(VIEW_MEMORY_KEY) || "null");
+      if (!raw || raw.version !== 1 || raw.day !== today) return null;
+      const daily = validViewDate(raw.daily) ? raw.daily : today;
+      const weekly = validViewDate(raw.weekly) ? mondayOfWeek(raw.weekly) : mondayOfWeek(today);
+      const month = validViewDate(raw.month) ? firstOfMonthStr(raw.month) : firstOfMonthStr(today);
+      const logDate = validViewDate(raw.logDate) ? raw.logDate : today;
+      const scroll = (key, anchor, max, field) => {
+        const value = raw.scroll?.[key];
+        const offset = validViewOffset(value?.[field], max);
+        return value?.anchor === anchor && offset !== null ? { anchor, [field]: offset } : null;
+      };
+      const tasklist = validViewOffset(raw.scroll?.tasklist, 10_000_000);
+      return { daily, weekly, month, logDate, scroll: {
+        daily: scroll("daily", daily, 1440, "minute"),
+        weekly: scroll("weekly", weekly, 1440, "minute"),
+        tasklist,
+        log: scroll("log", logDate, 10_000_000, "top"),
+      }};
+    } catch {
+      return null;
+    }
+  }
+
+  function restoreViewMemoryForBoot(lastPage) {
+    // After rolloverIfNeeded(), state.day already identifies today. The
+    // stored date, rather than a synced timestamp, controls fresh starts.
+    const today = todayStr();
+    const saved = readViewMemory(today);
+    viewMemoryDay = today;
+    dailyWeekAnchor = saved?.daily || today;
+    weeklyWeekAnchor = saved?.weekly || mondayOfWeek(today);
+    monthAnchor = saved?.month || firstOfMonthStr(today);
+    weekAnchor = dailyWeekAnchor; // initial calendar pointers are daily
+    viewingDate = lastPage === TASK_PAGE ? (saved?.logDate || today) : today;
+    viewScroll = saved?.scroll || { daily: null, weekly: null, tasklist: null, log: null };
+    if (lastPage !== TASK_PAGE) viewScroll.log = null;
+    calendarAutoScrollPending = true;
+    if (monthlyDisplayedMonth !== monthAnchor.slice(0, 7)) renderMonthlyGrid();
+    viewMemoryReady = true;
+  }
+
+  function writeViewMemory() {
+    if (!viewMemoryReady) return;
+    if (viewSaveTimer !== null) clearTimeout(viewSaveTimer);
+    viewSaveTimer = null;
+    try {
+      localStorage.setItem(VIEW_MEMORY_KEY, JSON.stringify({
+        version: 1, day: viewMemoryDay,
+        daily: dailyWeekAnchor, weekly: weeklyWeekAnchor, month: monthAnchor,
+        logDate: viewingDate, scroll: viewScroll,
+      }));
+    } catch { /* optional convenience only */ }
+  }
+
+  function rememberViewNavigation() {
+    if (!viewMemoryReady) return;
+    viewMemoryDay = todayStr();
+    writeViewMemory();
+  }
+
+  function rememberScroll(key, el, anchor) {
+    if (!viewMemoryReady || pendingViewScrolls.has(key) || el.clientHeight <= 0) return;
+    // Safari overscroll may briefly be negative. Store the real position
+    // clamped to the existing content instead of that transient value.
+    const top = Math.max(0, Math.min(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight)));
+    if (!Number.isFinite(top)) return;
+    if (key === "daily" || key === "weekly") {
+      // Absolute time-of-day survives display-hour-range adjustments.
+      viewScroll[key] = { anchor, minute: Math.min(1440, Math.max(0, pxToDayMin(top))) };
+    } else if (key === "log") {
+      viewScroll.log = { anchor, top };
+    } else {
+      viewScroll.tasklist = top;
+    }
+  }
+
+  function captureActiveView() {
+    if (!viewMemoryReady) return;
+    if (activePage === DAILY_PAGE) rememberScroll("daily", dailyWeekBodyEl, dailyWeekAnchor);
+    else if (activePage === WEEKLY_PAGE) rememberScroll("weekly", weeklyWeekBodyEl, weeklyWeekAnchor);
+    else if (activePage === TASKLIST_PAGE) rememberScroll("tasklist", tasklistScrollArea, null);
+    else if (activePage === TASK_PAGE) rememberScroll("log", listWrap, viewingDate);
+  }
+
+  function scheduleViewScroll(key, el, top, anchor) {
+    const ticket = {};
+    pendingViewScrolls.set(key, ticket);
+    requestAnimationFrame(() => {
+      // New navigation may have replaced this request in the same frame.
+      if (pendingViewScrolls.get(key) !== ticket) return;
+      const currentAnchor = key === "daily" ? dailyWeekAnchor : key === "weekly" ? weeklyWeekAnchor :
+        key === "log" ? viewingDate : null;
+      pendingViewScrolls.delete(key);
+      if (currentAnchor !== anchor || el.clientHeight <= 0) return;
+      const limit = Math.max(0, el.scrollHeight - el.clientHeight);
+      el.scrollTop = Math.max(0, Math.min(top, limit));
+      rememberScroll(key, el, anchor);
+      writeViewMemory();
+    });
+  }
+
+  function setupViewMemoryEvents(lastPage) {
+    const entries = [
+      ["daily", DAILY_PAGE, dailyWeekBodyEl, () => dailyWeekAnchor],
+      ["weekly", WEEKLY_PAGE, weeklyWeekBodyEl, () => weeklyWeekAnchor],
+      ["tasklist", TASKLIST_PAGE, tasklistScrollArea, () => null],
+      ["log", TASK_PAGE, listWrap, () => viewingDate],
+    ];
+    entries.forEach(([key, page, el, anchor]) => {
+      el.addEventListener("scroll", () => {
+        // Ignore layout/scroll activity of other (offscreen) tabs.
+        if (activePage !== page || document.visibilityState === "hidden" || pendingViewScrolls.has(key)) return;
+        rememberScroll(key, el, anchor());
+        viewMemoryDay = todayStr();
+        if (viewSaveTimer === null) viewSaveTimer = setTimeout(writeViewMemory, 120);
+      }, { passive: true });
+    });
+    if (viewScroll.tasklist !== null) scheduleViewScroll("tasklist", tasklistScrollArea, viewScroll.tasklist, null);
+    if (lastPage === TASK_PAGE && viewScroll.log?.anchor === viewingDate) {
+      scheduleViewScroll("log", listWrap, viewScroll.log.top, viewingDate);
+    }
+    function flushViewMemory() {
+      captureActiveView();
+      writeViewMemory();
+    }
+    window.addEventListener("pagehide", flushViewMemory);
+    window.addEventListener("beforeunload", flushViewMemory);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") flushViewMemory();
+    });
   }
 
   tabBtns.forEach((btn, i) =>
@@ -9701,10 +10287,73 @@
     goToDate(val);
   });
 
+  // --- current timer strip (all views, including historical log view) ---
+  const activeTimerBar = document.getElementById("activeTimerBar");
+  const activeTimerRows = new Map();
+
+  function renderActiveTimerBar() {
+    const running = allTrackedEntries().filter(({ item }) => item.running);
+    const runningItems = new Set(running.map(({ item }) => item));
+    for (const [item, row] of activeTimerRows) {
+      if (!runningItems.has(item)) {
+        row.node.remove();
+        activeTimerRows.delete(item);
+      }
+    }
+    for (const { item, fallback } of running) {
+      let row = activeTimerRows.get(item);
+      if (!row) {
+        const node = document.createElement("div");
+        node.className = "active-timer-row";
+        const link = document.createElement("button");
+        link.type = "button";
+        link.className = "active-timer-link";
+        const status = document.createElement("span");
+        status.className = "active-timer-status";
+        status.textContent = "計測中";
+        const label = document.createElement("span");
+        label.className = "active-timer-label";
+        const time = document.createElement("span");
+        time.className = "active-timer-time";
+        link.append(status, label, time);
+        link.addEventListener("click", () => {
+          if (activePage !== TASK_PAGE) goToPage(TASK_PAGE);
+          else if (!isLive()) goToDate(state.day);
+        });
+        const stop = document.createElement("button");
+        stop.type = "button";
+        stop.className = "active-timer-stop";
+        stop.textContent = "停止";
+        stop.addEventListener("click", () => {
+          // Verify this exact object is still live; never stop a different
+          // timer or write to a selected historical/draft date.
+          if (!allTrackedEntries().some(entry => entry.item === item && item.running)) return;
+          stopIfRunning(item);
+          saveState();
+          render();
+        });
+        node.append(link, stop);
+        activeTimerBar.appendChild(node);
+        row = { node, link, label, time, stop };
+        activeTimerRows.set(item, row);
+      }
+      const name = labelOf(item, fallback);
+      const formatted = formatTime(Math.max(0, currentElapsed(item)));
+      if (row.label.textContent !== name) {
+        row.label.textContent = name;
+        row.link.setAttribute("aria-label", name + "の計測中のログを開く");
+        row.stop.setAttribute("aria-label", name + "の計測を停止");
+      }
+      if (row.time.textContent !== formatted) row.time.textContent = formatted;
+    }
+    activeTimerBar.hidden = running.length === 0;
+  }
+
   // --- main render loop ---
 
   function render(opts) {
     const tickOnly = !!(opts && opts.tickOnly);
+    renderActiveTimerBar();
     let total = 0;
     state.items.forEach((item) => {
       total += currentElapsed(item);
@@ -9745,16 +10394,183 @@
     }
   }
 
+  // UI-only onboarding. The preference belongs to this browser, not a
+  // signed-in profile, and must never be added to the sync key map.
+  function initBeginnerGuide() {
+    const GUIDE_KEY = "todoStopwatch:beginnerGuide:v1";
+    const intro = document.getElementById("beginnerGuideIntro");
+    const modal = document.getElementById("beginnerGuideModal");
+    const title = document.getElementById("beginnerGuideTitle");
+    const count = document.getElementById("beginnerGuideCount");
+    const body = document.getElementById("beginnerGuideBody");
+    const prev = document.getElementById("beginnerGuidePrev");
+    const next = document.getElementById("beginnerGuideNext");
+    const demo = document.getElementById("beginnerGuideDemoParent");
+    const demoChildren = document.getElementById("beginnerGuideDemoChildren");
+    const demoArrow = document.getElementById("beginnerGuideDemoArrow");
+    const demoTimer = document.getElementById("beginnerGuideDemoTimer");
+    const demoTime = document.getElementById("beginnerGuideDemoTime");
+    const demoStatus = document.getElementById("beginnerGuideDemoStatus");
+    const steps = Array.from(body.querySelectorAll("[data-guide-step]"));
+    const wrap = document.querySelector(".wrap");
+    let step = 0;
+    let opener = null;
+    let previousInert = false;
+    // A self-contained practice timer. Never touch app data, sync, real
+    // timer state or the measurement history; stop on every exit.
+    let demoStartedAt = null;
+    let demoInterval = null;
+    const showDemoTime = elapsed => {
+      const seconds = Math.floor(Math.max(0, elapsed) / 1000);
+      demoTime.textContent = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+        .map(x => String(x).padStart(2, "0")).join(":");
+    };
+    const resetDemoTimer = () => {
+      if (demoInterval !== null) clearInterval(demoInterval);
+      demoInterval = null;
+      demoStartedAt = null;
+      showDemoTime(0);
+      demoTimer.textContent = "開始";
+      demoStatus.textContent = "開始を押してみましょう。";
+    };
+    demoTimer.addEventListener("click", () => {
+      if (modal.hidden || gated() || steps[step].hidden) return;
+      if (demoStartedAt !== null) {
+        showDemoTime(performance.now() - demoStartedAt);
+        clearInterval(demoInterval);
+        demoInterval = null;
+        demoStartedAt = null;
+        demoTimer.textContent = "もう一度";
+        demoStatus.textContent = "練習終了。実際の記録には保存されていません。";
+      } else {
+        demoStartedAt = performance.now();
+        showDemoTime(0);
+        demoTimer.textContent = "停止";
+        demoStatus.textContent = "計測中… 停止を押すと止まります。";
+        demoInterval = setInterval(() => {
+          if (demoStartedAt !== null) showDemoTime(performance.now() - demoStartedAt);
+        }, 100);
+      }
+    });
+    const gated = () => document.body.classList.contains("account-gated");
+    const setDemoExpanded = expanded => {
+      demo.setAttribute("aria-expanded", String(expanded));
+      demoChildren.hidden = !expanded;
+      demoArrow.textContent = expanded ? "▴" : "▾";
+    };
+    const rememberOffer = () => {
+      try { localStorage.setItem(GUIDE_KEY, "offered"); } catch {}
+    };
+    const dismissIntro = () => {
+      intro.hidden = true;
+      rememberOffer();
+    };
+    const showStep = i => {
+      resetDemoTimer();
+      step = i;
+      steps.forEach((section, idx) => { section.hidden = idx !== i; });
+      title.textContent = steps[i].dataset.guideStep;
+      count.textContent = (i + 1) + " / " + steps.length;
+      prev.disabled = i === 0;
+      next.textContent = i === steps.length - 1 ? "使い始める" : "次へ";
+      body.scrollTop = 0;
+      title.focus({preventScroll: true});
+    };
+    const openGuide = event => {
+      if (gated() || !modal.hidden) return;
+      opener = event.currentTarget;
+      previousInert = wrap.inert;
+      dismissIntro();
+      setDemoExpanded(false);
+      modal.hidden = false;
+      wrap.inert = true;
+      showStep(0);
+    };
+    const closeGuide = () => {
+      if (modal.hidden) return;
+      resetDemoTimer();
+      modal.hidden = true;
+      wrap.inert = previousInert;
+      if (!gated() && !previousInert) {
+        const target = opener && opener.getClientRects().length
+          ? opener : document.querySelector(".tab-btn.active");
+        target?.focus({preventScroll: true});
+      }
+      opener = null;
+    };
+    document.getElementById("beginnerGuideStart").addEventListener("click", openGuide);
+    document.getElementById("beginnerGuideSettingsBtn").addEventListener("click", openGuide);
+    document.getElementById("beginnerGuideSkip").addEventListener("click", () => {
+      dismissIntro();
+      document.querySelector(".tab-btn.active")?.focus({preventScroll: true});
+    });
+    document.getElementById("beginnerGuideClose").addEventListener("click", closeGuide);
+    prev.addEventListener("click", () => { if (step > 0) showStep(step - 1); });
+    next.addEventListener("click", () => {
+      if (step === steps.length - 1) closeGuide();
+      else showStep(step + 1);
+    });
+    demo.addEventListener("click", () => setDemoExpanded(demoChildren.hidden));
+    modal.addEventListener("keydown", event => {
+      if (modal.hidden || gated()) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeGuide();
+      } else if (event.key === "Tab") {
+        const buttons = Array.from(modal.querySelectorAll("button:not(:disabled)"))
+          .filter(button => button.getClientRects().length);
+        const current = buttons.indexOf(document.activeElement);
+        if (buttons.length && (current < 0 ||
+            (event.shiftKey && current === 0) ||
+            (!event.shiftKey && current === buttons.length - 1))) {
+          event.preventDefault();
+          buttons[event.shiftKey ? buttons.length - 1 : 0].focus();
+        }
+      }
+    });
+    // Never obscure a subsequent account-safety gate.
+    new MutationObserver(() => {
+      if (gated()) {
+        intro.hidden = true;
+        closeGuide();
+      }
+    }).observe(document.body, {attributes: true, attributeFilter: ["class"]});
+    try {
+      // Do not interrupt existing users. Test before goToPage writes LAST_PAGE_KEY.
+      if (!gated() && localStorage.getItem(LAST_PAGE_KEY) === null &&
+          localStorage.getItem(GUIDE_KEY) === null) {
+        rememberOffer();
+        intro.hidden = false;
+      }
+    } catch {}
+  }
+
   migratePriorityTasksToItems();
   unlinkOrphanedPlanIds();
   rolloverIfNeeded();
+  const initialPage = loadLastPage();
+  restoreViewMemoryForBoot(initialPage);
   sortItemsByPlan(state.day);
   dayPicker.value = viewingDate;
   applyModeUI();
   buildRows();
   render();
   renderHistory();
-  goToPage(loadLastPage()); // 直近開いていたタブを復元(初回はデイリー)
+  initBeginnerGuide();
+  goToPage(initialPage, true); // 直近開いていたタブと当日中の閲覧位置を復元
+  setupViewMemoryEvents(initialPage);
+  writeViewMemory();
+  if (typeof ResizeObserver === "function") {
+    const layoutObserver = new ResizeObserver(() => {
+      measureMonthlyRows();
+      updateDailyCalScrollbar();
+      updateWeeklyCalScrollbar();
+      updateTasklistScrollbar();
+      repositionSomedayConnectors();
+    });
+    [document.getElementById("monthlyWeeksScroll"), dailyWeekBodyEl, weeklyWeekBodyEl, tasklistScrollArea].forEach(el => layoutObserver.observe(el));
+  }
 
   setInterval(() => {
     const rolled = rolloverIfNeeded();

@@ -1,8 +1,8 @@
 // やることウォッチ: optional Google-account sync across devices, via Supabase.
 //
-// Fully inert until SUPABASE_URL / SUPABASE_ANON_KEY below are filled in —
-// with them blank (as shipped), AppSyncReady resolves immediately and the
-// app behaves exactly as it always has, local-storage only. See
+// With SUPABASE_URL / SUPABASE_ANON_KEY deliberately blank the app is
+// local-storage only. A configured app whose auth library fails to load
+// must instead show the connection problem and preserve account boundaries. See
 // supabase/schema.sql and the setup notes in the project README for what
 // to fill in and how.
 (() => {
@@ -12,6 +12,13 @@
 
   // Maps the sync table's "key" column to the localStorage key script.js
   // already reads/writes, so no other file needs to know both names.
+  // Development-only until the database RPCs and cutover are verified
+  // with disposable data. Never silently fall back to direct table writes.
+  const SYNC_GENERATION_PROTOCOL = false;
+  const RESTORE_EXECUTION_ENABLED = false;
+  // Enable only after separate privacy, database and retention review.
+  const USAGE_STATS_ENABLED = false;
+  let restoreInFlight = false;
   const LOCAL_KEY_MAP = {
     "v6": "todoStopwatch:v6",
     "history:v1": "todoStopwatch:history:v1",
@@ -68,6 +75,10 @@
   // trailing-edge (the latest value always wins), with a forced flush when
   // the tab is hidden/closed so nothing sits unsynced for long.
   const PUSH_THROTTLE_MS = 8000;
+  const PUSH_RETRY_MS = 30000;
+  // script.js renders its local copy after 4s even if sync is still loading.
+  // Never replace that copy from a late initial pull; retry via a fresh boot.
+  const BOOT_APPLY_DEADLINE = Date.now() + 3500;
 
   // Tracks, per key, the local time of the last edit (editedAt) versus the
   // last time we know this device's copy matched the server (syncedAt) —
@@ -78,17 +89,325 @@
   // within the throttle window (or a push cut off by navigation) would
   // silently discard the not-yet-pushed edit.
   const SYNC_META_KEY = "todoStopwatch:syncMeta:v1";
+  const CONFLICT_PREFIX = "todoStopwatch:syncConflicts:v1:";
+
+  // One immutable storage scope per loaded document. Never route a late
+  // save from an old UI to a newly signed-in account. Legacy keys have no
+  // trustworthy owner, so they remain untouched (including unsent edits).
+  const PROFILE_PREFIX = "todoStopwatch:profile:v1:";
+  const GENERATION_PREFIX = "todoStopwatch:profile:v2:account:";
+  // Presence only, not identity or authorization. This belongs to the
+  // browser, never to an account or a synced storage key.
+  const AUTH_PRESENCE_KEY = "todoStopwatch:authPresence:v1";
+  const LIBRARY_BLOCKED_MESSAGE = "ログイン機能を読み込めませんでした。データを保護するため、アカウントを確認できるまで画面を開きません。通信状態を確認して再読み込みしてください。";
+  function rememberVerifiedAuthPresence(userId) {
+    try { localStorage.setItem(AUTH_PRESENCE_KEY, userId ? "signed-in" : "guest"); } catch {}
+  }
+  function couldHaveSignedInSession() {
+    try {
+      const known = localStorage.getItem(AUTH_PRESENCE_KEY);
+      if (known === "signed-in") return true;
+      // Only inspect key names, never OAuth token contents. Also catch a
+      // returned OAuth callback the SDK has not yet been able to handle.
+      if (/(?:[?#&])(?:access_token|refresh_token|code|error_code)=/.test(
+          String(location.search || "") + String(location.hash || ""))) return true;
+      const ref = SUPABASE_URL.match(/^https:\/\/([^./]+)\.supabase\.co(?:\/|$)/)?.[1];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (typeof key !== "string") continue;
+        if (ref && (key === "sb-" + ref + "-auth-token" || key.startsWith("sb-" + ref + "-auth-token-"))) return true;
+        if (known !== "guest" && (key.startsWith(PROFILE_PREFIX + "account:") || key.startsWith(GENERATION_PREFIX))) return true;
+      }
+      return false;
+    } catch { return true; }
+  }
+  let scopeGeneration = null;
+  const PROFILE_KEYS = new Set([...Object.values(LOCAL_KEY_MAP), SYNC_META_KEY,
+    "todoStopwatch:timetableVisible:v1"]);
+  let scopeChosen = false;
+  let scopeUserId = null;
+  let scopeMismatch = false;
+  let viewActivated = false;
+  let gateVisible = false;
+  let accountReloadQueued = false;
+
+  function userIdOf(value) {
+    return typeof value?.user?.id === "string" && value.user.id ? value.user.id : null;
+  }
+
+  function chooseScope(userId) {
+    if (scopeChosen) return scopeUserId === userId;
+    scopeUserId = userId;
+    scopeChosen = true;
+    return true;
+  }
+
+  function validGeneration(value) {
+    return typeof value === "string" && /^(0|[1-9]\d{0,18})$/.test(value) &&
+      BigInt(value) <= 9223372036854775807n;
+  }
+
+  function generationAccountPrefix() {
+    if (!scopeUserId) throw new Error("No account for generation");
+    return GENERATION_PREFIX + encodeURIComponent(scopeUserId) + ":";
+  }
+
+  function generationStoragePrefix(generation) {
+    if (!validGeneration(generation)) throw new Error("Invalid sync generation");
+    return generationAccountPrefix() + "generation:" + generation + ":";
+  }
+
+  function cachedGeneration() {
+    // Distinct observed markers avoid a cross-tab read/modify/write race
+    // that could move a single "latest" pointer backwards.
+    const base = generationAccountPrefix() + "generation:";
+    let latest = null;
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (typeof key !== "string" || !key.startsWith(base) || !key.endsWith(":observed")) continue;
+      const value = key.slice(base.length, -":observed".length);
+      if (validGeneration(value) && (latest === null || BigInt(value) > BigInt(latest))) latest = value;
+    }
+    return latest;
+  }
+
+  const validRestoreId = id => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+  function restoreEnabled() {
+    return SYNC_GENERATION_PROTOCOL && RESTORE_EXECUTION_ENABLED && accountMatchesScope() && scopeGeneration !== null;
+  }
+
+  function restoreRequestPrefix() {
+    return generationAccountPrefix() + "restore-request:";
+  }
+
+  function pendingRestoreRequests() {
+    if (!restoreEnabled()) return [];
+    const base = restoreRequestPrefix(), records = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (typeof key !== "string" || !key.startsWith(base)) continue;
+      const id = key.slice(base.length);
+      if (!validRestoreId(id)) continue;
+      try {
+        const record = JSON.parse(localStorage.getItem(key));
+        records.push({ requestId: id, snapshotDate: record?.snapshotDate || null });
+      } catch { records.push({ requestId: id, snapshotDate: null }); }
+    }
+    return records;
+  }
+
+  function restorePausesWrites() {
+    if (!restoreEnabled()) return false;
+    try { return restoreInFlight || pendingRestoreRequests().length > 0; }
+    catch { return true; } // fail closed if local recovery markers cannot be read
+  }
+
+  function restoreResultReload(generation) {
+    if (!validGeneration(generation)) return;
+    // A status query may report a completed *earlier* restore. Only reload
+    // when a newer generation was observed, never regress the local scope.
+    if (scopeGeneration !== null && BigInt(generation) > BigInt(scopeGeneration)) {
+      try { acceptCloudGeneration(generation); } catch {}
+      requestAccountReload("復元が完了しました。復元後のデータを読み込みます。");
+    }
+  }
+
+  function runningTimer(value) {
+    if (!value || typeof value !== "object") return false;
+    return [value.sidework, value.interrupt, value.chore, ...(Array.isArray(value.items) ? value.items : [])]
+      .some(item => item?.running === true);
+  }
+
+  function acceptCloudGeneration(generation) {
+    if (!validGeneration(generation)) throw new Error("Invalid cloud generation");
+    const cached = cachedGeneration();
+    if (cached !== null && BigInt(generation) < BigInt(cached)) {
+      if (scopeGeneration !== null && BigInt(scopeGeneration) < BigInt(cached)) {
+        requestAccountReload("別の画面で復元後のデータを確認しました。以前の端末データは保持します。");
+      }
+      throw new Error("Cloud response predates a known restoration");
+    }
+    if (cached === null || BigInt(generation) > BigInt(cached)) {
+      localStorage.setItem(generationStoragePrefix(generation) + "observed", "1");
+    }
+    if (scopeGeneration === null) {
+      scopeGeneration = generation;
+    } else if (scopeGeneration !== generation) {
+      // Keep all older data in its own storage namespace. Never assimilate
+      // a new generation into a document still holding old in-memory data.
+      requestAccountReload("クラウドで復元が行われました。以前の端末データを残したまま、新しいデータを読み込みます。");
+      throw new Error("Cloud generation changed");
+    }
+  }
+
+  function profilePrefix() {
+    if (!scopeChosen) throw new Error("Storage owner not established");
+    if (SYNC_GENERATION_PROTOCOL && scopeUserId) return generationStoragePrefix(scopeGeneration);
+    return PROFILE_PREFIX + (scopeUserId ? "account:" + encodeURIComponent(scopeUserId) : "guest") + ":";
+  }
+
+  function profileKey(key) {
+    if (!PROFILE_KEYS.has(key)) throw new Error("Unknown profile key");
+    return profilePrefix() + key;
+  }
+
+  const profileStorage = {
+    getItem: key => localStorage.getItem(profileKey(key)),
+    setItem: (key, value) => localStorage.setItem(profileKey(key), value),
+    removeItem: key => localStorage.removeItem(profileKey(key)),
+  };
+
+  function hasEstablishedProfile() {
+    if (!scopeChosen) return false;
+    if (!scopeUserId) return true;
+    try { return localStorage.getItem(profilePrefix() + "initialized") === "1"; }
+    catch { return false; }
+  }
+
+  function legacyDataExists() {
+    try { return [...PROFILE_KEYS].some(key => localStorage.getItem(key) !== null); }
+    catch { return false; }
+  }
+
+  function showAccountGate(message) {
+    gateVisible = true;
+    document.body?.classList?.add("account-gated");
+    const gate = document.getElementById("accountGate");
+    const status = document.getElementById("accountGateMessage");
+    const logout = document.getElementById("accountGateLogout");
+    if (gate) gate.hidden = false;
+    if (status) status.textContent = message;
+    if (logout) logout.hidden = !session || scopeMismatch;
+  }
+
+  function requestAccountReload(message = "アカウントが変わりました。安全のため画面を切り替えています。") {
+    // A new account or a sign-out is a security boundary, not a normal
+    // background refresh. Hide the old DOM immediately, including modals.
+    scopeMismatch = true;
+    if (accountReloadQueued) return;
+    accountReloadQueued = true;
+    showAccountGate(message);
+    setTimeout(() => location.reload(), 0);
+  }
+
+  function accountMatchesScope() {
+    return scopeChosen && !!scopeUserId && !scopeMismatch && userIdOf(session) === scopeUserId;
+  }
+
+  window.AppDataStorage = {
+    ...profileStorage,
+    openView() {
+      if (!scopeChosen || scopeMismatch || !hasEstablishedProfile()) {
+        showAccountGate(scopeMismatch ? "アカウントを切り替えています。" :
+          libraryMissing ? LIBRARY_BLOCKED_MESSAGE :
+          "安全のため、ログイン状態と初回の同期を確認しています。データには変更を加えません。通信状態をご確認ください。");
+        return false;
+      }
+      viewActivated = true;
+      if (USAGE_STATS_ENABLED) recordUsage(false);
+      return true;
+    },
+  };
+
+
+  function readConflictCopies(userId) {
+    if (!userId) return [];
+    const raw = localStorage.getItem(CONFLICT_PREFIX + userId);
+    if (raw === null) return [];
+    const copies = JSON.parse(raw);
+    if (!Array.isArray(copies)) throw new Error("Invalid conflict backup");
+    return copies;
+  }
+
+  function preserveConflict(userId, key, value, editedAt, serverUpdatedAt) {
+    // Save first, then adopt the remote value. If storage is full or the
+    // backup cannot be saved, throw and leave the edit queued and untouched.
+    const copies = readConflictCopies(userId);
+    if (copies.some(copy => copy.key === key && copy.editedAt === editedAt &&
+      JSON.stringify(copy.value) === JSON.stringify(value))) return;
+    copies.push({ key, value, editedAt, serverUpdatedAt, savedAt: new Date().toISOString() });
+    localStorage.setItem(CONFLICT_PREFIX + userId, JSON.stringify(copies));
+  }
+
+  function canonicalJson(value) {
+    return JSON.stringify(value, (_, item) => {
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        return Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]));
+      }
+      return item;
+    });
+  }
+
+  // A restore must treat related categories as one set: task IDs, timer
+  // records, and timetable period IDs cross these storage boundaries.
+  const RECOVERY_GROUPS = [
+    ["v6", "history:v1", "drafts:v1", "plans:v1", "someday:v1", "priorityTasks:v1", "thisWeekTasks:v1"],
+    ["timetable:v1", "periodSettings:v1"],
+  ];
+  const objectValue = value => value !== null && typeof value === "object" && !Array.isArray(value);
+  function recoveryShapeMatches(key, value) {
+    if (key === "v6") return objectValue(value) && typeof value.day === "string" &&
+      Array.isArray(value.items) && ["sidework", "interrupt", "chore"].every(k => objectValue(value[k]));
+    if (["history:v1", "someday:v1"].includes(key)) return Array.isArray(value);
+    if (key === "dayTitles:v1") return Array.isArray(value) || objectValue(value);
+    if (key === "periodSettings:v1") return objectValue(value) && Array.isArray(value.periods);
+    if (key === "calendarHourRange:v1") return objectValue(value) &&
+      Number.isFinite(value.startMin) && Number.isFinite(value.endMin) && value.endMin - value.startMin >= 60;
+    return objectValue(value);
+  }
+
+  // Only compare known row fields, independent of API ordering. Including
+  // version stamps detects an intervening edit even when its value matches.
+  function recoveryRowsEqual(a, b, timestampKey) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    const index = new Map(b.map(row => [row.key, row]));
+    return index.size === b.length && a.every(row => {
+      const other = index.get(row.key);
+      return other && row[timestampKey] === other[timestampKey] &&
+        canonicalJson(row.value) === canonicalJson(other.value);
+    });
+  }
+
+  function makeRecoveryPlan(preview) {
+    const snapshot = new Map(preview.rows.map(row => [row.key, row.value]));
+    const current = new Set(preview.currentRows.map(row => row.key));
+    const actions = preview.changes.map(({ key, status }) => {
+      const known = Object.prototype.hasOwnProperty.call(LOCAL_KEY_MAP, key);
+      let action = "keep";
+      if (!known) action = current.has(key) ? "keep-unknown" : "skip-unknown";
+      else if (snapshot.has(key) && !recoveryShapeMatches(key, snapshot.get(key))) action = "invalid";
+      else if (status === "changed" || status === "backup-only") action = "restore";
+      else if (status === "same") action = "same";
+      return { key, action };
+    });
+    const invalid = actions.filter(row => row.action === "invalid").map(row => row.key);
+    const incomplete = RECOVERY_GROUPS.flatMap(group =>
+      group.some(key => actions.some(row => row.key === key && row.action === "restore")) ?
+        group.filter(key => current.has(key) && !snapshot.has(key)) : []);
+    return { actions, invalid, incomplete };
+  }
+
+  function readRecoveryDeviceRows(prefix = profilePrefix()) {
+    const records = [];
+    for (const [key, localKey] of Object.entries(LOCAL_KEY_MAP)) {
+      const raw = localStorage.getItem(prefix + localKey);
+      if (raw === null) continue;
+      try { records.push({ key, value: JSON.parse(raw) }); }
+      catch { records.push({ key, raw, parseError: true }); }
+    }
+    return records;
+  }
 
   function loadMeta() {
     try {
-      return JSON.parse(localStorage.getItem(SYNC_META_KEY)) || {};
+      return JSON.parse(profileStorage.getItem(SYNC_META_KEY)) || {};
     } catch {
       return {};
     }
   }
 
   function saveMeta(meta) {
-    localStorage.setItem(SYNC_META_KEY, JSON.stringify(meta));
+    profileStorage.setItem(SYNC_META_KEY, JSON.stringify(meta));
   }
 
   function markEdited(syncKey) {
@@ -106,18 +425,34 @@
     const prevSyncedAt = (meta[syncKey] && meta[syncKey].syncedAt) || 0;
     const ts = atLeast != null ? atLeast : Date.now();
     meta[syncKey] = { ...meta[syncKey], syncedAt: Math.max(prevSyncedAt, ts) };
+    delete meta[syncKey].conflictPending;
+    saveMeta(meta);
+  }
+
+  function markConflict(syncKey) {
+    const meta = loadMeta();
+    meta[syncKey] = { ...meta[syncKey], conflictPending: true };
     saveMeta(meta);
   }
 
   function hasUnsyncedLocalEdit(syncKey) {
     const entry = loadMeta()[syncKey];
+    if (entry?.conflictPending) return true;
     if (!entry || !entry.editedAt) return false;
     return !entry.syncedAt || entry.editedAt > entry.syncedAt;
   }
 
-  const configured = !!(SUPABASE_URL && SUPABASE_ANON_KEY && window.supabase);
+  const syncExpected = !!(SUPABASE_URL && SUPABASE_ANON_KEY);
+  const configured = syncExpected && typeof window.supabase?.createClient === "function";
+  const libraryMissing = syncExpected && !configured;
+  let signInInFlight = false;
+  let signInFailed = false;
   let client = null;
   let session = null;
+  let authChecking = true;
+  let syncError = false;
+  let initialSyncNeeded = false;
+  let lastConfirmedSyncAt = null;
   const pending = {}; // syncKey -> latest value waiting to be pushed
   const timers = {}; // syncKey -> pending setTimeout id
   // markDirty(syncKey, value)へ最後に渡した値のJSON文字列 — 中身が前回と
@@ -130,13 +465,96 @@
   // 参照)。
   const inFlightPushes = {};
 
+  function renderSyncStatus() {
+    const label = document.getElementById("syncStatus");
+    const badge = document.getElementById("settingsSyncBadge");
+    const retry = document.getElementById("syncRetryBtn");
+    const signButton = document.getElementById("syncBtn");
+    const legacyNotice = document.getElementById("legacyDataNotice");
+    if (legacyNotice) legacyNotice.hidden = !legacyDataExists();
+    const busy = authChecking || signInInFlight || !!syncInFlight || backgroundCheckInFlight;
+    let state = "offline";
+    let message = "未ログイン（このブラウザのゲスト領域に保存）";
+    if (libraryMissing) {
+      state = "error";
+      message = "ログイン機能を読み込めませんでした。通信状態を確認して「再読み込み」をお試しください。";
+    } else if (scopeMismatch) {
+      state = "pending";
+      message = "アカウントの切り替え中…";
+    } else if (syncError) {
+      state = "error";
+      message = "クラウド同期に接続できません。端末内のデータは保持されます。「今すぐ同期」で再試行できます。";
+    } else if (signInInFlight) {
+      state = "pending";
+      message = "Googleログインを開いています…";
+    } else if (signInFailed) {
+      state = "error";
+      message = "Googleログインを開始できませんでした。通信状態を確認して、もう一度「Googleでログイン」をお試しください。";
+    } else if (busy || initialSyncNeeded) {
+      state = "pending";
+      message = "クラウドとの同期を確認中…";
+    } else if (session && (Object.keys(pending).length || Object.keys(inFlightPushes).length)) {
+      state = "pending";
+      message = "未送信の変更があります（端末内に保存済み）";
+    } else if (session) {
+      state = "ready";
+      message = "クラウド同期の接続を確認済み";
+      if (lastConfirmedSyncAt !== null) {
+        message += "（最終確認: " + new Date(lastConfirmedSyncAt).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" }) + "）";
+      }
+    }
+    if (accountMatchesScope()) {
+      if (restorePausesWrites()) {
+        state = "warning";
+        message = restoreInFlight ? "復元処理中です。端末の変更は送信せず保持します。" :
+          "復元の結果を確認してください。設定のバックアップ履歴から確認するまで端末の変更を送信しません。";
+      }
+      try {
+        if (readConflictCopies(session.user.id).length) {
+          if (state === "ready") state = "warning";
+          message += "。別端末との競合で退避した編集があります。設定のバックアップ履歴で保存できます。";
+        }
+      } catch (err) {
+        if (state === "ready") state = "warning";
+        message += "。端末の退避データを読み込めません。";
+      }
+    }
+    if (label) {
+      label.hidden = !syncExpected;
+      if (label.textContent !== message) label.textContent = message;
+    }
+    if (badge) {
+      badge.hidden = !syncExpected;
+      badge.dataset.syncState = state;
+      badge.title = message;
+      badge.setAttribute("aria-label", message);
+    }
+    if (retry) {
+      retry.hidden = !syncExpected || (!libraryMissing && !session && !syncError);
+      retry.textContent = libraryMissing ? "再読み込み" : "今すぐ同期";
+      retry.disabled = busy;
+    }
+    if (signButton) {
+      signButton.hidden = !configured;
+      signButton.disabled = authChecking || signInInFlight || scopeMismatch;
+      const email = session?.user?.email || "";
+      signButton.textContent = session ? (email ? email.split("@")[0] + " ログアウト" : "ログアウト") : "Googleでログイン";
+    }
+  }
+
   function log(...args) {
     console.log("[AppSync]", ...args);
   }
 
   async function upsertKey(syncKey, value, editedAtSnapshot) {
-    if (!client || !session || value === undefined) return;
+    if (!client || !accountMatchesScope() || value === undefined || restorePausesWrites()) return false;
+    const userId = session.user.id;
     try {
+      const known = SYNC_GENERATION_PROTOCOL ? cachedGeneration() : null;
+      if (known !== null && scopeGeneration !== null && BigInt(known) > BigInt(scopeGeneration)) {
+        requestAccountReload("別の画面で復元後のデータを確認しました。以前の端末データは保持します。");
+        return false;
+      }
       const isMergeable = MERGEABLE_TEXT_KEYS.includes(syncKey);
       // pushする前に、サーバー側に既にこのpush(editedAtSnapshot時点の
       // 編集)より新しい内容が無いか確認する。タブがスリープ/バックグラウ
@@ -149,8 +567,16 @@
       // メモ系(isMergeable)は下で常にサーバー側の内容とマージしてから
       // pushするので、この「古いので諦める」判定自体が不要(マージが
       // 既に安全な統合結果を作る)。
-      const existing = editedAtSnapshot != null || isMergeable ? (await fetchAllRows())[syncKey] : null;
-      if (isMergeable && existing && value && typeof value === "object") {
+      const existing = (await fetchAllRows())[syncKey];
+      if (!accountMatchesScope() || session.user.id !== userId) return false;
+      // An edit can arrive while the read is in flight. Never overwrite its
+      // local value with a merge or a remote value for an older edit.
+      if (editedAtSnapshot != null &&
+          ((loadMeta()[syncKey] || {}).editedAt > editedAtSnapshot ||
+           Object.prototype.hasOwnProperty.call(pending, syncKey))) {
+        return true; // the queued, newer value will be sent next
+      }
+      if (isMergeable && existing && editedAtSnapshot != null && value && typeof value === "object") {
         // 複数端末がほぼ同時にメモ欄へ書き込んだ場合、後からpushした方が
         // サーバー側を丸ごと上書きして先に書いた方の内容が跡形もなく
         // 消えてしまっていた不具合の対策。サーバー側の最新内容と食い違う
@@ -162,57 +588,126 @@
           const localKey = LOCAL_KEY_MAP[syncKey];
           if (localKey) {
             const json = JSON.stringify(value);
-            localStorage.setItem(localKey, json);
+            profileStorage.setItem(localKey, json);
             lastMarkedJson[syncKey] = json;
           }
         }
-      } else if (editedAtSnapshot != null && existing && new Date(existing.updated_at).getTime() > editedAtSnapshot) {
+      } else if (existing && (editedAtSnapshot == null || (loadMeta()[syncKey] || {}).conflictPending || new Date(existing.updated_at).getTime() > editedAtSnapshot)) {
         // サーバー側の方が新しい — この古い内容では上書きせず、
         // 代わりにサーバー側を取り込んで諦める(次のリロードで反映)。
         const localKey = LOCAL_KEY_MAP[syncKey];
         if (localKey) {
+          if (canonicalJson(value) !== canonicalJson(existing.value)) {
+            preserveConflict(userId, syncKey, value, editedAtSnapshot, existing.updated_at);
+          }
+          // A retry may arrive while the user is typing in an unrelated
+          // task or note. Do not replace data and reload under their input.
+          if (isUserTyping() && Date.now() >= BOOT_APPLY_DEADLINE) {
+            markConflict(syncKey);
+            return false;
+          }
           const json = JSON.stringify(existing.value);
-          localStorage.setItem(localKey, json);
+          profileStorage.setItem(localKey, json);
           lastMarkedJson[syncKey] = json;
         }
-        markSynced(syncKey, Date.now());
+        markSynced(syncKey, editedAtSnapshot);
         log("push superseded by newer server value for", syncKey, "— adopted server value");
         location.reload();
-        return;
+        return true;
       }
       // supabase-js resolves this even on a server-side rejection (e.g. an
       // RLS policy violation) rather than throwing — the failure only shows
       // up in the returned `error`, never as a caught exception.
-      const { error } = await client.from("app_data").upsert({
-        user_id: session.user.id,
+      // Conditional write: if the row changes between the read and write,
+      // retain the edit for retry instead of overwriting another device.
+      const nextTime = existing ? Math.max(Date.now(), new Date(existing.updated_at).getTime() + 1) : Date.now();
+      const payload = {
+        user_id: userId,
         key: syncKey,
         value,
-        updated_at: new Date().toISOString(),
-      });
-      if (error) throw error;
+        updated_at: new Date(nextTime).toISOString(),
+      };
+      if (SYNC_GENERATION_PROTOCOL) {
+        const { data, error } = await client.rpc("singletask_write_v2", {
+          p_generation: scopeGeneration, p_key: syncKey, p_value: value,
+          p_expected_updated_at: existing ? existing.updated_at : null,
+        });
+        if (error) throw error;
+        if (!accountMatchesScope() || session.user.id !== userId) return false;
+        if (data?.status === "stale-generation") {
+          acceptCloudGeneration(data.generation); // records newer generation and gates old tab
+          throw new Error("Cloud rejected old generation");
+        }
+        if (data?.status === "conflict") {
+          markConflict(syncKey);
+          throw new Error("Concurrent cloud edit");
+        }
+        if (data?.status !== "written" || data.generation !== scopeGeneration) throw new Error("Invalid sync write response");
+      } else if (existing) {
+        const { data, error } = await client.from("app_data").update(payload)
+          .eq("user_id", userId).eq("key", syncKey).eq("updated_at", existing.updated_at)
+          .select("key");
+        if (error) throw error;
+        if (!Array.isArray(data) || data.length !== 1) {
+          if (accountMatchesScope() && session.user.id === userId) markConflict(syncKey);
+          throw new Error("Concurrent cloud edit");
+        }
+      } else {
+        const { error } = await client.from("app_data").insert(payload);
+        if (error) {
+          if (error.code === "23505" && accountMatchesScope() && session.user.id === userId) markConflict(syncKey);
+          throw error;
+        }
+      }
+      if (!accountMatchesScope() || session.user.id !== userId) return false;
       markSynced(syncKey, editedAtSnapshot);
+      return true;
     } catch (err) {
       log("push failed for", syncKey, err);
+      syncError = true;
+      renderSyncStatus();
+      return false;
     }
   }
 
   async function pushKey(syncKey) {
+    if (timers[syncKey]) clearTimeout(timers[syncKey]);
+    delete timers[syncKey];
+    if (!accountMatchesScope() || initialSyncNeeded || restorePausesWrites() ||
+        !Object.prototype.hasOwnProperty.call(pending, syncKey)) return;
+    if (inFlightPushes[syncKey]) {
+      schedulePush(syncKey);
+      return inFlightPushes[syncKey];
+    }
+    const userId = session.user.id;
     const value = pending[syncKey];
     const editedAtSnapshot = (loadMeta()[syncKey] || {}).editedAt;
     delete pending[syncKey];
-    delete timers[syncKey];
     const promise = upsertKey(syncKey, value, editedAtSnapshot);
     inFlightPushes[syncKey] = promise;
+    renderSyncStatus();
+    let ok = false;
     try {
-      await promise;
+      ok = await promise;
+      // Do not lose a failed send; keep the newest value queued. The
+      // local edit metadata also survives a page close or refresh.
+      if (!ok && accountMatchesScope() && session.user.id === userId &&
+          !Object.prototype.hasOwnProperty.call(pending, syncKey)) {
+        pending[syncKey] = value;
+      }
     } finally {
       if (inFlightPushes[syncKey] === promise) delete inFlightPushes[syncKey];
+      if (Object.prototype.hasOwnProperty.call(pending, syncKey)) {
+        schedulePush(syncKey, ok ? PUSH_THROTTLE_MS : PUSH_RETRY_MS);
+      }
+      if (ok && !Object.keys(pending).length && !Object.keys(inFlightPushes).length) syncError = false;
+      renderSyncStatus();
     }
   }
 
-  function schedulePush(syncKey) {
-    if (timers[syncKey]) return; // a push is already queued; it'll pick up the latest pending[syncKey] when it fires
-    timers[syncKey] = setTimeout(() => pushKey(syncKey), PUSH_THROTTLE_MS);
+  function schedulePush(syncKey, delay = PUSH_THROTTLE_MS) {
+    if (initialSyncNeeded || !accountMatchesScope() || timers[syncKey] || restorePausesWrites()) return;
+    timers[syncKey] = setTimeout(() => pushKey(syncKey), delay);
   }
 
   function flushAll() {
@@ -223,10 +718,6 @@
       }
       pushKey(syncKey);
     });
-    if (editPushTimer) {
-      clearTimeout(editPushTimer);
-      pushEditCount();
-    }
   }
 
   // 保留中(間引き待ち)のpushをすぐに発火させ、さらに現在通信中のpushも
@@ -254,29 +745,35 @@
   // server-side, so both keep working against the same simple
   // select().eq("user_id", …) mock used throughout the test suite.
   async function fetchAllRows() {
-    if (!client || !session) return {};
-    const { data, error } = await client.from("app_data").select("key, value, updated_at").eq("user_id", session.user.id);
-    if (error) throw error;
-    const out = {};
-    (data || []).forEach((row) => {
+    if (!client || !accountMatchesScope()) throw new Error("Cloud account has changed");
+    const userId = session.user.id;
+    const result = SYNC_GENERATION_PROTOCOL
+      ? await client.rpc("singletask_read_v2")
+      : await client.from("app_data").select("key, value, updated_at").eq("user_id", userId);
+    if (result.error) throw result.error;
+    if (!accountMatchesScope() || session.user.id !== userId) throw new Error("Cloud account has changed");
+    const data = SYNC_GENERATION_PROTOCOL ? result.data?.rows : result.data;
+    if (!Array.isArray(data)) throw new Error("Invalid cloud response");
+    const out = Object.create(null);
+    data.forEach((row) => {
+      if (!row || typeof row.key !== "string" || !Object.prototype.hasOwnProperty.call(row, "value") ||
+          !Number.isFinite(new Date(row.updated_at).getTime()) || Object.prototype.hasOwnProperty.call(out, row.key)) throw new Error("Invalid cloud row");
       out[row.key] = { value: row.value, updated_at: row.updated_at };
     });
+    if (SYNC_GENERATION_PROTOCOL) acceptCloudGeneration(result.data.generation);
     return out;
   }
 
   async function pullAll() {
-    if (!client || !session) return {};
-    try {
-      const rows = await fetchAllRows();
-      const out = {};
-      Object.entries(rows).forEach(([key, row]) => {
-        out[key] = row.value;
-      });
-      return out;
-    } catch (err) {
-      log("pull failed", err);
-      return {};
-    }
+    if (!client || !accountMatchesScope()) throw new Error("Cloud account has changed");
+    // A failed read is NOT an empty account. The caller must stop on
+    // failure instead of seeding potentially stale local values.
+    const rows = await fetchAllRows();
+    const out = {};
+    Object.entries(rows).forEach(([key, row]) => {
+      out[key] = row.value;
+    });
+    return out;
   }
 
   // On sign-in, the cloud copy (if any) wins over whatever happens to be
@@ -306,12 +803,28 @@
 
   async function initialSync() {
     if (syncInFlight) return syncInFlight;
+    if (!accountMatchesScope()) return false;
+    const userId = session.user.id;
+    initialSyncNeeded = true;
+    renderSyncStatus();
     syncInFlight = (async () => {
       const remote = await pullAll();
+      if (!accountMatchesScope() || session.user.id !== userId) return false;
+      // After the main app has begun rendering, it owns the in-memory copy.
+      // Wait for a safe reload rather than changing localStorage underneath it.
+      if (Date.now() >= BOOT_APPLY_DEADLINE && (!gateVisible || viewActivated)) return false;
+      const established = hasEstablishedProfile();
+      if (!established) profileStorage.removeItem(SYNC_META_KEY);
       const pushes = [];
       Object.entries(LOCAL_KEY_MAP).forEach(([syncKey, localKey]) => {
         const remoteHasKey = Object.prototype.hasOwnProperty.call(remote, syncKey);
-        if (remoteHasKey && !hasUnsyncedLocalEdit(syncKey)) {
+        if (!established && !remoteHasKey) {
+          // Incomplete first download is not a user edit and must never
+          // be sent to the cloud. A view cannot open before initialization.
+          profileStorage.removeItem(localKey);
+          return;
+        }
+        if (remoteHasKey && (!established || !hasUnsyncedLocalEdit(syncKey))) {
           let valueToStore = remote[syncKey];
           // このタブ自身は「未pushの編集」を抱えていない(=最後に自分が
           // 見た内容は既にサーバーへ届いている)はずなのに、それでも今の
@@ -320,10 +833,10 @@
           // だけは、ここで黙ってサーバー側の内容で丸ごと上書きせず、双方に
           // 相手には無い内容があれば区切り線付きで残す(この後さらに
           // schedulePushで他端末側にも伝える)。
-          if (MERGEABLE_TEXT_KEYS.includes(syncKey)) {
+          if (established && MERGEABLE_TEXT_KEYS.includes(syncKey)) {
             let localObj = null;
             try {
-              const raw = localStorage.getItem(localKey);
+              const raw = profileStorage.getItem(localKey);
               localObj = raw ? JSON.parse(raw) : null;
             } catch (err) {
               localObj = null;
@@ -336,7 +849,7 @@
             }
           }
           const json = JSON.stringify(valueToStore);
-          localStorage.setItem(localKey, json);
+          profileStorage.setItem(localKey, json);
           markSynced(syncKey, Date.now());
           // この値を「直近でmarkDirtyに渡された値」として覚えておく —
           // 直後に始まる毎秒の自動保存(script.jsのsetInterval)が同じ値で
@@ -350,7 +863,7 @@
             schedulePush(syncKey);
           }
         } else {
-          const raw = localStorage.getItem(localKey);
+          const raw = profileStorage.getItem(localKey);
           if (raw !== null) {
             try {
               const editedAtSnapshot = (loadMeta()[syncKey] || {}).editedAt;
@@ -362,92 +875,96 @@
           }
         }
       });
-      await Promise.all(pushes);
+      const results = await Promise.all(pushes);
+      if (!results.every(Boolean) || !accountMatchesScope()) return false;
+      localStorage.setItem(profilePrefix() + "initialized", "1");
+      return true;
     })();
     try {
-      await syncInFlight;
+      const ok = await syncInFlight;
+      initialSyncNeeded = !ok;
+      if (ok) {
+        syncError = false;
+        lastConfirmedSyncAt = Date.now();
+        Object.keys(pending).forEach((key) => schedulePush(key));
+        if (gateVisible && !viewActivated) requestAccountReload();
+      }
+      return ok;
+    } catch (err) {
+      syncError = true;
+      log("initial sync failed; local data retained", err);
+      // Offline boot may open only a previously initialized generation,
+      // never a legacy profile or an unverified/empty new generation.
+      if (SYNC_GENERATION_PROTOCOL && scopeGeneration === null && accountMatchesScope()) {
+        try {
+          const cached = cachedGeneration();
+          if (cached !== null && localStorage.getItem(generationStoragePrefix(cached) + "initialized") === "1") {
+            scopeGeneration = cached;
+          }
+        } catch (cacheError) { log("generation cache unavailable", cacheError); }
+      }
+      return false;
     } finally {
       syncInFlight = null;
+      renderSyncStatus();
     }
   }
 
-  // 匿名の端末ID: サインイン不要で「継続利用(何日にまたがって開いたか)」
-  // や「編集した数」を端末ごとに紐付けて把握するための、localStorageに
-  // 一度だけ生成して保存するランダムID(個人情報は含まない)。
-  const DEVICE_ID_KEY = "todoStopwatch:deviceId:v1";
-  function getOrCreateDeviceId() {
+  // Optional account-level usage. No identifier, date, task payload or
+  // increment is supplied by the browser; the server derives identity/day.
+  let usageDay = "";
+  let usageVisitSent = false;
+  let usageEditSent = false;
+  let usageInFlight = false;
+  let usageEditPending = false;
+  const usageAvailable = () => USAGE_STATS_ENABLED && !!client && viewActivated && accountMatchesScope();
+  const usageConsentKey = () => "todoStopwatch:usageConsent:v1:" + encodeURIComponent(scopeUserId);
+  function hasUsageConsent() {
+    if (!usageAvailable()) return false;
+    try { return localStorage.getItem(usageConsentKey()) === "1"; }
+    catch { return false; }
+  }
+  function setUsageConsent(allowed) {
+    if (!usageAvailable()) return;
     try {
-      let id = localStorage.getItem(DEVICE_ID_KEY);
-      if (!id) {
-        id = window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        localStorage.setItem(DEVICE_ID_KEY, id);
+      if (allowed === true) {
+        localStorage.setItem(usageConsentKey(), "1");
+        recordUsage(false);
+      } else {
+        localStorage.removeItem(usageConsentKey());
+        usageEditPending = false;
       }
-      return id;
-    } catch {
-      return null;
+    } catch { /* Consent failure leaves collection unavailable. */ }
+  }
+  async function recordUsage(edited) {
+    if (!hasUsageConsent()) return;
+    const day = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    if (day !== usageDay) {
+      usageDay = day;
+      usageVisitSent = false;
+      usageEditSent = false;
+      usageEditPending = false;
     }
-  }
-
-  function todayStr() {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  }
-
-  // アクセス数・継続利用状況の把握用に、サインインの有無を問わず、この
-  // 端末で「日付が変わって初めて開いた時」だけpage_visitsへ1行記録し、
-  // device_stats(端末ごとの初回/最終アクセス日時)も更新する(誰が開いた
-  // かは分からない匿名カウント、端末ごとのdevice_idだけ紐付く)。タブを
-  // 閉じずに日をまたいで開きっぱなしにするケースにも対応できるよう、
-  // 起動時だけでなくINTERVALでも日付が変わっていないか確認する。
-  // 失敗しても画面には一切影響させない。
-  const VISIT_DATE_KEY = "todoStopwatch:visitLoggedDate:v1";
-  const VISIT_RECHECK_MS = 15 * 60 * 1000;
-  function logVisitIfNewDay() {
+    if (edited === true && !usageEditSent) usageEditPending = true;
+    if (usageInFlight || (usageVisitSent && !usageEditPending)) return;
+    const sendingEdit = usageEditPending;
+    usageInFlight = true;
+    let succeeded = false;
     try {
-      const today = todayStr();
-      if (localStorage.getItem(VISIT_DATE_KEY) === today) return;
-      localStorage.setItem(VISIT_DATE_KEY, today);
-      const deviceId = getOrCreateDeviceId();
-      const now = new Date().toISOString();
-      client.from("page_visits").insert({ device_id: deviceId }).then(({ error }) => {
-        if (error) log("visit log failed", error);
-      });
-      client.from("device_stats").upsert({ device_id: deviceId, last_seen: now }, { onConflict: "device_id" }).then(({ error }) => {
-        if (error) log("device_stats upsert failed", error);
-      });
-    } catch (err) {
-      log("visit log failed", err);
-    }
+      const { error, data } = await client.rpc("singletask_usage_record_v1", { p_edited: sendingEdit });
+      if (!error && data === true && hasUsageConsent() && usageDay === day) {
+        usageVisitSent = true;
+        if (sendingEdit) {
+          usageEditSent = true;
+          usageEditPending = false;
+        }
+        succeeded = true;
+      }
+    } catch { /* Usage must never interfere with the planner or sync. */ }
+    finally { usageInFlight = false; }
+    if (succeeded && usageEditPending) recordUsage(true);
   }
-
-  // 「編集した数」の把握用: script.jsのcaptureUndoSnapshot()(実質的な
-  // ユーザー操作のたびに呼ばれる、undo用のスナップショット取得)から
-  // window.AppSync.recordEdit()経由で呼ばれるカウンター。1秒おきに動く
-  // タイマーの自動保存では呼ばれないため、実際の編集操作の回数に近い値に
-  // なる。ローカルの累計値をlocalStorageに保持し、Supabaseへの反映は
-  // EDIT_PUSH_THROTTLE_MSごとに間引いて送る(1編集ごとに通信しない)。
-  const EDIT_COUNT_KEY = "todoStopwatch:editCount:v1";
-  const EDIT_PUSH_THROTTLE_MS = 8000;
-  let editPushTimer = null;
-  function pushEditCount() {
-    editPushTimer = null;
-    const deviceId = getOrCreateDeviceId();
-    if (!deviceId) return;
-    const count = Number(localStorage.getItem(EDIT_COUNT_KEY) || 0);
-    client.from("device_stats").upsert({ device_id: deviceId, edit_count: count, last_seen: new Date().toISOString() }, { onConflict: "device_id" }).then(({ error }) => {
-      if (error) log("edit count push failed", error);
-    });
-  }
-  function recordEdit() {
-    if (!configured) return;
-    try {
-      const count = Number(localStorage.getItem(EDIT_COUNT_KEY) || 0) + 1;
-      localStorage.setItem(EDIT_COUNT_KEY, String(count));
-      if (!editPushTimer) editPushTimer = setTimeout(pushEditCount, EDIT_PUSH_THROTTLE_MS);
-    } catch (err) {
-      log("edit count record failed", err);
-    }
-  }
+  function recordEdit() { if (USAGE_STATS_ENABLED) recordUsage(true); }
 
   // 入力中(INPUT/TEXTAREA/contentEditableにフォーカスがある)場合は、たとえ
   // 他端末からの更新を検知しても今リロードすると入力中の内容が消えてしまう
@@ -478,19 +995,38 @@
       if (changed) return;
       if (!Object.prototype.hasOwnProperty.call(remote, syncKey)) return;
       if (hasUnsyncedLocalEdit(syncKey)) return; // このタブでの未push編集を優先
-      const remoteJson = JSON.stringify(remote[syncKey]);
-      if (remoteJson !== localStorage.getItem(localKey)) changed = true;
+      const raw = profileStorage.getItem(localKey);
+      if (raw === null) { changed = true; return; }
+      try {
+        if (canonicalJson(remote[syncKey]) !== canonicalJson(JSON.parse(raw))) changed = true;
+      } catch {
+        changed = true;
+      }
     });
     return changed;
   }
 
   async function checkForRemoteUpdates() {
-    if (!configured || !session) return;
-    if (syncInFlight || backgroundCheckInFlight) return;
+    if (!configured || !accountMatchesScope()) return;
+    if (syncInFlight || backgroundCheckInFlight || restoreInFlight) return;
     backgroundCheckInFlight = true;
+    renderSyncStatus();
     try {
+      if (initialSyncNeeded) {
+        // Confirm that the backend is reachable before attempting a fresh
+        // boot. A failed pull must not trigger uploads or a reload loop.
+        await pullAll();
+        if (!isUserTyping()) location.reload();
+        return;
+      }
       await awaitPendingPushes();
-      if (!(await remoteDiffersFromLocal())) return;
+      const differs = await remoteDiffersFromLocal();
+      if (!Object.keys(pending).length && !Object.keys(inFlightPushes).length) syncError = false;
+      renderSyncStatus();
+      if (!differs) {
+        if (!Object.keys(pending).length && !Object.keys(inFlightPushes).length) lastConfirmedSyncAt = Date.now();
+        return;
+      }
       // ここで一度差分ありと出ても即リロードしない: 直前のawaitPendingPushes
       // でこのタブのpushは確実に完了させているとはいえ、pull自体が読み取り
       // 用の別リクエストである以上、サーバー側の反映タイミング次第で
@@ -508,8 +1044,12 @@
       // (AppSyncReady → initialSync())で改めて最新値を取り込むので、
       // ここでは即座にreloadするだけでよい。
       location.reload();
+    } catch (err) {
+      syncError = true;
+      log("background sync check failed", err);
     } finally {
       backgroundCheckInFlight = false;
+      renderSyncStatus();
     }
   }
 
@@ -523,47 +1063,119 @@
   // 塞がないようにする。
   const SESSION_FETCH_TIMEOUT_MS = 6000;
   async function getSessionWithTimeout() {
-    return Promise.race([
-      client.auth.getSession(),
-      new Promise((resolve) => setTimeout(() => resolve({ data: { session: null } }), SESSION_FETCH_TIMEOUT_MS)),
-    ]);
+    let timeout;
+    try {
+      const result = await Promise.race([
+        client.auth.getSession(),
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error("Session check timed out")), SESSION_FETCH_TIMEOUT_MS);
+        }),
+      ]);
+      if (result.error) throw result.error;
+      return result.data.session;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
-  async function init() {
-    if (!configured) return;
-    client = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-    logVisitIfNewDay();
-    setInterval(logVisitIfNewDay, VISIT_RECHECK_MS);
-    const { data } = await getSessionWithTimeout();
-    session = data.session;
-    if (session) await initialSync();
-    setInterval(checkForRemoteUpdates, BACKGROUND_SYNC_CHECK_MS);
-
-    client.auth.onAuthStateChange(async (_event, newSession) => {
-      const wasSignedIn = !!session;
-      const isSignedIn = !!newSession;
+  function retrySessionCheck() {
+    if (session || authChecking || !syncError || !client || scopeMismatch) return;
+    authChecking = true;
+    renderSyncStatus();
+    return getSessionWithTimeout().then((newSession) => {
+      if (session || scopeMismatch) return;
       session = newSession;
-      if (!wasSignedIn && isSignedIn) {
-        // just signed in (fresh sign-in, or a redirect back from Google) —
-        // pull first, then reload so every module re-reads the merged
-        // localStorage from a clean boot instead of drifting mid-session
-        await initialSync();
-        location.reload();
-      }
+      syncError = false;
+      if (!scopeChosen || userIdOf(newSession) !== scopeUserId) requestAccountReload();
+    }).catch((err) => {
+      log("session retry failed", err);
+    }).finally(() => {
+      authChecking = false;
+      renderSyncStatus();
     });
   }
 
-  const ready = init().catch((err) => log("init failed", err));
+  async function init() {
+    if (!configured) {
+      // An explicitly local-only installation can always open the guest
+      // profile. A CDN failure is different: never guess a prior account's
+      // identity or silently present unrelated guest data to that user.
+      if (libraryMissing && couldHaveSignedInSession()) {
+        showAccountGate(LIBRARY_BLOCKED_MESSAGE);
+      } else {
+        chooseScope(null);
+      }
+      authChecking = false;
+      renderSyncStatus();
+      return;
+    }
+    client = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    renderSyncStatus();
+    let bootAuthEvent;
+    let bootAuthEventSeen = false;
+    let bootAuthPending = true;
+    // Do not await Supabase calls inside onAuthStateChange: the callback
+    // holds an auth lock in supabase-js. Schedule database work afterward.
+    client.auth.onAuthStateChange((_event, newSession) => {
+      if (bootAuthPending) {
+        bootAuthEvent = newSession;
+        bootAuthEventSeen = true;
+        return;
+      }
+      session = newSession;
+      const nextUser = userIdOf(newSession);
+      if (!scopeChosen || nextUser !== scopeUserId) {
+        initialSyncNeeded = true;
+        lastConfirmedSyncAt = null;
+        requestAccountReload();
+      }
+      renderSyncStatus();
+    });
+    setInterval(() => {
+      if (USAGE_STATS_ENABLED && document.visibilityState === "visible") recordUsage(false);
+      if (session) checkForRemoteUpdates();
+      else retrySessionCheck();
+    }, BACKGROUND_SYNC_CHECK_MS);
+    try {
+      const newSession = await getSessionWithTimeout();
+      session = bootAuthEventSeen ? bootAuthEvent : newSession;
+      chooseScope(userIdOf(session));
+      rememberVerifiedAuthPresence(userIdOf(session));
+      syncError = false;
+    } catch (err) {
+      log("session check failed", err);
+      syncError = true;
+      // A failed session check is ambiguous even if an earlier auth
+      // event supplied a cached session. Do not open either profile.
+      session = null;
+    } finally {
+      bootAuthPending = false;
+      authChecking = false;
+      renderSyncStatus();
+    }
+    if (accountMatchesScope()) await initialSync();
+    else if (scopeChosen && scopeUserId === null && gateVisible) requestAccountReload();
+  }
+
+  const ready = init().catch((err) => {
+    authChecking = false;
+    syncError = true;
+    log("init failed", err);
+    renderSyncStatus();
+  });
 
   window.AppSyncReady = ready;
   window.AppSync = {
     isConfigured: () => configured,
-    isSignedIn: () => !!session,
-    userEmail: () => (session && session.user && session.user.email) || null,
+    isLibraryMissing: () => libraryMissing,
+    isSignedIn: () => accountMatchesScope(),
+    userEmail: () => accountMatchesScope() ? (session.user.email || null) : null,
     // Call after every localStorage.setItem for one of the six keys above —
     // a no-op when sync isn't configured or no one is signed in.
     markDirty(syncKey, value) {
-      if (!configured || !session) return;
+      // Still record edits under the immutable old profile if another
+      // tab signs out during a local save; sending is separately guarded.
+      if (!configured || !scopeUserId || !hasEstablishedProfile()) return;
       // script.js は実行中タイマーの有無に関わらず毎秒1回save*()を呼ぶ
       // (クラッシュ時の保険)ため、ここで中身が前回と全く同じ(=本当は
       // 何も変わっていない)呼び出しを弾かないと、「編集した」印
@@ -584,49 +1196,69 @@
         lastMarkedJson[syncKey] = json;
       }
       markEdited(syncKey);
-      pending[syncKey] = value;
+      // Copy the saved JSON, not a live object that subsequent UI edits can mutate.
+      pending[syncKey] = json === undefined ? value : JSON.parse(json);
       schedulePush(syncKey);
+      renderSyncStatus();
     },
-    // 「編集した数」カウンター用 — captureUndoSnapshot()から呼ばれる。
-    // サインインの有無を問わず有効(configuredであれば動く)。
     recordEdit,
-    // 設定ページ「開発者用」パネル用: 匿名のdevice_statsを全件取得する。
-    // device_stats自体は匿名(auth不要)のテーブルなので、サインインして
-    // いなくても(client自体さえ生成されていれば)動く。個人情報を含まない
-    // 集計値のみを返す想定。
-    async getDeviceStats() {
-      if (!configured || !client) return null;
-      try {
-        const { data, error } = await client
-          .from("device_stats")
-          .select("device_id, first_seen, last_seen, edit_count")
-          .order("last_seen", { ascending: false });
-        if (error) throw error;
-        return data || [];
-      } catch (err) {
-        log("device stats fetch failed", err);
-        return null;
-      }
+    usageAvailable,
+    hasUsageConsent,
+    setUsageConsent,
+    // Same guarded path as the periodic/background check; no new writes
+    // unless an edit was already queued (or initial sync is required).
+    syncNow() {
+      if (session) return checkForRemoteUpdates();
+      return retrySessionCheck();
     },
-    // 開発者用パネルの「テスト書き込み」用: この端末のdevice_idで実際に
-    // upsertを1回試し、成功/失敗(と失敗時の生のエラー内容)をそのまま
-    // 返す。iPadなどコンソールを開きにくい端末でも、原因(RLS・スキーマ
-    // 不一致・ネットワーク等)をその場で切り分けられるようにするため。
-    async testDeviceStatsWrite() {
-      if (!configured || !client) return { ok: false, message: "同期機能が設定されていません" };
-      try {
-        const deviceId = getOrCreateDeviceId();
-        if (!deviceId) return { ok: false, message: "端末IDを生成できませんでした(localStorageが使えない可能性があります)" };
-        const { error } = await client
-          .from("device_stats")
-          .upsert({ device_id: deviceId, last_seen: new Date().toISOString() }, { onConflict: "device_id" });
-        if (error) {
-          return { ok: false, message: `${error.message || error}${error.details ? ` / ${error.details}` : ""}${error.hint ? ` / ヒント: ${error.hint}` : ""}` };
-        }
-        return { ok: true, deviceId };
-      } catch (err) {
-        return { ok: false, message: (err && err.message) || String(err) };
+    // Offline emergency copy. This explicitly describes the device, not
+    // the cloud account; no network call or localStorage change.
+    deviceArchive() {
+      if (!scopeChosen || scopeMismatch || !hasEstablishedProfile()) return null;
+      const records = readRecoveryDeviceRows();
+      if (!records.length) return null;
+      return JSON.stringify({ format: "schedule-for-singletask-recovery", version: 1,
+        source: "device-local", ...(scopeUserId ? { accountId: scopeUserId } : {}),
+        exportedAt: new Date().toISOString(), records }, null, 2);
+    },
+    previousGenerationArchive() {
+      if (!SYNC_GENERATION_PROTOCOL || !accountMatchesScope() || scopeGeneration === null) return null;
+      const base = generationAccountPrefix() + "generation:";
+      const prefixes = new Map();
+      const legacy = PROFILE_PREFIX + "account:" + encodeURIComponent(scopeUserId) + ":";
+      prefixes.set(legacy, "before-generation-protocol");
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (typeof key !== "string" || !key.startsWith(base)) continue;
+        const generation = key.slice(base.length).split(":")[0];
+        if (!validGeneration(generation) || BigInt(generation) >= BigInt(scopeGeneration)) continue;
+        prefixes.set(generationStoragePrefix(generation), generation);
       }
+      const profiles = [];
+      for (const [prefix, generation] of prefixes) {
+        const records = readRecoveryDeviceRows(prefix);
+        if (!records.length) continue;
+        const rawMeta = localStorage.getItem(prefix + SYNC_META_KEY);
+        profiles.push({ generation, records, syncMetadata: rawMeta });
+      }
+      if (!profiles.length) return null;
+      return JSON.stringify({ format: "schedule-for-singletask-recovery", version: 1,
+        source: "previous-device-generations", accountId: scopeUserId,
+        currentGeneration: scopeGeneration, exportedAt: new Date().toISOString(), profiles }, null, 2);
+    },
+    // The response is a fixed aggregate object or null. Discard stale
+    // responses at account boundaries and fail closed when not authorized.
+    async getUsageSummary() {
+      if (!usageAvailable()) return null;
+      try {
+        const { data, error } = await client.rpc("singletask_usage_summary_v1");
+        if (error || !usageAvailable() || !data || typeof data !== "object") return null;
+        const keys = ["today", "last7", "last30", "editedToday"];
+        if (Object.keys(data).length !== keys.length ||
+            !keys.every(key => Number.isSafeInteger(data[key]) && data[key] >= 0) ||
+            data.editedToday > data.today || data.today > data.last7 || data.last7 > data.last30) return null;
+        return Object.fromEntries(keys.map(key => [key, data[key]]));
+      } catch { return null; }
     },
     // 設定ページ「バックアップ履歴」パネル用: Supabase側でpg_cronが1日
     // 1回自動保存しているapp_data_snapshots(直近90日分、schema.sql参照)
@@ -634,22 +1266,39 @@
     // 日付一覧(新しい順、重複無し)を返す — 実際の中身はgetSnapshot()で
     // 選ばれた日付ごとに取りに行く(一覧表示のたびに全件は読まない)。
     async listSnapshotDates() {
-      if (!configured || !client || !session) return null;
+      if (!configured || !client || !accountMatchesScope()) return null;
+      const userId = session.user.id;
       try {
-        const { data, error } = await client
-          .from("app_data_snapshots")
-          .select("snapshot_date")
-          .eq("user_id", session.user.id)
-          .order("snapshot_date", { ascending: false });
-        if (error) throw error;
         const seen = new Set();
         const dates = [];
-        (data || []).forEach((row) => {
-          if (seen.has(row.snapshot_date)) return;
-          seen.add(row.snapshot_date);
-          dates.push(row.snapshot_date);
-        });
-        return dates;
+        let before = null;
+        // A day's backup contains multiple rows. Page by the oldest date,
+        // not by row offset, so the API row limit cannot hide older days.
+        while (true) {
+          let query = client
+            .from("app_data_snapshots")
+            .select("snapshot_date")
+            .eq("user_id", userId)
+            .order("snapshot_date", { ascending: false })
+            .limit(500);
+          if (before !== null) query = query.lt("snapshot_date", before);
+          const { data, error } = await query;
+          if (error) throw error;
+          if (!accountMatchesScope() || session.user.id !== userId) return null;
+          if (!Array.isArray(data)) throw new Error("Invalid backup history response");
+          if (data.length === 0) return dates;
+          for (const row of data) {
+            if (!seen.has(row.snapshot_date)) {
+              seen.add(row.snapshot_date);
+              dates.push(row.snapshot_date);
+            }
+          }
+          const oldest = data[data.length - 1].snapshot_date;
+          if (!oldest || (before !== null && oldest >= before)) {
+            throw new Error("Backup history pagination did not advance");
+          }
+          before = oldest;
+        }
       } catch (err) {
         log("snapshot dates fetch failed", err);
         return null;
@@ -658,34 +1307,250 @@
     // 指定した日付(snapshot_date、"YYYY-MM-DD")のスナップショット本体
     // (key/value/captured_atの配列)を返す。
     async getSnapshot(snapshotDate) {
-      if (!configured || !client || !session) return null;
+      if (!configured || !client || !accountMatchesScope()) return null;
+      if (typeof snapshotDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(snapshotDate)) return null;
+      const userId = session.user.id;
       try {
         const { data, error } = await client
           .from("app_data_snapshots")
           .select("key, value, captured_at")
-          .eq("user_id", session.user.id)
+          .eq("user_id", userId)
           .eq("snapshot_date", snapshotDate);
         if (error) throw error;
-        return data || [];
+        if (!accountMatchesScope() || session.user.id !== userId || !Array.isArray(data)) return null;
+        const keys = new Set();
+        for (const row of data) {
+          if (!row || typeof row.key !== "string" || keys.has(row.key) ||
+              !Object.prototype.hasOwnProperty.call(row, "value")) throw new Error("Invalid snapshot response");
+          keys.add(row.key);
+        }
+        return data;
       } catch (err) {
         log("snapshot fetch failed", err);
         return null;
       }
     },
+    // Restoration preparation is read-only: compare whole data categories
+    // against today's cloud copy, without touching app_data or localStorage.
+    async getRecoveryPreview(snapshotDate) {
+      if (!accountMatchesScope()) return null;
+      const userId = session.user.id;
+      const rows = await window.AppSync.getSnapshot(snapshotDate);
+      if (rows === null || !accountMatchesScope() || session.user.id !== userId) return null;
+      let currentRows = null;
+      try {
+        const current = await fetchAllRows();
+        if (!accountMatchesScope() || session.user.id !== userId) return null;
+        currentRows = Object.entries(current).map(([key, row]) => ({ key, value: row.value, updated_at: row.updated_at }));
+      } catch (err) {
+        log("recovery comparison failed", err);
+      }
+      if (!accountMatchesScope() || session.user.id !== userId) return null;
+      const changes = [];
+      if (currentRows !== null) {
+        const before = new Map(rows.map(row => [row.key, row.value]));
+        const after = new Map(currentRows.map(row => [row.key, row.value]));
+        for (const key of new Set([...before.keys(), ...after.keys()])) {
+          const status = !before.has(key) ? "current-only" : !after.has(key) ? "backup-only" :
+            canonicalJson(before.get(key)) === canonicalJson(after.get(key)) ? "same" : "changed";
+          changes.push({ key, status });
+        }
+      }
+      return { userId, generation: scopeGeneration, snapshotDate, rows, currentRows, changes, comparedAt: new Date().toISOString() };
+    },
+    recoveryPlan(preview) {
+      if (!accountMatchesScope() || !preview || session.user.id !== preview.userId ||
+          !Array.isArray(preview.rows) || !preview.rows.length || !Array.isArray(preview.currentRows)) return null;
+      return makeRecoveryPlan(preview);
+    },
+    // Stage a read-only recovery package. Re-read both versions instead of
+    // reusing a potentially stale settings-screen comparison. Never call
+    // syncNow(), markDirty(), or any server write here.
+    async prepareRecovery(preview) {
+      if (!accountMatchesScope() || !preview || session.user.id !== preview.userId ||
+          !Array.isArray(preview.rows) || !preview.rows.length || !Array.isArray(preview.currentRows)) {
+        return { status: "unavailable" };
+      }
+      const userId = session.user.id;
+      try {
+        const fresh = await window.AppSync.getRecoveryPreview(preview.snapshotDate);
+        if (!accountMatchesScope() || session.user.id !== userId || !fresh ||
+            !Array.isArray(fresh.currentRows)) return { status: "unavailable" };
+        if (!recoveryRowsEqual(preview.rows, fresh.rows, "captured_at") ||
+            !recoveryRowsEqual(preview.currentRows, fresh.currentRows, "updated_at")) {
+          return { status: "changed", preview: fresh };
+        }
+        const plan = makeRecoveryPlan(fresh);
+        const deviceRows = readRecoveryDeviceRows();
+        const cloud = new Map(fresh.currentRows.map(row => [row.key, row.value]));
+        const unsent = Object.keys(LOCAL_KEY_MAP).filter(key =>
+          Object.prototype.hasOwnProperty.call(pending, key) ||
+          Object.prototype.hasOwnProperty.call(inFlightPushes, key) || hasUnsyncedLocalEdit(key));
+        const deviceDifferences = deviceRows.filter(row => row.parseError || !cloud.has(row.key) ||
+          canonicalJson(row.value) !== canonicalJson(cloud.get(row.key))).map(row => row.key);
+        const syncBusy = authChecking || initialSyncNeeded || syncError || !!syncInFlight || backgroundCheckInFlight ||
+          (restoreEnabled() && pendingRestoreRequests().length > 0);
+        const conflicts = readConflictCopies(userId);
+        const pendingRows = Object.entries(pending).map(([key, value]) => ({ key, value }));
+        const archive = JSON.stringify({
+          format: "schedule-for-singletask-recovery", version: 1, source: "pre-restore-preparation",
+          accountId: userId, snapshotDate: fresh.snapshotDate, exportedAt: new Date().toISOString(),
+          // This is a safety copy, NOT a server-authorized restore token.
+          restored: false, comparedAt: fresh.comparedAt, currentCloud: fresh.currentRows,
+          selectedBackup: fresh.rows, deviceLocal: deviceRows, deviceConflicts: conflicts, pendingEdits: pendingRows,
+          plan, checks: { unsent, deviceDifferences, syncBusy },
+        }, null, 2);
+        return { status: "prepared", plan, unsent, deviceDifferences, syncBusy, archive };
+      } catch (err) {
+        log("recovery preparation failed", err);
+        return { status: "unavailable" };
+      }
+    },
+    restorationEnabled: restoreEnabled,
+    pendingRestoreRequests,
+    // Explicit, non-retrying mutation; the server compares the exact
+    // displayed data again in the same transaction as backup + restoration.
+    async executeRecovery(preview, confirmed) {
+      if (!restoreEnabled() || confirmed !== true || restoreInFlight || !preview ||
+          preview.userId !== scopeUserId || preview.generation !== scopeGeneration) return { status: "blocked" };
+      const userId = scopeUserId, generation = scopeGeneration;
+      let marker = null, dispatched = false;
+      try {
+        if (pendingRestoreRequests().length || !hasEstablishedProfile()) return { status: "blocked" };
+        restoreInFlight = true;
+        renderSyncStatus();
+        // Re-check data and device state without ever flushing edits.
+        const prepared = await window.AppSync.prepareRecovery(preview);
+        if (!accountMatchesScope() || scopeUserId !== userId || scopeGeneration !== generation) return { status: "blocked" };
+        if (prepared.status !== "prepared") return prepared;
+        if (prepared.plan.invalid.length || prepared.plan.incomplete.length ||
+            prepared.unsent.length || prepared.deviceDifferences.length || prepared.syncBusy ||
+            pendingRestoreRequests().length) return { status: "blocked" };
+        if (!prepared.plan.actions.some(row => row.action === "restore")) return { status: "no-changes" };
+        if (runningTimer(preview.currentRows.find(row => row.key === "v6")?.value)) return { status: "active-timer" };
+        const id = window.crypto?.randomUUID?.();
+        if (!validRestoreId(id)) return { status: "blocked" };
+        // Persist BEFORE calling RPC, to survive lost response, navigation or reload.
+        marker = restoreRequestPrefix() + id;
+        localStorage.setItem(marker, JSON.stringify({ requestId: id, snapshotDate: preview.snapshotDate, generation }));
+        dispatched = true;
+        const { data, error } = await client.rpc("singletask_restore_v2", {
+          p_request_id: id, p_generation: generation, p_snapshot_date: preview.snapshotDate,
+          p_expected_current: preview.currentRows, p_expected_snapshot: preview.rows, p_confirmed: true,
+        });
+        if (error || !accountMatchesScope() || scopeUserId !== userId || !data || data.requestId !== id) return { status: "unknown" };
+        if (data.status === "restored" && (!validGeneration(data.generation) || BigInt(data.generation) !== BigInt(generation) + 1n)) return { status: "unknown" };
+        if (!["restored", "changed", "invalid", "blocked", "no-changes", "active-timer", "cancelled"].includes(data.status)) return { status: "unknown" };
+        localStorage.removeItem(marker);
+        if (data.status === "restored") restoreResultReload(data.generation);
+        return { status: data.status };
+      } catch (err) {
+        log("restore execution failed", err);
+        return { status: dispatched ? "unknown" : "blocked" };
+      } finally {
+        restoreInFlight = false;
+        Object.keys(pending).forEach(key => schedulePush(key));
+        renderSyncStatus();
+      }
+    },
+    // Never retry the original write on uncertain response. Explicitly
+    // confirm success OR cancel a not-yet-executed request on the server.
+    async resolveRecovery(requestId) {
+      if (!restoreEnabled() || restoreInFlight || !validRestoreId(requestId) ||
+          !pendingRestoreRequests().some(row => row.requestId === requestId)) return {status:"blocked"};
+      const userId = scopeUserId, marker = restoreRequestPrefix() + requestId;
+      restoreInFlight = true;
+      renderSyncStatus();
+      try {
+        const { data, error } = await client.rpc("singletask_resolve_restore_v2", {p_request_id:requestId});
+        if (error || !accountMatchesScope() || scopeUserId !== userId || data?.requestId !== requestId ||
+            !["restored","cancelled"].includes(data.status) || (data.status==="restored" && !validGeneration(data.generation))) return {status:"unknown"};
+        localStorage.removeItem(marker);
+        if (data.status === "restored") restoreResultReload(data.generation);
+        return {status:data.status};
+      } catch { return {status:"unknown"}; }
+      finally {
+        restoreInFlight = false;
+        Object.keys(pending).forEach(key => schedulePush(key));
+        renderSyncStatus();
+      }
+    },
+    async listRestoreBackups() {
+      if (!restoreEnabled()) return null;
+      const userId = scopeUserId;
+      try {
+        const {data,error} = await client.rpc("singletask_restore_history_v2");
+        if (error || !accountMatchesScope() || scopeUserId !== userId || !Array.isArray(data)) return null;
+        return data.filter(row => validRestoreId(row.requestId));
+      } catch { return null; }
+    },
+    async restoreBackupArchive(requestId) {
+      if (!restoreEnabled() || !validRestoreId(requestId)) return null;
+      const userId = scopeUserId;
+      try {
+        const {data,error} = await client.rpc("singletask_restore_archive_v2",{p_request_id:requestId});
+        if (error || !accountMatchesScope() || scopeUserId !== userId || data?.accountId !== userId ||
+            data.requestId !== requestId || !Array.isArray(data.beforeRows)) return null;
+        return JSON.stringify(data,null,2);
+      } catch { return null; }
+    },
+    recoveryArchive(preview, source) {
+      // Never create an archive for a previously signed-in account.
+      if (!accountMatchesScope() || !preview || session.user.id !== preview.userId) return null;
+      const records = source === "snapshot" ? preview.rows : source === "current" ? preview.currentRows : null;
+      if (!Array.isArray(records) || !records.length) return null;
+      return JSON.stringify({
+        format: "schedule-for-singletask-recovery", version: 1, source,
+        accountId: session.user.id, snapshotDate: source === "snapshot" ? preview.snapshotDate : null,
+        comparedAt: preview.comparedAt, exportedAt: new Date().toISOString(), records,
+      }, null, 2);
+    },
+    conflictArchive() {
+      if (!accountMatchesScope()) return null;
+      const userId = session.user.id;
+      try {
+        const records = readConflictCopies(userId);
+        if (!records.length) return null;
+        return JSON.stringify({ format: "schedule-for-singletask-recovery", version: 1,
+          source: "device-conflicts", accountId: userId, exportedAt: new Date().toISOString(), records }, null, 2);
+      } catch (err) {
+        log("conflict export failed", err);
+        return null;
+      }
+    },
     async signIn() {
-      if (!client) return;
-      // without this, Supabase falls back to the bare origin (no path) as
-      // the post-login redirect target, landing on a 404 for a project
-      // page like this one (served from /accent-mirror/todo-stopwatch/,
-      // not the domain root)
-      await client.auth.signInWithOAuth({ provider: "google", options: { redirectTo: window.location.href } });
+      if (!client || scopeMismatch || !scopeChosen || scopeUserId || signInInFlight) return;
+      signInInFlight = true;
+      signInFailed = false;
+      renderSyncStatus();
+      try {
+        // Preserve the app path, but never include query parameters or
+        // a previous authentication fragment in the OAuth redirect target.
+        const redirectTo = window.location.origin + window.location.pathname;
+        const { error } = await client.auth.signInWithOAuth({ provider: "google", options: { redirectTo } });
+        if (error) throw error;
+      } catch (err) {
+        signInFailed = true;
+        log("Google sign-in could not start");
+      } finally {
+        signInInFlight = false;
+        renderSyncStatus();
+      }
     },
     async signOut() {
       if (!client) return;
       flushAll();
-      await client.auth.signOut();
-      session = null;
-      location.reload();
+      try {
+        const { error } = await client.auth.signOut();
+        if (error) throw error;
+        session = null;
+        requestAccountReload();
+      } catch (err) {
+        syncError = true;
+        log("sign-out failed", err);
+        renderSyncStatus();
+        if (gateVisible) showAccountGate("ログアウトできませんでした。通信状態を確認して、もう一度お試しください。");
+      }
     },
   };
 
@@ -693,10 +1558,19 @@
     if (document.visibilityState === "hidden") {
       flushAll();
     } else if (document.visibilityState === "visible") {
+      if (USAGE_STATS_ENABLED) recordUsage(false);
       // タブに戻ってきたタイミングで、次の定期チェックを待たずに
       // すぐ他端末の更新を確認する。
-      checkForRemoteUpdates();
+      if (session) checkForRemoteUpdates();
+      else retrySessionCheck();
     }
+  });
+  document.getElementById("accountGateRetry")?.addEventListener("click", () => location.reload());
+  document.getElementById("accountGateLogout")?.addEventListener("click", () => window.AppSync.signOut());
+  window.addEventListener("online", () => window.AppSync.syncNow());
+  document.getElementById("syncRetryBtn")?.addEventListener("click", () => {
+    if (libraryMissing) location.reload();
+    else window.AppSync.syncNow();
   });
   window.addEventListener("beforeunload", flushAll);
 })();

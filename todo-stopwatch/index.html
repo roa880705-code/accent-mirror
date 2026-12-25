@@ -7,8 +7,16 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<section id="accountGate" class="account-gate" hidden aria-labelledby="accountGateTitle">
+  <h1 id="accountGateTitle">データの安全確認</h1>
+  <p id="accountGateMessage" role="status">ログイン状態を確認しています…</p>
+  <button type="button" class="btn" id="accountGateRetry">再読み込み</button>
+  <button type="button" class="btn" id="accountGateLogout" hidden>ログアウト</button>
+  <a class="privacy-link" href="./privacy.html">プライバシーポリシー</a>
+  <a class="privacy-link" href="./support.html">お問い合わせ・データについて</a>
+</section>
 <div class="wrap">
-  <nav class="tabs" id="tabs">
+  <nav class="tabs" id="tabs" aria-label="画面の切り替え">
     <button class="tab-btn tab-settings" type="button" id="settingsTabBtn">設定<span class="tab-sync-badge" id="settingsSyncBadge" hidden></span></button>
     <button class="tab-btn tab-tasklist" type="button">タスク</button>
     <button class="tab-btn tab-monthly" type="button">月<span class="tab-undo-badge" id="monthlyUndoBadge" hidden>↺</span><span class="tab-redo-badge" id="monthlyRedoBadge" role="button" tabindex="0" hidden>↷</span></button>
@@ -16,6 +24,16 @@
     <button class="tab-btn tab-daily" type="button">日<span class="tab-undo-badge" id="dailyUndoBadge" hidden>↺</span><span class="tab-redo-badge" id="dailyRedoBadge" role="button" tabindex="0" hidden>↷</span></button>
     <button class="tab-btn tab-task" type="button">ログ</button>
   </nav>
+
+  <aside class="beginner-guide-intro" id="beginnerGuideIntro" hidden aria-label="はじめての使い方">
+    <span>予定・タスク・時間記録の使い方を、5ステップで紹介します。</span>
+    <div class="beginner-guide-intro-actions">
+      <button type="button" class="beginner-guide-primary" id="beginnerGuideStart">使い方を見る</button>
+      <button type="button" class="beginner-guide-secondary" id="beginnerGuideSkip">あとで</button>
+    </div>
+  </aside>
+
+  <section id="activeTimerBar" class="active-timer-bar" aria-label="計測中のタスク" hidden></section>
 
   <header class="app-header">
     <div class="header-left">
@@ -34,9 +52,19 @@
     <div class="pages-track" id="pagesTrack">
       <section class="page">
         <div class="settings-page">
+          <button type="button" class="beginner-guide-settings-btn" id="beginnerGuideSettingsBtn">
+            <span>はじめての使い方</span><span aria-hidden="true">›</span>
+          </button>
+          <a class="settings-privacy-link" href="./privacy.html"><span>プライバシーポリシー</span><span aria-hidden="true">›</span></a>
+          <a class="settings-support-link" href="./support.html"><span>お問い合わせ・データについて</span><span aria-hidden="true">›</span></a>
           <details class="settings-section">
             <summary class="settings-section-title">アカウント</summary>
             <button id="syncBtn" class="btn btn-sync" type="button" hidden></button>
+            <button id="syncRetryBtn" class="btn btn-sync-retry" type="button" hidden>今すぐ同期</button>
+            <p id="syncStatus" class="settings-section-note" role="status" aria-live="polite" hidden></p>
+            <p class="settings-section-note">ログインしたアカウントと未ログイン時のデータは別々に保存されます。GoogleカレンダーやGmailとは連携しません。</p>
+            <a class="privacy-link" href="./privacy.html">Googleログインとデータの取り扱い</a>
+            <p id="legacyDataNotice" class="settings-section-note" hidden>旧版の端末データは所有者を確認できないため、削除せず別に保護しています。自動移行・同期は行いません。以前のデータが見つからない場合は、ブラウザのデータを消さずに<a href="./support.html">お問い合わせ</a>ください。</p>
           </details>
           <details class="settings-section">
             <summary class="settings-section-title">お知らせ</summary>
@@ -49,8 +77,12 @@
           </details>
           <details class="settings-section" id="snapshotHistorySection">
             <summary class="settings-section-title">バックアップ履歴</summary>
-            <p class="settings-section-note">サインインしていると、Supabase側が日本時間0:05頃に自動で全データの控え(スナップショット)を取り、直近90日分を保持します。アプリ自体の不具合でデータが消えた/変わったように見えた時、過去のある日の内容をここで確認できます(このアプリからは書き込めない、読み取り専用の控えです)。</p>
+            <p class="settings-section-note">クラウドの保存済みデータを毎日0:05頃（日本時間）にバックアップする設定です。作成済みのバックアップを最大90日分保持します。履歴と現在のデータを比較し、復旧用ファイルとして端末に保存できます。履歴の閲覧・ファイルの保存だけで予定・タスクが書き換わることはありません。</p>
             <div id="snapshotHistoryPanel" class="snapshot-history-panel">
+              <p class="settings-section-note">クラウドに接続できない場合でも、このブラウザに保存されたデータを復旧用ファイルとして保存できます。</p>
+              <button id="deviceBackupBtn" class="btn snapshot-download-btn" type="button">今の端末データを保存</button>
+              <p id="deviceBackupMessage" class="settings-section-note" role="status"></p>
+              <div id="snapshotConflictPanel" class="snapshot-conflict-panel" hidden></div>
               <p class="settings-section-note" id="snapshotHistoryMessage">読み込み中…</p>
               <div id="snapshotDateList" class="snapshot-date-list"></div>
               <div id="snapshotDetail" class="snapshot-detail" hidden></div>
@@ -113,24 +145,19 @@
             <summary class="settings-section-title">よくある質問</summary>
             <div id="settingsFaqList" class="settings-faq-list"></div>
           </details>
-          <details class="settings-section">
-            <summary class="settings-section-title">開発者用</summary>
-            <div id="devPasswordGate" class="dev-password-gate">
-              <div class="dev-password-row">
-                <input type="password" id="devPasswordInput" placeholder="パスワード" autocomplete="off">
-                <button type="button" id="devPasswordUnlockBtn" class="btn btn-modal-ok">開く</button>
-              </div>
-              <p class="settings-section-note dev-password-error" id="devPasswordError" hidden>パスワードが違います。</p>
-            </div>
-            <div id="devStatsPanel" class="dev-stats-panel" hidden>
-              <p class="settings-section-note">
-                このアプリを開いた端末ごとに、ランダムな匿名ID(個人情報ではない文字列)を1つ生成してその端末のブラウザに保存し、それをキーに「初めて開いた日時」「直近に開いた日時」「実際にタスクの追加・編集などの操作をした回数の目安」を記録しています。サインインの有無に関わらず記録され、氏名・メールアドレスなど個人を特定できる情報は一切含みません。あくまで「このアプリがどれくらい・どんな頻度で使われているか」を把握するための匿名の利用統計です。
-              </p>
-              <div id="devStatsSummary" class="dev-stats-summary"></div>
-              <div id="devStatsList" class="dev-stats-list"></div>
-              <button type="button" id="devTestWriteBtn" class="btn btn-modal-ok">今すぐこの端末で書き込みテスト</button>
-              <p class="settings-section-note" id="devTestWriteResult" hidden></p>
-            </div>
+          <details class="settings-section" id="usageConsentSection" hidden>
+            <summary class="settings-section-title">利用統計</summary>
+            <label class="settings-toggle-row">
+              <input type="checkbox" id="usageConsentToggle">
+              <span>利用状況の集計に協力する</span>
+            </label>
+            <p class="settings-section-note">ログインしたアカウントごとに、利用・編集操作の有無を1日1回ずつ集計します。予定やタスクの内容、メールアドレス、端末IDは送信しません。管理画面には集計値のみ表示します。この設定は端末・ブラウザごとに変更でき、送信済みの記録は最長90日間保管されます。</p>
+          </details>
+          <details class="settings-section" id="usageAdminSection" hidden>
+            <summary class="settings-section-title">利用統計（管理者）</summary>
+            <p class="settings-section-note">協力に同意したアカウントの利用数です。日本時間で集計し、同じアカウントの複数端末は重複しません。</p>
+            <div id="usageSummary" class="usage-summary" aria-live="polite"></div>
+            <button type="button" id="usageRefreshBtn" class="btn btn-modal-ok">集計を更新</button>
           </details>
         </div>
       </section>
@@ -143,6 +170,15 @@
                スクロールしない) — 右側の#tasklistScrollbarをスクロールに巻き込まず
                常に同じ位置に重ねて表示するため。 -->
           <div class="tasklist-scroll-area" id="tasklistScrollArea">
+            <section class="empty-start-panel tasklist-empty-panel" id="tasklistEmptyPanel" hidden aria-labelledby="tasklistEmptyTitle">
+              <h2 id="tasklistEmptyTitle">表示するタスクがありません</h2>
+              <p>まず今日やることを登録してみましょう。</p>
+              <div class="empty-start-actions">
+                <button type="button" class="empty-start-primary" id="emptyAddTodayBtn" aria-label="今日中のタスクを追加">＋ 今日中</button>
+                <button type="button" class="empty-start-secondary" id="emptyAddPriorityBtn" aria-label="最優先タスクを追加">＋ 最優先</button>
+              </div>
+              <p class="empty-start-note">今週中・いつかのタスクは、下の追加ボタンから。</p>
+            </section>
             <div class="tasklist-unified-list" id="tasklistUnifiedList"></div>
           </div>
           <div class="tasklist-scrollbar" id="tasklistScrollbar" hidden>
@@ -157,11 +193,13 @@
               <button id="monthlyPrevBtn" class="calendar-nav-btn" type="button" aria-label="前の月">&#8249;</button>
               <span id="monthlyLabel" class="calendar-month-label"></span>
               <button id="monthlyNextBtn" class="calendar-nav-btn" type="button" aria-label="次の月">&#8250;</button>
+              <button type="button" class="calendar-today-btn" id="monthlyTodayBtn" aria-label="今月に戻る">今日</button>
             </div>
             <div class="calendar-header-toggles">
               <button type="button" class="timetable-toggle-btn print-toggle-btn" id="monthlyPrintBtn" title="この月をA4横向きで印刷">印刷</button>
             </div>
           </div>
+          <p class="calendar-empty-hint monthly-empty-hint" id="monthlyEmptyHint" hidden>日付をタップ：日画面へ　＋：タイトル追加</p>
           <div class="monthly-weekday-row" id="monthlyWeekdayRow"></div>
           <div class="monthly-weeks-scroll" id="monthlyWeeksScroll">
             <div class="monthly-weeks" id="monthlyWeeks"></div>
@@ -177,6 +215,7 @@
           <div class="calendar-unplanned calendar-subtask-row" id="monthlySubtaskBox" hidden>
             <span class="calendar-unplanned-title">子タスク</span>
             <div class="calendar-unplanned-list" id="monthlySubtaskList"></div>
+            <button type="button" class="drilldown-close-btn" aria-label="子タスクの展開を閉じる">閉じる</button>
           </div>
           <div class="someday-branch" id="monthlyGrandchildConnector" hidden></div>
           <div class="calendar-unplanned calendar-subtask-row" id="monthlyGrandchildBox" hidden>
@@ -197,6 +236,7 @@
               <button id="weeklyPrevBtn" class="calendar-nav-btn" type="button" aria-label="前の週">&#8249;</button>
               <span id="weeklyWeekLabel" class="calendar-month-label"></span>
               <button id="weeklyNextBtn" class="calendar-nav-btn" type="button" aria-label="次の週">&#8250;</button>
+              <button type="button" class="calendar-today-btn" id="weeklyTodayBtn" aria-label="今週に戻る">今日</button>
             </div>
             <div class="calendar-header-toggles">
               <button type="button" class="timetable-toggle-btn box-toggle-btn" id="weeklyUnscheduledToggleBtn" title="当日中欄の表示切替">当日中</button>
@@ -205,6 +245,7 @@
               <button type="button" class="timetable-toggle-btn print-toggle-btn" id="weeklyPrintBtn" title="この週をA4横向きで印刷">印刷</button>
             </div>
           </div>
+          <p class="calendar-empty-hint weekly-empty-hint" id="weeklyEmptyHint" hidden>時間軸の空きスペースを長押しして予定を作成</p>
           <div class="calendar-week-header" id="weeklyWeekHeader"></div>
           <div class="calendar-week-body-wrap">
             <div class="calendar-week-body" id="weeklyWeekBody">
@@ -224,6 +265,7 @@
           </div>
           <div class="cal-thisweek-drilldown" id="weeklyThisWeekDrilldown" hidden>
             <div class="cal-thisweek-children" id="weeklyThisWeekDrilldownList"></div>
+            <button type="button" class="drilldown-close-btn" aria-label="今週中の子タスクの展開を閉じる">閉じる</button>
           </div>
           <div class="calendar-unplanned" id="weeklyUnplannedBox">
             <span class="calendar-unplanned-title">いつか</span>
@@ -236,6 +278,7 @@
           <div class="calendar-unplanned calendar-subtask-row" id="weeklySubtaskBox" hidden>
             <span class="calendar-unplanned-title">子タスク</span>
             <div class="calendar-unplanned-list" id="weeklySubtaskList"></div>
+            <button type="button" class="drilldown-close-btn" aria-label="子タスクの展開を閉じる">閉じる</button>
           </div>
           <div class="someday-branch" id="weeklyGrandchildConnector" hidden></div>
           <div class="calendar-unplanned calendar-subtask-row" id="weeklyGrandchildBox" hidden>
@@ -257,6 +300,7 @@
               <button id="calendarPrevBtn" class="calendar-nav-btn" type="button" aria-label="前の日">&#8249;</button>
               <span id="calendarWeekLabel" class="calendar-month-label"></span>
               <button id="calendarNextBtn" class="calendar-nav-btn" type="button" aria-label="次の日">&#8250;</button>
+              <button type="button" class="calendar-today-btn" id="calendarTodayBtn" aria-label="今日に戻る">今日</button>
             </div>
             <div class="calendar-header-toggles">
               <button type="button" class="timetable-toggle-btn" id="calendarTimetableToggleBtn" title="時間割の表示切替">時間割</button>
@@ -265,6 +309,7 @@
               <button type="button" class="timetable-toggle-btn print-toggle-btn" id="dailyPrintBtn" title="この日をA4縦向きで印刷">印刷</button>
             </div>
           </div>
+          <p class="calendar-empty-hint daily-empty-hint" id="dailyEmptyHint" hidden>時間軸の空きスペースを長押しして予定を作成</p>
           <div class="daily-two-col-row">
             <div class="daily-left-col">
               <div class="calendar-unplanned" id="calendarPriorityBox">
@@ -285,8 +330,8 @@
             </div>
             <div class="daily-right-col">
               <div class="calendar-week-header" id="calendarWeekHeader"></div>
-              <textarea id="briefingMemoInput" class="briefing-memo-input" placeholder="メモ" maxlength="200"></textarea>
-              <textarea id="dailyNotesInput" class="daily-notes-input" placeholder="メモ"></textarea>
+              <textarea id="briefingMemoInput" class="briefing-memo-input" placeholder="短いメモ" aria-label="短いメモ" maxlength="200"></textarea>
+              <textarea id="dailyNotesInput" class="daily-notes-input" placeholder="日次メモ" aria-label="日次メモ"></textarea>
             </div>
           </div>
           <div class="calendar-unplanned" id="calendarThisWeekBox">
@@ -297,6 +342,7 @@
           </div>
           <div class="cal-thisweek-drilldown" id="calendarThisWeekDrilldown" hidden>
             <div class="cal-thisweek-children" id="calendarThisWeekDrilldownList"></div>
+            <button type="button" class="drilldown-close-btn" aria-label="今週中の子タスクの展開を閉じる">閉じる</button>
           </div>
           <div class="calendar-unplanned" id="calendarUnplannedBox">
             <span class="calendar-unplanned-title">いつか</span>
@@ -309,6 +355,7 @@
           <div class="calendar-unplanned calendar-subtask-row" id="calendarSubtaskBox" hidden>
             <span class="calendar-unplanned-title">子タスク</span>
             <div class="calendar-unplanned-list" id="calendarSubtaskList"></div>
+            <button type="button" class="drilldown-close-btn" aria-label="子タスクの展開を閉じる">閉じる</button>
           </div>
           <div class="someday-branch" id="calendarGrandchildConnector" hidden></div>
           <div class="calendar-unplanned calendar-subtask-row" id="calendarGrandchildBox" hidden>
@@ -352,6 +399,87 @@
       </section>
     </div>
   </div>
+</div>
+
+<div class="modal-backdrop beginner-guide-backdrop" id="beginnerGuideModal" hidden>
+  <section class="modal-box beginner-guide-modal" role="dialog" aria-modal="true" aria-labelledby="beginnerGuideTitle">
+    <div class="beginner-guide-header">
+      <span id="beginnerGuideCount" class="beginner-guide-count" aria-live="polite">1 / 5</span>
+      <button type="button" class="beginner-guide-secondary" id="beginnerGuideClose">閉じる</button>
+    </div>
+    <h2 id="beginnerGuideTitle" tabindex="-1">予定を見渡す</h2>
+    <div class="beginner-guide-body" id="beginnerGuideBody">
+      <section data-guide-step="予定を見渡す">
+        <p>シングルは、やることを整理し、時間を決めて、実際に取り組んだ時間を記録する手帳アプリです。</p>
+        <ol class="beginner-guide-routine">
+          <li><strong>朝</strong> 「日」で今日の予定を確認</li>
+          <li><strong>作業中</strong> タスクを1つ選び、時間を計測</li>
+          <li><strong>夜</strong> 「ログ」で使った時間を振り返る</li>
+        </ol>
+        <p class="beginner-guide-tip">ログインせずに試せます。複数端末で使うなら、大切なデータの入力前に「設定」→「アカウント」でGoogleログインしましょう。</p>
+        <div class="beginner-guide-calendar-demo" aria-label="月、週、日の画面">
+          <div><strong>月</strong><span>全体を確認</span></div>
+          <div><strong>週</strong><span>1週間を計画</span></div>
+          <div><strong>日</strong><span>時間を配分</span></div>
+        </div>
+        <p>月の画面で日付をタップすると、その日の画面へ。「今日」で現在の日付・週・月に戻れます。</p>
+      </section>
+      <section data-guide-step="やることを整理する" hidden>
+        <p>まず「日」の最優先・今日中にある「＋」から、今日やりたいことを1つ登録しましょう。「タスク」では期限ごとのやることをまとめて見られます。</p>
+        <dl class="beginner-guide-categories">
+          <dt>最優先</dt><dd>今日の最重要タスク</dd>
+          <dt>今日中</dt><dd>今日やること</dd>
+          <dt>今週中</dt><dd>今週やること</dd>
+          <dt>いつか</dt><dd>日程が未定のこと</dd>
+        </dl>
+        <p>大きなタスクは、タップして「子タスク追加」から分けられます。月・週・日の子タスクは、展開した欄の見出しや閉じるボタンで閉じられます。</p>
+        <div class="beginner-guide-demo">
+          <p class="beginner-guide-note">操作例：実際のタスクには追加されません。</p>
+          <button type="button" id="beginnerGuideDemoParent" class="beginner-guide-demo-parent" aria-controls="beginnerGuideDemoChildren" aria-expanded="false">
+            <span>記事を書く</span><span id="beginnerGuideDemoArrow" aria-hidden="true">▾</span>
+          </button>
+          <ul id="beginnerGuideDemoChildren" hidden><li>構成を考える</li><li>下書きを作る</li></ul>
+          <p class="beginner-guide-note">タップして開閉してみましょう。</p>
+        </div>
+      </section>
+      <section data-guide-step="時間を決める" hidden>
+        <p>週・日の画面で、時間軸の空きスペースを長押しすると、新しい予定を作れます。</p>
+        <div class="beginner-guide-time-demo">
+          <div><span>09:00</span><strong>資料を作成</strong></div>
+          <div><span>10:00</span><strong>打ち合わせ</strong></div>
+          <div><span>11:00</span><span>空き時間</span></div>
+        </div>
+        <p>時間未定のタスクを長押しし、時間軸にドラッグして予定にすることもできます。予定を軽くタップすると詳細が開きます。</p>
+        <p class="beginner-guide-tip">まずは、最優先のタスクに30分など、取り組む時間を1つだけ確保してみましょう。</p>
+      </section>
+      <section data-guide-step="取り組んだ時間を記録する" hidden>
+        <p>「ログ」の「＋ タスクの追加」からタスクを作り、「開始」「停止」で実際に取り組んだ時間を記録できます。</p>
+        <div class="beginner-guide-demo beginner-guide-timer-demo">
+          <p class="beginner-guide-note">練習用タイマー（実際の記録には残りません）</p>
+          <div class="beginner-guide-log-demo" aria-label="練習用の計測画面">
+            <span>資料を作成</span>
+            <strong id="beginnerGuideDemoTime" role="timer" aria-label="練習用の経過時間">00:00:00</strong>
+            <button type="button" id="beginnerGuideDemoTimer" class="beginner-guide-primary">開始</button>
+          </div>
+          <p id="beginnerGuideDemoStatus" class="beginner-guide-note" role="status">開始を押してみましょう。</p>
+        </div>
+        <p>記録は「内訳」「履歴」で振り返れます。計測中は他の画面でも計測中のタスクを確認できます。</p>
+      </section>
+      <section data-guide-step="安心して使い続ける" hidden>
+        <p>「設定」→「アカウント」からGoogleアカウントでログインすると、同じアカウントの端末間でデータを同期できます。</p>
+        <p class="beginner-guide-tip">ログイン前とログイン後のデータは別々です。複数端末で使うなら、大切な予定を登録する前にログインしましょう。</p>
+        <p>「設定」→「アカウント」で同期状況を確認できます。通信に失敗した場合は「今すぐ同期」を試してください。</p>
+        <p>「設定」→「バックアップ履歴」で、保存済みデータの確認や復旧用ファイルの保存ができます。ファイルには入力した内容が含まれるため、安全な場所に保管してください。</p>
+        <p>iPhone・iPadではSafariの共有メニューからホーム画面に追加すると、毎日開きやすくなります。</p>
+        <p>データの取り扱いは「設定」のプライバシーポリシーをご覧ください。</p>
+        <p class="beginner-guide-note">このガイドは「設定」からいつでも開けます。</p>
+      </section>
+    </div>
+    <div class="beginner-guide-footer">
+      <button type="button" id="beginnerGuidePrev" class="beginner-guide-secondary" disabled>戻る</button>
+      <button type="button" id="beginnerGuideNext" class="beginner-guide-primary">次へ</button>
+    </div>
+  </section>
 </div>
 
 <div class="modal-backdrop" id="nameModal" hidden>

@@ -1,0 +1,84 @@
+// Logic regression tests that require only Node.js (no browser or network).
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const source = fs.readFileSync(path.join(__dirname,'..','todo-stopwatch','script.js'),'utf8');
+function section(start,end){
+  const first = source.indexOf(start);
+  const last = source.indexOf(end,first+start.length);
+  assert(first>=0 && last>first);
+  return source.slice(first,last);
+}
+class El {
+  constructor(tag) {
+    this.tag=tag; this.children=[]; this.dataset={}; this.style={}; this.attrs={}; this.events={}; this.textContent='';
+    this.classList={add:(c)=>this.className=(this.className||'')+' '+c};
+  }
+  appendChild(el) {this.children.push(el); return el;}
+  setAttribute(k,v) {this.attrs[k]=v;}
+  addEventListener(k,fn){this.events[k]=fn;}
+}
+function harness(mobile=true){
+  const frames=[],drags=[];
+  const sandbox={document:{createElement:t=>new El(t)},window:{matchMedia:()=>({matches:mobile})},
+    requestAnimationFrame:fn=>frames.push(fn),drawSomedayTreeConnectorLines:()=>{},startTasklistChipDrag:(...args)=>drags.push(args)};
+  const code=[
+    section('  function bindTasklistReorderChip(', '  function createTasklistFamilyWrapper('),
+    section('  function appendTasklistAddBtn(', '  // 最優先/今日中'),
+    section('  const TASKLIST_TREE_DEPTH_LABELS =', '  // 今週中タスク・予定はどちらも')
+  ].join('\n');
+  vm.runInNewContext(code,sandbox);
+  return {sandbox,frames,drags};
+}
+const node=(id,children=[])=>({id,children});
+const root=node('root',[node('a',[node('aa',[node('aaa',[node('too-deep')])])]),node('b',[node('ba')])]);
+function chip(task, depth){let el=new El('button');el.textContent=task.id;el.dataset.depth=String(depth);return el;}
+function buttons(el){return (el.tag==='button'?[el]:[]).concat(el.children.flatMap(buttons));}
+
+test('narrow layout uses nested branches in depth-first order without blank columns',()=>{
+  const {sandbox,frames}=harness();
+  const result=sandbox.buildTasklistTreeGrid(root,t=>t.children,3,chip);
+  assert(result.className.includes('compact'));
+  const ul=result.children[0];
+  assert.equal(ul.attrs.role,'list');
+  assert.equal(ul.children.length,1);
+  const rootLi=ul.children[0], childList=rootLi.children[1];
+  assert.equal(childList.children.length,2);
+  assert.equal(childList.children[0].children[1].children[0].children[1].children[0].children.length,1);
+  assert.deepEqual(buttons(result).map(e=>e.textContent),['root','a','aa','aaa','b','ba']);
+  assert.deepEqual(buttons(result).map(e=>e.dataset.depth),['0','1','2','3','1','2']);
+  assert.equal(frames.length,0);
+});
+test('narrow root-only task has no empty descendant list',()=>{
+  const {sandbox}=harness();
+  const el=sandbox.buildTasklistTreeGrid(node('only'),t=>t.children,3,chip);
+  assert.equal(el.children[0].children[0].children.length,1);
+  assert.equal(buttons(el)[0].textContent,'only');
+});
+test('wide layout keeps four columns and connectors',()=>{
+  const {sandbox,frames}=harness(false);
+  const result=sandbox.buildTasklistTreeGrid(root,t=>t.children,3,chip);
+  assert.equal(result.className,'tasklist-family-tree');
+  assert.equal(result.children.length,4);
+  assert.deepEqual(result.children.map(e=>e.children[0].textContent),['親','子','孫','ひ孫']);
+  assert.deepEqual(result.children.map(e=>buttons(e).map(b=>b.textContent)),[['root'],['a','b'],['aa','ba'],['aaa']]);
+  assert.equal(frames.length,1);
+});
+test('reorder binding retains pointer behavior and enables keyboard activation without a duplicate ordinary click',()=>{
+  const {sandbox,drags}=harness();const el=new El('button');let taps=0;const tap=()=>taps++, reorder=()=>{};
+  sandbox.bindTasklistReorderChip(el,'wrapper','list',tap,reorder);
+  const event={pointerId:1}; el.events.pointerdown(event);
+  assert.deepEqual(drags,[[event,'wrapper','list',tap,reorder]]);
+  el.events.click({detail:1}); assert.equal(taps,0);
+  el.events.click({detail:0}); assert.equal(taps,1);
+});
+test('add buttons retain handler and accessible label, and supply a visible-label element for mobile',()=>{
+  const {sandbox}=harness();const list=new El('div');let added=0;
+  sandbox.appendTasklistAddBtn(list,'いつかを追加',()=>added++);
+  const btn=list.children[0];
+  assert.equal(btn.attrs['aria-label'],'いつかを追加');
+  assert.equal(btn.children[0].textContent,'いつかを追加');
+  btn.events.click();assert.equal(added,1);
+});

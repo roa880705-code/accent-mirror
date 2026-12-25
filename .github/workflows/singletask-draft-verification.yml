@@ -1,0 +1,86 @@
+name: Singletask isolated draft verification
+
+# Only this non-production development branch triggers the check.
+# No deployment, production credentials, artifacts, or real account data.
+on:
+  push:
+    branches:
+      - chatgpt/singletask-sync-safety
+
+permissions:
+  contents: read
+
+concurrency:
+  group: singletask-draft-verification
+  cancel-in-progress: true
+
+jobs:
+  node-tests:
+    name: Node.js unit and DOM tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run all synthetic unit tests
+        run: |
+          node --version
+          node --check todo-stopwatch/script.js
+          node --check todo-stopwatch/sync.js
+          node --test tests/*.test.cjs
+
+  database-tests:
+    name: Isolated PostgreSQL restore and authorization tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture-only-password
+          POSTGRES_DB: singletask_generation_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d singletask_generation_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify atomic restoration on a new container with fictional accounts
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
+          PGUSER: postgres
+          PGPASSWORD: fixture-only-password
+          PGDATABASE: singletask_generation_test
+        run: |
+          test "$PGHOST" = 127.0.0.1
+          test "$PGDATABASE" = singletask_generation_test
+          command -v psql || (sudo apt-get update -qq && sudo apt-get install -y postgresql-client)
+          psql -X -v ON_ERROR_STOP=1 -f tests/singletask-restore-db.sql
+          bash tests/singletask-restore-concurrency.sh
+          psql -X -v ON_ERROR_STOP=1 -f tests/singletask-usage-db.sql
+          psql -X -v ON_ERROR_STOP=1 -f tests/singletask-deletion-db.sql
+
+  browser-tests:
+    name: Real Chromium mobile and desktop (offline fixtures)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install pinned browser test dependency outside the repository
+        run: |
+          npm install --prefix "$RUNNER_TEMP/singletask-browser" --no-audit --no-fund --ignore-scripts --save-exact playwright@1.56.1
+          "$RUNNER_TEMP/singletask-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Test browser layouts and interactions
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
+          node --test tests/singletask-mobile.browser.cjs
