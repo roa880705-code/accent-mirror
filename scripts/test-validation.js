@@ -142,3 +142,126 @@ test("Lab model playback uses the explicit mirror translation before recording",
   assert.equal(requests[0].body.source,"model-japanese-mirror");
   assert.equal(vm.runInContext("labModelSource",context),"azure");
 });
+
+async function guidedLabFixture() {
+  const script=(await fs.readFile(path.join(__dirname,"../public/app.js"),"utf8")).split('$("startStoryModeButton").onclick')[0];
+  const {contrastSets}=require("../src/config/contrastSets");
+  const nodes=new Map(), storage=new Map(), requests=[];
+  function node() {
+    const classes=new Set(), attrs=new Map();
+    return {value:"",textContent:"",children:[],dataset:{},disabled:false,
+      classList:{contains:k=>classes.has(k),toggle(k,v){const next=v===undefined?!classes.has(k):v;next?classes.add(k):classes.delete(k);return next;},remove:k=>classes.delete(k),add:k=>classes.add(k)},
+      setAttribute(k,v){attrs.set(k,v);},getAttribute:k=>attrs.get(k)||null,removeAttribute:k=>attrs.delete(k),
+      replaceChildren(){this.children=[];},appendChild(child){this.children.push(child);child.parentNode=this;},querySelectorAll:()=>[],scrollIntoView(){}};
+  }
+  const dom={getElementById(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);},createElement:node,querySelectorAll:()=>[]};
+  const context=vm.createContext({document:dom,console,URLSearchParams,setTimeout:()=>1,clearTimeout(){},
+    localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},
+    fetch:async(url,opts)=>{requests.push({url,opts});return {ok:true,json:async()=>({savedAt:"2026-01-01T00:00:01.000Z"})};}});
+  vm.runInContext(script,context);
+  context.testSets=contrastSets;
+  const run=src=>vm.runInContext(src,context);
+  // Isolate the setup UI from audio playback, visualization, and older
+  // evaluation widgets while retaining the actual selection/logging functions.
+  run(`
+    renderValidationLogs=()=>{};
+    renderLabControls=()=>{if(isLabMode()){renderLabSentencePicker();renderLabPatternControls();}};
+    renderPracticeModeTabs=()=>{};
+    clearModelVoice=()=>{};
+    clearResult=()=>{latestAttempt=null;latestAssessment=null;labRecordingPlan=null;lastRecording=null;renderLabControls();};
+    practiceViewMode="lab";
+    validationAuthenticated=true;
+    contrastSets=testSets;
+    selectContrastSet(testSets.findIndex(s=>s.id==="lab-could"));
+  `);
+  return {run,dom,nodes,requests,storage};
+}
+
+test("Lab shows a persistent selected sentence and all twelve clickable choices", async () => {
+  const {run,dom}=await guidedLabFixture();
+  const get=id=>dom.getElementById(id);
+  assert.equal(get("labSetCurrent").textContent,"Could you help me?");
+  assert.equal(get("labSetOptions").children.length,12);
+  run("setLabPickerOpen(true); renderLabSentencePicker()");
+  assert.equal(get("labSetToggle").getAttribute("aria-expanded"),"true");
+  const selected=get("labSetOptions").children[0];
+  assert.equal(selected.getAttribute("aria-pressed"),"true");
+  get("labSetOptions").children[1].onclick();
+  assert.equal(get("labSetCurrent").textContent,"Please help me.");
+  assert.equal(get("labSetToggle").getAttribute("aria-expanded"),"false");
+  assert.equal(get("labPatternSection").classList.contains("hidden"),true);
+  assert.equal(get("labManualFields").classList.contains("hidden"),false);
+  assert.equal(get("labSetOptions").children.length,12);
+  get("labSetOptions").children[0].onclick();
+  assert.equal(get("labSetCurrent").textContent,"Could you help me?");
+  assert.equal(get("labPatternChoices").children.length,4);
+});
+
+test("Guided Lab patterns populate both fields and save immutable attempt metadata without biasing assessment", async () => {
+  const {run,dom,requests,storage}=await guidedLabFixture();
+  const get=id=>dom.getElementById(id);
+  assert.equal(run("readLabPlan().guidedPattern.id"),"natural");
+  assert.equal(get("labCondition").value,"natural");
+  get("labPatternChoices").children[1].onclick();
+  assert.equal(get("labCondition").value,"single");
+  assert.match(get("labIntended").value,/me の語頭の m/);
+  assert.match(get("labPresetExpected").textContent,/わ/);
+  run(`labRecordingPlan=readLabPlan(); lastRecording={durationMs:1000,features:{},wavBlob:"original-recording"};
+    renderLabControls();`);
+  assert.equal(get("labPatternChoices").children[2].disabled,true);
+  assert.equal(get("labSetToggle").disabled,true);
+  get("labPatternChoices").children[2].onclick(); // guarded even if called directly
+  assert.equal(run("labRecordingPlan.guidedPattern.id"),"me-weak-m");
+  assert.equal(run("currentLabPattern().id"),"me-weak-m");
+  await run("postAssessment()");
+  const req=requests.at(-1);
+  assert.ok(req.url.startsWith("/api/assess?"));
+  const params=new URLSearchParams(req.url.split("?")[1]);
+  assert.equal(params.get("referenceText"),"Could you help me?");
+  assert.ok(!params.has("condition")&&!params.has("intended")&&!params.has("guidedPattern"));
+  assert.equal(req.opts.body,"original-recording");
+  run(`latestAttempt={id:"guided-attempt",createdAt:"2026-01-01T00:00:00.000Z",referenceText:currentSet().text,mirror:{},labPlan:labRecordingPlan};
+    labFeedback={detection:"missed",reproduction:"",missing:"m",note:"検証用"};
+    repeatLab(true);`);
+  assert.equal(run("currentLabPattern().id"),"me-long-vowel");
+  assert.equal(get("labCondition").value,"single");
+  assert.match(get("labIntended").value,/2〜3倍/);
+  const stored=JSON.parse(storage.get("accentMirrorValidationLogs"))[0];
+  assert.equal(stored.lab.guidedPattern.id,"me-weak-m");
+  assert.equal(stored.lab.guidedPattern.target,"me の語頭 m");
+  assert.equal(stored.lab.missing,"m");
+  assert.match(stored.lab.intended,/me の語頭の m/);
+  run("repeatLab(false)");
+  assert.equal(run("currentLabPattern().id"),"me-long-vowel");
+  run("repeatLab(true)");
+  assert.equal(get("labSetCurrent").textContent,"Please help me.");
+  assert.equal(run("readLabPlan().guidedPattern"),undefined);
+});
+
+test("Guided Lab preserves manual entry and never labels a corpus import as the current preset", async () => {
+  const {run,dom}=await guidedLabFixture();
+  const get=id=>dom.getElementById(id);
+  get("labPatternChoices").children[3].onclick();
+  assert.equal(get("labManualFields").classList.contains("hidden"),false);
+  get("labCondition").value="combined";
+  get("labIntended").value="自由記入の条件";
+  assert.equal(run("readLabPlan().guidedPattern"),undefined);
+  assert.equal(run("readLabPlan().intended"),"自由記入の条件");
+  get("labPatternChoices").children[2].onclick();
+  run('applyLabPattern(null); $("labCondition").value="single"; $("labIntended").value="保存済み録音の条件"; labRecordingPlan={...readLabPlan(),corpusPatternId:"weak-head"}; renderLabControls()');
+  assert.equal(run("labRecordingPlan.guidedPattern"),undefined);
+  assert.equal(run("labRecordingPlan.corpusPatternId"),"weak-head");
+  assert.equal(run("labRecordingPlan.intended"),"保存済み録音の条件");
+  assert.equal(get("labPatternChoices").children[0].disabled,true);
+});
+
+test("Lab never offers a blank or actionable sentence picker before catalog loading", async () => {
+  const {run,dom}=await guidedLabFixture();
+  const get=id=>dom.getElementById(id);
+  run("contrastSets=[];selectedIndex=0;renderLabSentencePicker()");
+  assert.match(get("labSetCurrent").textContent,/読み込み中/);
+  assert.equal(get("labSetToggle").disabled,true);
+  run('labSetLoadError="再読み込みしてください。";renderLabSentencePicker()');
+  assert.match(get("labSetCurrent").textContent,/読み込めません/);
+  assert.equal(get("labSetError").classList.contains("hidden"),false);
+});
