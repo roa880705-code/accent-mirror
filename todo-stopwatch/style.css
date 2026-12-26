@@ -2144,6 +2144,13 @@ body {
    .calendar-week-body の基本ルール(flex:1)でその列の残り高さいっぱいに
    伸びる — メモ欄との横並びの綱引きはもう無いので、幅の上書きは不要。 */
 
+.briefing-memo-section {
+  flex: none;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .daily-memo-section {
   flex: 1;
   min-height: 0;
@@ -2178,7 +2185,7 @@ body {
   border-color: var(--accent);
   box-shadow: inset 0 -2px var(--accent);
 }
-.daily-notes-frame[hidden] { display: none; }
+:is(.briefing-memo-frame, .daily-notes-frame)[hidden] { display: none; }
 
 .daily-notes-frame {
   flex: 1;

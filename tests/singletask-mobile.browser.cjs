@@ -1479,6 +1479,46 @@ async function verifyCompactDailyMemo(engine,width,touch=true){
     await fixed.fill('');
     assert.equal(await page.evaluate(day=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:dailyNotes:v1'))[day],daily),content);
     assert.equal(await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:dailyNotes:v1')).__fixedMemo),undefined);
+    // Short memos have independent tabs and retain the original 64px frame,
+    // 12px visual font and native 200-character input limit.
+    const fixedShort=page.locator('#fixedBriefingMemoInput');
+    assert.equal(await fixedShort.isVisible(),false);
+    await click('#fixedBriefingMemoTab');
+    assert.equal(await short.isVisible(),false);
+    assert.equal(await fixed.isVisible(),true);
+    assert.equal(await fixedShort.getAttribute('maxlength'),'200');
+    const fixedShortInitial=await stats(fixedShort);
+    assert(fixedShortInitial.equalBounds&&fixedShortInitial.interactive&&Math.abs(fixedShortInitial.height-62)<0.5,JSON.stringify(fixedShortInitial));
+    assert.equal(fixedShortInitial.font,16);
+    assert(Math.abs(fixedShortInitial.visualFont-12)<0.15&&Math.abs(fixedShortInitial.visualGrid-15.6)<0.2&&Math.abs(fixedShortInitial.sy-0.75)<0.01,JSON.stringify(fixedShortInitial));
+    assert.notEqual(await fixedShort.evaluate(e=>getComputedStyle(e).backgroundImage),'none');
+    const fixedShortPoint={x:fixedShortInitial.x+fixedShortInitial.width-8,y:fixedShortInitial.y+fixedShortInitial.height-8};
+    if(touch)await page.touchscreen.tap(fixedShortPoint.x,fixedShortPoint.y);else await page.mouse.click(fixedShortPoint.x,fixedShortPoint.y);
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'fixedBriefingMemoInput');
+    assert.equal((await stats(fixedShort)).scale,fixedShortInitial.scale);
+    await fixedShort.fill('毎日確認すること');
+    await click('#calendarNextBtn');
+    assert.equal(await fixedShort.inputValue(),'毎日確認すること');
+    assert.equal(await fixedShort.isVisible(),true);
+    await click('#briefingMemoTab');
+    assert.equal(await short.inputValue(),'');
+    await short.fill('翌日の短いメモ');
+    await click('#calendarPrevBtn');
+    assert.equal(await short.inputValue(),shortContent);
+    await click('#fixedBriefingMemoTab');
+    await click('#dailyNotesTab');
+    assert.equal(await fixedShort.isVisible(),true);
+    assert.equal(await memo.inputValue(),content);
+    await page.reload();
+    await page.locator('.tab-daily.active').waitFor();
+    assert.equal(await fixedShort.isVisible(),true);
+    assert.equal(await fixedShort.inputValue(),'毎日確認すること');
+    assert.equal(await memo.isVisible(),true);
+    assert.equal(await short.inputValue(),shortContent);
+    assert.equal(await fixed.inputValue(),'');
+    await fixedShort.fill('');
+    assert.equal(await page.evaluate(day=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:briefingMemo:v1'))[day],daily),shortContent);
+    assert.equal(await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:briefingMemo:v1')).__fixedMemo),undefined);
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 }
@@ -2496,7 +2536,7 @@ test('weekly smart titles display substantially more characters in short arrows 
   }
 });
 
-test('two signed-in mobile browsers edit the same live memos without reload, preserve IME and cursor, and sync deletion', {timeout:120000}, async()=>{
+test('two signed-in mobile browsers edit the same live memos without reload, preserve IME and cursor, and sync deletion', {timeout:150000}, async()=>{
   const cloud=createReleaseCloud(),ca={user:'fixture-a'},cb={user:'fixture-a'};
   const a=await openReleaseBrowser(cloud,ca,390,740);
   let b;
@@ -2560,6 +2600,23 @@ test('two signed-in mobile browsers edit the same live memos without reload, pre
     await p.waitForFunction(()=>document.getElementById('fixedMemoInput').value==='共通の情報・追記');
     await q.locator('#fixedMemoInput').fill('');
     await p.waitForFunction(()=>document.getElementById('fixedMemoInput').value==='');
+    assert.deepEqual(cloud.rows('fixture-a').get(NOTE).value,{[day]:'日別の更新'});
+    // The short fixed memo is a different document from both long memos.
+    // Remote updates also reach the hidden short tab, with no page reload.
+    await p.locator('#fixedBriefingMemoTab').tap();
+    await p.locator('#fixedBriefingMemoInput').fill('共通短文');
+    await qs.fill('翌日の確認');
+    await fixtureEventually(()=>cloud.rows('fixture-a').get(SHORT)?.value?.__fixedMemo==='共通短文'&&Object.values(cloud.rows('fixture-a').get(SHORT)?.value||{}).includes('翌日の確認'),'short daily and fixed entries did not merge');
+    await q.waitForFunction(()=>document.getElementById('fixedBriefingMemoInput').value==='共通短文');
+    await q.locator('#fixedBriefingMemoTab').tap();
+    assert.equal(await q.locator('#fixedBriefingMemoInput').inputValue(),'共通短文');
+    assert.equal(await q.locator('#fixedMemoInput').inputValue(),'');
+    await q.locator('#fixedBriefingMemoInput').fill('共通短文・更新');
+    await p.waitForFunction(()=>document.getElementById('fixedBriefingMemoInput').value==='共通短文・更新');
+    await q.locator('#fixedBriefingMemoInput').fill('');
+    await p.waitForFunction(()=>document.getElementById('fixedBriefingMemoInput').value==='');
+    assert.equal(cloud.rows('fixture-a').get(SHORT).value.__fixedMemo,undefined);
+    assert.equal(cloud.rows('fixture-a').get(SHORT).value[day],'先頭ABC時間XYZ追加');
     assert.deepEqual(cloud.rows('fixture-a').get(NOTE).value,{[day]:'日別の更新'});
     for(const page of [p,q]){
       assert.equal(await page.evaluate(()=>window.fixtureMemoDocument),'no-reload');

@@ -1,7 +1,7 @@
 name: Singletask smart title verification
 on:
   push:
-    branches: [chatgpt/singletask-smart-titles, chatgpt/singletask-daily-plan-display, chatgpt/singletask-arrow-spacing, chatgpt/singletask-weekly-title-density, chatgpt/singletask-live-memo-sync, chatgpt/singletask-idle-reload-fix, chatgpt/singletask-daily-arrow-layout, chatgpt/singletask-compact-daily-memo, chatgpt/singletask-compact-short-memo, chatgpt/singletask-weekend-visibility, chatgpt/singletask-precise-plan-edit, chatgpt/singletask-solid-buffer-arrow, chatgpt/singletask-task-placement-readout, chatgpt/singletask-fixed-memo]
+    branches: [chatgpt/singletask-smart-titles, chatgpt/singletask-daily-plan-display, chatgpt/singletask-arrow-spacing, chatgpt/singletask-weekly-title-density, chatgpt/singletask-live-memo-sync, chatgpt/singletask-idle-reload-fix, chatgpt/singletask-daily-arrow-layout, chatgpt/singletask-compact-daily-memo, chatgpt/singletask-compact-short-memo, chatgpt/singletask-weekend-visibility, chatgpt/singletask-precise-plan-edit, chatgpt/singletask-solid-buffer-arrow, chatgpt/singletask-task-placement-readout, chatgpt/singletask-fixed-memo, chatgpt/singletask-fixed-short-memo]
 permissions:
   contents: read
 concurrency:
