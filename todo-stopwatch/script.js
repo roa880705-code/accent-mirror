@@ -44,6 +44,7 @@
   // entry independently, and account backups already include the entire map.
   const FIXED_MEMO_ENTRY = "__fixedMemo";
   const DAILY_MEMO_TAB_KEY = "todoStopwatch:dailyMemoTab:v1";
+  const BRIEFING_MEMO_TAB_KEY = "todoStopwatch:briefingMemoTab:v1";
   const PRIORITY_TASKS_KEY = "todoStopwatch:priorityTasks:v1";
   // 曜日ごとの時間割データ(科目名)自体は他の実データと同じく端末間で
   // 同期する。表示のオン/オフ(ウィークリー/デイリーのボタン)は端末
@@ -1058,6 +1059,9 @@
   const dailyThisWeekDrilldownEl = document.getElementById("calendarThisWeekDrilldown");
   const dailyThisWeekDrilldownListEl = document.getElementById("calendarThisWeekDrilldownList");
   const briefingMemoInput = document.getElementById("briefingMemoInput");
+  const fixedBriefingMemoInput = document.getElementById("fixedBriefingMemoInput");
+  const briefingMemoTabs = [document.getElementById("briefingMemoTab"), document.getElementById("fixedBriefingMemoTab")];
+  const briefingMemoPanels = [document.getElementById("briefingMemoPanel"), document.getElementById("fixedBriefingMemoPanel")];
   const dailyNotesInput = document.getElementById("dailyNotesInput");
   const fixedMemoInput = document.getElementById("fixedMemoInput");
   const dailyMemoTabs = [document.getElementById("dailyNotesTab"), document.getElementById("fixedMemoTab")];
@@ -1367,6 +1371,13 @@
     saveBriefingMemos();
   });
 
+  fixedBriefingMemoInput.addEventListener("input", () => {
+    const value = fixedBriefingMemoInput.value;
+    if (value) briefingMemos[FIXED_MEMO_ENTRY] = value;
+    else delete briefingMemos[FIXED_MEMO_ENTRY];
+    saveBriefingMemos();
+  });
+
   dailyNotesInput.addEventListener("input", () => {
     const value = dailyNotesInput.value;
     if (value) dailyNotes[weekAnchor] = value;
@@ -1381,35 +1392,43 @@
     saveDailyNotes();
   });
 
-  // A device preference only; switching days never changes this tab.
-  function selectDailyMemoTab(index, remember = true) {
-    dailyMemoTabs.forEach((tab, i) => {
-      tab.setAttribute("aria-selected", String(i === index));
-      tab.tabIndex = i === index ? 0 : -1;
-      dailyMemoPanels[i].hidden = i !== index;
-    });
-    if (remember) {
-      try { localStorage.setItem(DAILY_MEMO_TAB_KEY, index === 1 ? "fixed" : "daily"); } catch {}
+  // Independent device preferences: switching dates or the other memo
+  // never changes a tab selection.
+  function setupMemoTabs(tabs, panels, preferenceKey) {
+    function select(index, remember = true) {
+      tabs.forEach((tab, i) => {
+        tab.setAttribute("aria-selected", String(i === index));
+        tab.tabIndex = i === index ? 0 : -1;
+        panels[i].hidden = i !== index;
+      });
+      if (remember) {
+        try { localStorage.setItem(preferenceKey, index === 1 ? "fixed" : "daily"); } catch {}
+      }
     }
-  }
-  let initialMemoTab = 0;
-  try { initialMemoTab = localStorage.getItem(DAILY_MEMO_TAB_KEY) === "fixed" ? 1 : 0; } catch {}
-  selectDailyMemoTab(initialMemoTab, false);
-  dailyMemoTabs.forEach((tab, i) => {
-    tab.addEventListener("click", () => selectDailyMemoTab(i));
-    tab.addEventListener("keydown", event => {
-      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-      event.preventDefault();
-      const next = event.key === "Home" ? 0 : event.key === "End" ? 1 : 1 - i;
-      selectDailyMemoTab(next);
-      dailyMemoTabs[next].focus();
+    let initial = 0;
+    try { initial = localStorage.getItem(preferenceKey) === "fixed" ? 1 : 0; } catch {}
+    select(initial, false);
+    tabs.forEach((tab, i) => {
+      tab.addEventListener("click", () => select(i));
+      tab.addEventListener("keydown", event => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const next = event.key === "Home" ? 0 : event.key === "End" ? 1 : 1 - i;
+        select(next);
+        tabs[next].focus();
+      });
     });
-  });
+  }
+  setupMemoTabs(briefingMemoTabs, briefingMemoPanels, BRIEFING_MEMO_TAB_KEY);
+  setupMemoTabs(dailyMemoTabs, dailyMemoPanels, DAILY_MEMO_TAB_KEY);
 
   // Live memo reconciliation: update only these fields, never redraw the
   // calendar or replace an unfinished Japanese IME conversion.
   const memoInputs = {
-    "briefingMemo:v1": [{ input: briefingMemoInput, entry: () => weekAnchor }],
+    "briefingMemo:v1": [
+      { input: briefingMemoInput, entry: () => weekAnchor },
+      { input: fixedBriefingMemoInput, entry: () => FIXED_MEMO_ENTRY },
+    ],
     "dailyNotes:v1": [
       { input: dailyNotesInput, entry: () => weekAnchor },
       { input: fixedMemoInput, entry: () => FIXED_MEMO_ENTRY },
@@ -2706,7 +2725,7 @@
     "plans:v1": "予定",
     "someday:v1": "いつか",
     "dayTitles:v1": "日付タイトル",
-    "briefingMemo:v1": "ブリーフィングメモ",
+    "briefingMemo:v1": "短いメモ（日次・固定）",
     "dailyNotes:v1": "日次メモ・固定メモ",
     "priorityTasks:v1": "最優先タスク(旧形式)",
     "timetable:v1": "時間割",
@@ -9773,11 +9792,15 @@
       dailyNotesInput.value = dailyNotes[weekAnchor] || "";
       // Fixed notes are the same document on every day. Preserve caret and
       // scroll position across date navigation and ordinary calendar redraws.
-      const fixedMemo = dailyNotes[FIXED_MEMO_ENTRY] || "";
-      if (fixedMemoInput.value !== fixedMemo) {
-        fixedMemoInput.value = fixedMemo;
-        fixedMemoInput.scrollTop = 0;
-        fixedMemoInput.setSelectionRange(0, 0);
+      for (const [input, text] of [
+        [fixedBriefingMemoInput, briefingMemos[FIXED_MEMO_ENTRY] || ""],
+        [fixedMemoInput, dailyNotes[FIXED_MEMO_ENTRY] || ""],
+      ]) {
+        if (input.value !== text) {
+          input.value = text;
+          input.scrollTop = 0;
+          input.setSelectionRange(0, 0);
+        }
       }
       // Setting .value moves the cursor to the end but leaves scrollTop
       // wherever it last was (browsers don't reset it just because the value

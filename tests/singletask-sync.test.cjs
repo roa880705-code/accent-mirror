@@ -702,14 +702,17 @@ const validRecoveryRows = [
 ];
 const currentPlans = {'2026-12-24':[{id:'p2',label:'today plan'}]};
 test('preparation re-reads both copies and packages cloud, account-local data and prior conflicts without writes',async()=>{
-  const h=harness({snapshots:validRecoveryRows,remote:[row(currentPlans),row({'2026-12-24':'new note'},'dailyNotes:v1'),row({later:true},'futureKey:v10')]});
+  const snapshots=[...validRecoveryRows,
+  {user_id:ACCOUNT.user.id,snapshot_date:recoveryDate,key:'briefingMemo:v1',value:{'2026-12-24':'old short memo',__fixedMemo:'old fixed short memo'},captured_at:'2026-12-23T15:05:00Z'},
+  ];
+  const h=harness({snapshots,remote:[row(currentPlans),row({'2026-12-24':'new note'},'dailyNotes:v1'),row({later:true},'futureKey:v10')]});
   await h.ready();
   h.rawStorage.setItem('todoStopwatch:syncConflicts:v1:'+ACCOUNT.user.id,JSON.stringify([{key:KEY,value:{old:true}}]));
   h.rawStorage.setItem(prefix(ACCOUNT_B)+LOCAL,'{"otherSecret":true}');
   const preview=await h.window.AppSync.getRecoveryPreview(recoveryDate);
   const reads=h.reads, snapshotsBefore=h.snapshotReads, localBefore=h.localEntries();
   const plan=h.window.AppSync.recoveryPlan(preview);
-  assert.deepEqual(Object.fromEntries(Array.from(plan.actions,r=>[r.key,r.action])),{[KEY]:'restore','dailyNotes:v1':'restore','futureKey:v9':'skip-unknown','futureKey:v10':'keep-unknown'});
+  assert.deepEqual(Object.fromEntries(Array.from(plan.actions,r=>[r.key,r.action])),{[KEY]:'restore','dailyNotes:v1':'restore','briefingMemo:v1':'restore','futureKey:v9':'skip-unknown','futureKey:v10':'keep-unknown'});
   const result=await h.window.AppSync.prepareRecovery(preview);
   assert.equal(result.status,'prepared');
   assert.equal(h.reads,reads+1); assert.equal(h.snapshotReads,snapshotsBefore+1);
@@ -719,8 +722,9 @@ test('preparation re-reads both copies and packages cloud, account-local data an
   assert.equal(archive.snapshotDate,recoveryDate);
   assert.deepEqual(archive.currentCloud.find(r=>r.key===KEY).value,currentPlans);
   assert.deepEqual(archive.deviceLocal.find(r=>r.key===KEY).value,currentPlans);
-  assert.equal(archive.selectedBackup.length,3);
+  assert.equal(archive.selectedBackup.length,4);
   assert.deepEqual(archive.selectedBackup.find(r=>r.key==='dailyNotes:v1').value,{'2026-12-24':'old note',__fixedMemo:'old fixed memo'});
+  assert.deepEqual(archive.selectedBackup.find(r=>r.key==='briefingMemo:v1').value,{'2026-12-24':'old short memo',__fixedMemo:'old fixed short memo'});
   assert.equal(archive.deviceConflicts.length,1);
   assert.equal(archive.checks.unsent.length,0);
   assert.equal(archive.checks.deviceDifferences.length,0);
@@ -1226,24 +1230,26 @@ test('two independent same-day edits and a third date change merge, with no dupl
   assert.equal(b.reloads,0);
 });
 
-test('fixed memo and dated entries merge independently, including edits and deletion from older clients',async()=>{
-  const base={[NOTE_DAY]:'今日の記録',__fixedMemo:'共通：準備'};
-  const db=new Map([[NOTE,row(base,NOTE)]]);
-  const a=harness({sharedRemote:db}),b=harness({sharedRemote:db});
-  await Promise.all([a.ready(),b.ready()]);
-  noteEdit(a,{...base,__fixedMemo:'共通：準備済み'});
-  noteEdit(b,{...base,[NOTE_DAY]:'今日の記録・更新',[NEXT_NOTE_DAY]:'翌日'});
-  await a.runTimeout(1800); await b.runTimeout(1800);
-  const merged={[NOTE_DAY]:'今日の記録・更新',[NEXT_NOTE_DAY]:'翌日',__fixedMemo:'共通：準備済み'};
-  assert.deepEqual(cloudNote(db),merged);
-  const reopened=harness({sharedRemote:db,local:a.localEntries()});await reopened.ready();
-  assert.deepEqual(noteLocal(reopened),merged);
-  const {__fixedMemo,...datedOnly}=merged;
-  noteEdit(reopened,datedOnly);await reopened.runTimeout(1800);
-  // A previously open client that edits only a date must not revive fixed text.
-  noteEdit(b,{...merged,[NEXT_NOTE_DAY]:'翌日・更新'});await b.runTimeout(1800);
-  assert.deepEqual(cloudNote(db),{...datedOnly,[NEXT_NOTE_DAY]:'翌日・更新'});
-  assert.equal(b.window.AppSync.conflictArchive(),null);
+test('fixed long and short memos and dated entries merge independently, including edits and deletion from older clients',async()=>{
+  for (const key of [NOTE,SHORT_NOTE]) {
+    const base={[NOTE_DAY]:'今日の記録',__fixedMemo:'共通：準備'};
+    const db=new Map([[key,row(base,key)]]);
+    const a=harness({sharedRemote:db}),b=harness({sharedRemote:db});
+    await Promise.all([a.ready(),b.ready()]);
+    noteEdit(a,{...base,__fixedMemo:'共通：準備済み'},key);
+    noteEdit(b,{...base,[NOTE_DAY]:'今日の記録・更新',[NEXT_NOTE_DAY]:'翌日'},key);
+    await a.runTimeout(1800); await b.runTimeout(1800);
+    const merged={[NOTE_DAY]:'今日の記録・更新',[NEXT_NOTE_DAY]:'翌日',__fixedMemo:'共通：準備済み'};
+    assert.deepEqual(cloudNote(db,key),merged);
+    const reopened=harness({sharedRemote:db,local:a.localEntries()});await reopened.ready();
+    assert.deepEqual(noteLocal(reopened,key),merged);
+    const {__fixedMemo,...datedOnly}=merged;
+    noteEdit(reopened,datedOnly,key);await reopened.runTimeout(1800);
+    // A previously open client that edits only a date must not revive fixed text.
+    noteEdit(b,{...merged,[NEXT_NOTE_DAY]:'翌日・更新'},key);await b.runTimeout(1800);
+    assert.deepEqual(cloudNote(db,key),{...datedOnly,[NEXT_NOTE_DAY]:'翌日・更新'});
+    assert.equal(b.window.AppSync.conflictArchive(),null);
+  }
 });
 
 test('simultaneous inserts at the same position retain both once, including emoji',async()=>{
