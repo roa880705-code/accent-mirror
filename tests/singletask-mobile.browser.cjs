@@ -1322,6 +1322,108 @@ test('both compact daily memos retain full-size native inputs and 12px visual fo
   for(const width of [320,390,430,1280])await verifyCompactDailyMemo(browser,width,width!==1280);
 });
 
+async function verifyWeeklyWeekendVisibility(engine,width,touch=true){
+  const {page,context,errors}=await open(width,844,touch,'light',[],engine);
+  try{
+    const addDays=(date,n)=>{const d=new Date(date+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);};
+    const today=await todayInfo(page), monday=addDays(today.weekly,7);
+    const dates=Array.from({length:7},(_,i)=>addDays(monday,i));
+    const plans=Object.fromEntries(dates.map((date,i)=>[date,[{id:'fixture-'+i,label:'予定'+i,startMin:570,endMin:600}]]));
+    const draft=Object.fromEntries(dates.map((date,i)=>[date,[{label:'当日中'+i,elapsedMs:0,running:false,startedAt:null,planId:null,showOnMonthly:false,priority:false,completed:false}]]));
+    const planKey='todoStopwatch:plans:v1', draftKey='todoStopwatch:drafts:v1';
+    const localKey='todoStopwatch:weeklyWeekendVisible:v1';
+    await page.evaluate(({planKey,draftKey,plans,draft})=>{
+      window.AppDataStorage.setItem(planKey,JSON.stringify(plans));
+      window.AppDataStorage.setItem(draftKey,JSON.stringify(draft));
+      localStorage.setItem('todoStopwatch:weeklyArrowPlans:v1','1');
+      localStorage.setItem('todoStopwatch:smartPlanTitles:v1','1');
+    },{planKey,draftKey,plans,draft});
+    await page.reload();
+    await switchTab(page,'weekly',touch);
+    const click=async e=>touch?e.tap():e.click();
+    await click(page.locator('#weeklyNextBtn'));
+    const toggle=page.locator('#weeklyWeekendVisibilityBtn');
+    const task=page.locator('#weeklyTaskVisibilityBtn');
+    const cols=page.locator('#weeklyWeekGrid .calendar-day-col');
+    const dateList=locator=>locator.evaluateAll(es=>es.map(e=>e.dataset.date));
+    const headers=page.locator('#weeklyWeekHeader .calendar-day-header');
+    const trays=page.locator('#weeklyUnscheduledRow .cal-unscheduled-day');
+    const readData=()=>page.evaluate(keys=>keys.map(k=>window.AppDataStorage.getItem(k)),[planKey,draftKey]);
+    const before=await readData();
+    assert.equal(await toggle.textContent(),'土日 ON');
+    assert.equal(await toggle.getAttribute('aria-pressed'),'true');
+    assert.equal(await toggle.isVisible(),true);
+    assert.deepEqual(await dateList(cols),dates);
+    await click(task);
+    const geometry=()=>page.evaluate(()=>{
+      const select=s=>Array.from(document.querySelectorAll(s)).map(e=>{const r=e.getBoundingClientRect();return {x:r.left,right:r.right,w:r.width,y:r.top,b:r.bottom};});
+      const label=document.getElementById('weeklyWeekLabel');
+      return {cols:select('#weeklyWeekGrid .calendar-day-col'),headers:select('#weeklyWeekHeader .calendar-day-header'),trays:select('#weeklyUnscheduledRow .cal-unscheduled-day'),
+        buttons:select('#weeklyCalendarView .calendar-header-nav button, #weeklyCalendarView .calendar-header-toggles > button'),
+        labelWidth:label.clientWidth,labelScroll:label.scrollWidth,range:label.textContent};
+    });
+    const seven=await geometry();
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const scroll=await page.locator('#weeklyWeekBody').evaluate(e=>{e.scrollTop=220;return e.scrollTop;});
+    await click(toggle);
+    assert.equal(await toggle.textContent(),'土日 OFF');
+    assert.equal(await toggle.getAttribute('aria-pressed'),'false');
+    assert.equal(await task.textContent(),'タスク ON');
+    assert.equal(await page.evaluate(k=>localStorage.getItem(k),localKey),'0');
+    for(const group of [cols,headers,trays])assert.deepEqual(await dateList(group),dates.slice(0,5));
+    assert.equal(await cols.locator('.cal-plan-block').count(),5);
+    assert.equal(await trays.locator('.cal-unscheduled-row').count(),5);
+    const five=await geometry();
+    assert(five.cols.every((c,i)=>Math.abs(c.w-seven.cols[0].w*7/5)<1.5&&Math.abs(c.x-five.headers[i].x)<1.5&&Math.abs(c.right-five.headers[i].right)<1.5&&Math.abs(c.x-five.trays[i].x)<1.5&&Math.abs(c.right-five.trays[i].right)<1.5),JSON.stringify({width,seven,five}));
+    assert(five.buttons.every(r=>r.x>=0&&r.right<=width+0.5&&r.w>=36&&r.b-r.y>=43)&&Math.max(...five.buttons.map(r=>r.b))-Math.min(...five.buttons.map(r=>r.y))<=45,JSON.stringify(five));
+    assert(five.labelScroll<=five.labelWidth+1,JSON.stringify(five));
+    const dateText=d=>Number(d.slice(5,7))+'/'+Number(d.slice(8,10));
+    assert.equal(five.range,`${dateText(dates[0])} 〜 ${dateText(dates[4])}`);
+    assert.equal(await page.locator('#weeklyWeekBody').evaluate(e=>e.scrollTop),scroll);
+    assert.deepEqual(await readData(),before);
+    // OFF still moves an entire calendar week, including across months/years.
+    await click(page.locator('#weeklyNextBtn'));
+    assert.deepEqual(await dateList(cols),Array.from({length:5},(_,i)=>addDays(monday,7+i)));
+    await click(page.locator('#weeklyPrevBtn'));
+    assert.deepEqual(await dateList(cols),dates.slice(0,5));
+    await click(task);
+    assert.equal(await toggle.isVisible(),true);
+    assert.equal(await page.locator('#weeklyUnscheduledRow').isVisible(),false);
+    await page.reload();
+    await page.locator('.tab-weekly.active').waitFor();
+    assert.equal(await toggle.textContent(),'土日 OFF');
+    assert.deepEqual(await dateList(cols),dates.slice(0,5));
+    assert.deepEqual(await readData(),before);
+    await click(toggle);
+    assert.deepEqual(await dateList(cols),dates);
+    assert.equal(await cols.locator('.cal-plan-block').count(),7);
+    assert.deepEqual(await readData(),before);
+    // A weekend stays accessible on the daily page, independently of the
+    // screen-only five-day preference (use a future Saturday to jump there).
+    await click(headers.nth(5).locator('.cdh-date'));
+    await page.locator('.tab-daily.active').waitFor();
+    assert.equal(await page.locator('#calendarWeekGrid .calendar-day-col').getAttribute('data-date'),dates[5]);
+    assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block-title').filter({hasText:'予定5'}).count(),1);
+    await switchTab(page,'weekly',touch);
+    await click(toggle);
+    await switchTab(page,'daily',touch);
+    assert.equal(await page.locator('#calendarWeekGrid .calendar-day-col').getAttribute('data-date'),dates[5]);
+    await switchTab(page,'weekly',touch);
+    assert.deepEqual(await dateList(cols),dates.slice(0,5));
+    assert.deepEqual(await readData(),before);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+
+test('weekly weekend switch reflows all date columns by 7/5, preserves data, navigation and per-device preference',async()=>{
+  for(const width of [320,390,430,1280])await verifyWeeklyWeekendVisibility(browser,width,width!==1280);
+});
+
+test('WebKit mobile emulation: five-day weekly header and grid remain aligned', {skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();
+  try{await verifyWeeklyWeekendVisibility(engine,390,true);}finally{await engine.close();}
+});
+
 test('WebKit mobile emulation: both compact memo fields remain editable, scrollable and saved', {skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();
   try{await verifyCompactDailyMemo(engine,390,true);}finally{await engine.close();}
@@ -1564,10 +1666,12 @@ test('new plans track either direction as a 30-minute frame; name and both edges
   } finally { await context.close(); }
 });
 
-test('weekly finger gesture keeps the readout visible at both edges on a narrow touch screen', async()=>{
+for (const weekendVisible of [true,false]) test('weekly finger gesture keeps the readout visible at both edges on a narrow touch screen ('+(weekendVisible?'7':'5')+' days)', async()=>{
   const {page,context,errors}=await open(320,650,true,'dark',[]);
   try {
     await switchTab(page,'weekly');
+    if(!weekendVisible) await page.locator('#weeklyWeekendVisibilityBtn').tap();
+    assert.equal(await page.locator('#weeklyWeekGrid .calendar-day-col').count(),weekendVisible?7:5);
     const cdp=await context.newCDPSession(page);
     const points=await page.evaluate(()=>{
       const body=document.getElementById('weeklyWeekBody');

@@ -1956,6 +1956,33 @@
   }
   updateCalendarTaskTraysUI();
 
+  // A screen-only preference. Keep the logical calendar week (Monday–Sunday)
+  // intact, including all data and seven-day navigation/printing.
+  const WEEKEND_VISIBILITY_KEY = "todoStopwatch:weeklyWeekendVisible:v1";
+  let weeklyWeekendVisible = true;
+  try { weeklyWeekendVisible = localStorage.getItem(WEEKEND_VISIBILITY_KEY) !== "0"; } catch {}
+  const weeklyWeekendVisibilityBtn = document.getElementById("weeklyWeekendVisibilityBtn");
+  function updateWeeklyWeekendUI() {
+    weeklyWeekendVisibilityBtn.classList.toggle("active", weeklyWeekendVisible);
+    weeklyWeekendVisibilityBtn.setAttribute("aria-pressed", String(weeklyWeekendVisible));
+    weeklyWeekendVisibilityBtn.textContent = weeklyWeekendVisible ? "土日 ON" : "土日 OFF";
+  }
+  weeklyWeekendVisibilityBtn.addEventListener("click", () => {
+    if (activePage !== WEEKLY_PAGE) return;
+    weeklyWeekendVisible = !weeklyWeekendVisible;
+    try { localStorage.setItem(WEEKEND_VISIBILITY_KEY, weeklyWeekendVisible ? "1" : "0"); } catch {}
+    updateWeeklyWeekendUI();
+    closeCalendarMenus();
+    // Don't leave a hidden weekend's detail or plan selection active.
+    selectedPlanId = null;
+    selectedDayDetail = null;
+    const scrollTop = weeklyWeekBodyEl.scrollTop;
+    renderCalendar();
+    weeklyWeekBodyEl.scrollTop = scrollTop;
+    updateWeeklyCalScrollbar();
+  });
+  updateWeeklyWeekendUI();
+
   // Calendar controls are presentation-only, with no effect on cloud data.
   function closeCalendarMenus() {
     for (const prefix of ["weekly", "calendar"]) {
@@ -3534,7 +3561,7 @@
   // --- calendar page (weekly, vertical) ---
 
   const CAL_HOUR_H = 40; // px per hour row; keep in sync with --hour-h in style.css
-  // days shown at once — 1 on デイリー, 7 on ウィークリー. Swapped by
+  // Logical navigation period — 1 on デイリー, 7 on ウィークリー. Swapped by
   // enterCalendarPage() alongside the calendarWeekGrid-etc. pointers above,
   // so renderCalendar()/shiftCalendarWeek() always operate on whichever
   // page is currently active without needing to know which one that is.
@@ -4780,7 +4807,7 @@
     planDrawCtx = {
       dayCol,
       dateStr,
-      // Weekly can move freely across all seven columns once armed.
+      // Weekly can move freely across all visible columns once armed.
       // Daily uses the same readout but cannot change the displayed date.
       columns: CAL_DAYS > 1 ? Array.from(dayCol.parentElement.querySelectorAll(".calendar-day-col")) : null,
       startClientX,
@@ -9660,8 +9687,11 @@
     if (planDragCtx) onPlanDragEnd({ type: "pointercancel" });
     smartTitleLayoutObserver?.disconnect();
     const start = parseDateStr(weekAnchor);
+    // Only the visible date list changes; CAL_DAYS stays at seven for weekly
+    // navigation, week tasks, and page identity even with the weekend hidden.
+    const visibleDayCount = CAL_DAYS === 7 && !weeklyWeekendVisible ? 5 : CAL_DAYS;
     const end = new Date(start);
-    end.setDate(end.getDate() + CAL_DAYS - 1);
+    end.setDate(end.getDate() + visibleDayCount - 1);
     if (CAL_DAYS === 1) {
       calendarWeekLabel.textContent = `${start.getMonth() + 1}/${start.getDate()}(${WEEKDAYS[start.getDay()]})`;
       briefingMemoInput.value = briefingMemos[weekAnchor] || "";
@@ -9678,7 +9708,11 @@
       calendarTimetableToggleBtn.classList.toggle("active", isTimetableVisibleForDate(weekAnchor));
       calendarTimetableToggleBtn.setAttribute("aria-pressed", String(isTimetableVisibleForDate(weekAnchor)));
     } else {
-      calendarWeekLabel.textContent = `${start.getMonth() + 1}/${start.getDate()} 〜 ${end.getMonth() + 1}/${end.getDate()}`;
+      const startLabel = document.createElement("span");
+      const endLabel = document.createElement("span");
+      startLabel.textContent = `${start.getMonth() + 1}/${start.getDate()}`;
+      endLabel.textContent = `〜 ${end.getMonth() + 1}/${end.getDate()}`;
+      calendarWeekLabel.replaceChildren(startLabel, document.createTextNode(" "), endLabel);
     }
 
     calendarWeekHeader.innerHTML = "";
@@ -9696,7 +9730,7 @@
     calendarLiveBlocks = [];
     calendarNowLineEl = null;
 
-    const dayDates = Array.from({ length: CAL_DAYS }, (_, i) => {
+    const dayDates = Array.from({ length: visibleDayCount }, (_, i) => {
       const d = new Date(start);
       d.setDate(start.getDate() + i);
       return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
@@ -9723,13 +9757,14 @@
     // even if the visible range begins at e.g. 7:15 rather than a whole hour.
     calendarWeekGrid.style.setProperty("--calendar-time-offset", `${dayMinToPx(0)}px`);
 
-    for (let i = 0; i < CAL_DAYS; i++) {
+    for (let i = 0; i < dayDates.length; i++) {
       const dateStr = dayDates[i];
       const d = parseDateStr(dateStr);
 
       const header = document.createElement("button");
       header.type = "button";
       header.className = "calendar-day-header";
+      header.dataset.date = dateStr;
       if (dateStr === state.day) header.classList.add("today");
       if (dateStr === selectedDayDetail) header.classList.add("selected");
       if (d.getDay() === 6) header.classList.add("saturday");
