@@ -5066,9 +5066,6 @@ body.account-gated #printArea {
   opacity: 0.65;
   pointer-events: none;
 }
-:is(#weeklyWeekGrid, #calendarWeekGrid) .plan-buffer-arrow .plan-duration-stem {
-  border-left-style: dashed;
-}
 :is(#weeklyWeekGrid, #calendarWeekGrid) .plan-buffer-arrow[hidden] { display: none; }
 :is(#weeklyWeekGrid, #calendarWeekGrid) .plan-arrow-leader {
   position: absolute;

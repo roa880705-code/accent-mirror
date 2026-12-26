@@ -1924,7 +1924,8 @@ async function verifyPreciseBufferedPlanEditing(engine,width=390) {
         return {name:e.title, a:{x:a.left,y:a.top,b:a.bottom,h:a.height,r:a.right},
           b:b?{x:b.left,y:b.top,b:b.bottom,h:b.height}:null,
           labelX:l.left,colX:c.left,colY:c.top, time:e.querySelector('.cal-plan-time').textContent,
-          bufferPointer:e.querySelector('.plan-buffer-arrow')?getComputedStyle(e.querySelector('.plan-buffer-arrow')).pointerEvents:null};
+          bufferPointer:e.querySelector('.plan-buffer-arrow')?getComputedStyle(e.querySelector('.plan-buffer-arrow')).pointerEvents:null,
+          bufferStemStyle:b?getComputedStyle(e.querySelector('.plan-buffer-arrow .plan-duration-stem')).borderLeftStyle:null};
       }));
       const near=(a,b)=>Math.abs(a-b)<0.8;
       for(const p of plans){
@@ -1934,6 +1935,7 @@ async function verifyPreciseBufferedPlanEditing(engine,width=390) {
         assert(g.b.x>=g.colX&&g.a.x-g.b.x>=3&&g.labelX>=g.a.r-0.5,JSON.stringify(g));
         assert(near(g.a.y-g.b.y,(p.beforeBufferMin||0)*2/3)&&near(g.b.b-g.a.b,(p.afterBufferMin||0)*2/3),JSON.stringify(g));
         assert.equal(g.bufferPointer,'none');
+        assert.equal(g.bufferStemStyle,'solid');
       }
       assert.equal(await grid.locator('.cal-plan-buffer-spine').count(),0);
     };
