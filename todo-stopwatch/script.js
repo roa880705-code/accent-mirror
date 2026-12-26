@@ -1941,10 +1941,15 @@
         renderSomedayList();
         applyCalendarPlanEditingVisibility();
       }
+      // Fit newly revealed child rows before the browser paints them.
+      // Otherwise a short arrow can briefly expose a half-painted line.
+      const refitPlans = () => document.getElementById(prefix + "CalendarView")
+        .querySelectorAll(".cal-plan-block").forEach(fitCalendarPlanContent);
+      refitPlans();
       requestAnimationFrame(() => {
         updateDailyCalScrollbar();
         updateWeeklyCalScrollbar();
-        document.getElementById(prefix + "CalendarView").querySelectorAll(".cal-plan-block").forEach(fitCalendarPlanContent);
+        refitPlans();
         repositionSomedayConnectors();
       });
     });
@@ -2271,6 +2276,7 @@
     extra.hidden = false;
     delete extra.dataset.arrowDensity;
     extra.style.webkitLineClamp = "";
+    extra.style.maxHeight = "";
     if (!extra.getClientRects().length) return; // Task OFF, not a data change.
     const remaining = host.getBoundingClientRect().bottom - extra.getBoundingClientRect().top;
     for (const density of ["compact", "dense"]) {
@@ -2285,6 +2291,7 @@
       extra.hidden = true;
     } else {
       extra.style.webkitLineClamp = String(lines);
+      extra.style.maxHeight = `${lines * line}px`;
     }
   }
 
