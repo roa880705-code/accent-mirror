@@ -5005,8 +5005,9 @@ body.account-gated #printArea {
    behavior but makes that rectangle invisible and non-interactive. Only the
    arrow and independently packed label receive pointer input. */
 :is(#weeklyWeekGrid, #calendarWeekGrid) .cal-plan-block.arrow-plan-block {
-  --arrow-center: max(3px, var(--arrow-position));
-  --arrow-label-left: calc(max(3px, var(--arrow-label-position)) + var(--arrow-label-inset, 4px));
+  --arrow-buffer-center: max(3px, var(--arrow-position));
+  --arrow-center: calc(var(--arrow-buffer-center) + var(--arrow-buffer-shift, 0px));
+  --arrow-label-left: calc(max(3px, var(--arrow-label-position)) + var(--arrow-label-buffer-shift, 0px) + var(--arrow-label-inset, 4px));
   --arrow-label-right: var(--arrow-label-limit);
   border: 0;
   padding: 0;
@@ -5025,7 +5026,7 @@ body.account-gated #printArea {
   cursor: grab;
   touch-action: none;
 }
-:is(#weeklyWeekGrid, #calendarWeekGrid) .plan-duration-arrow {
+:is(#weeklyWeekGrid, #calendarWeekGrid) :is(.plan-duration-arrow, .plan-buffer-arrow) {
   position: absolute;
   top: 0;
   bottom: 0;
@@ -5041,8 +5042,8 @@ body.account-gated #printArea {
   left: 50%;
   border-left: 1px solid currentColor;
 }
-:is(#weeklyWeekGrid, #calendarWeekGrid) .plan-duration-arrow::before,
-:is(#weeklyWeekGrid, #calendarWeekGrid) .plan-duration-arrow::after {
+:is(#weeklyWeekGrid, #calendarWeekGrid) :is(.plan-duration-arrow, .plan-buffer-arrow)::before,
+:is(#weeklyWeekGrid, #calendarWeekGrid) :is(.plan-duration-arrow, .plan-buffer-arrow)::after {
   content: "";
   position: absolute;
   left: 50%;
@@ -5052,23 +5053,23 @@ body.account-gated #printArea {
   border-top: 1px solid currentColor;
   box-sizing: border-box;
 }
-:is(#weeklyWeekGrid, #calendarWeekGrid) .plan-duration-arrow::before {
+:is(#weeklyWeekGrid, #calendarWeekGrid) :is(.plan-duration-arrow, .plan-buffer-arrow)::before {
   top: 1px;
   transform: translateX(-50%) rotate(45deg);
 }
-:is(#weeklyWeekGrid, #calendarWeekGrid) .plan-duration-arrow::after {
+:is(#weeklyWeekGrid, #calendarWeekGrid) :is(.plan-duration-arrow, .plan-buffer-arrow)::after {
   bottom: 1px;
   transform: translateX(-50%) rotate(225deg);
 }
-:is(#weeklyWeekGrid, #calendarWeekGrid) .plan-arrow-buffer {
-  position: absolute;
-  left: 50%;
-  border-left: 1px dashed currentColor;
+:is(#weeklyWeekGrid, #calendarWeekGrid) .plan-buffer-arrow {
+  left: var(--arrow-buffer-center);
   opacity: 0.65;
   pointer-events: none;
 }
-:is(#weeklyWeekGrid, #calendarWeekGrid) .plan-arrow-buffer-before { bottom: 100%; }
-:is(#weeklyWeekGrid, #calendarWeekGrid) .plan-arrow-buffer-after { top: 100%; }
+:is(#weeklyWeekGrid, #calendarWeekGrid) .plan-buffer-arrow .plan-duration-stem {
+  border-left-style: dashed;
+}
+:is(#weeklyWeekGrid, #calendarWeekGrid) .plan-buffer-arrow[hidden] { display: none; }
 :is(#weeklyWeekGrid, #calendarWeekGrid) .plan-arrow-leader {
   position: absolute;
   pointer-events: none;
@@ -5111,7 +5112,7 @@ body.account-gated #printArea {
 /* Creating a plan still uses the original .cal-plan-preview rectangle.
    Existing arrow plans temporarily recover that rectangle when armed for
    movement, while their real start/end geometry and live time stay intact. */
-:is(#weeklyWeekGrid, #calendarWeekGrid) .arrow-plan-block:is(.armed, .dragging) :is(.plan-duration-arrow, .plan-arrow-leader) {
+:is(#weeklyWeekGrid, #calendarWeekGrid) .arrow-plan-block:is(.armed, .dragging) :is(.plan-duration-arrow, .plan-buffer-arrow, .plan-arrow-leader) {
   display: none;
 }
 :is(#weeklyWeekGrid, #calendarWeekGrid) .arrow-plan-block:is(.armed, .dragging) .plan-arrow-label {

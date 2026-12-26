@@ -4598,14 +4598,6 @@
   // 場合(=意図的な持ち上げの取りやめ)は、これより明確に大きい移動量に
   // なるため、タップ扱いにしない。
   const THISWEEK_SCHEDULE_ABANDON_TOLERANCE = 100;
-  // an already-placed plan's vertical position while being moved lags the
-  // finger by this fraction, so small grip shifts don't visibly relocate it
-  const PLAN_DRAG_DAMPING = 0.45;
-  // how far (px) the finger must stray horizontally from where the move
-  // started before a different day column is even considered — lets the
-  // user shift their finger sideways to see the block they're holding
-  // without immediately bumping it onto the next day
-  const PLAN_DRAG_H_TOLERANCE = 32;
   // 移動時間バッファ(前後30分など)を示す細い「幹」の幅
   const PLAN_BUFFER_SPINE_W = 7;
   // 幹の中に入れる横縞の間隔(分)
@@ -4738,11 +4730,16 @@
 
   let planDrawCtx = null;
 
-  function planStartAtPointer(dayCol, clientY) {
-    const rawMin = pxToDayMin(clientY - dayCol.getBoundingClientRect().top);
-    const snapped = Math.round(rawMin / 5) * 5;
-    return Math.max(calendarHourRange.startMin,
-      Math.min(calendarHourRange.endMin - PLAN_DEFAULT_MIN, snapped));
+  function planMinuteAtPointer(dayCol, clientY) {
+    return Math.round(pxToDayMin(clientY - dayCol.getBoundingClientRect().top) / 5) * 5;
+  }
+
+  function planStartAtPointer(dayCol, clientY, duration = PLAN_DEFAULT_MIN) {
+    // Keep the original duration even if a long plan is larger than the
+    // displayed time window, and never move its real end past midnight.
+    const earliest = Math.max(0, Math.min(calendarHourRange.startMin, 1440 - duration));
+    const latest = Math.max(earliest, Math.min(calendarHourRange.endMin - duration, 1440 - duration));
+    return Math.max(earliest, Math.min(latest, planMinuteAtPointer(dayCol, clientY)));
   }
 
   // Weekly placement follows the actual column under the finger. Clamp at
@@ -4762,7 +4759,9 @@
     const date = document.getElementById("planDrawReadoutDate");
     const time = document.getElementById("planDrawReadoutTime");
     const dateText = formatDateLabel(ctx.dateStr);
-    const timeText = `${formatMinHM(ctx.startMin)}〜${formatMinHM(ctx.endMin)}`;
+    const timeText = ctx.edge === "end" ? `終了 ${formatMinHM(ctx.endMin)}`
+      : ctx.edge === "start" ? `開始 ${formatMinHM(ctx.startMin)}`
+      : `${formatMinHM(ctx.startMin)}〜${formatMinHM(ctx.endMin)}`;
     if (date.textContent !== dateText) date.textContent = dateText;
     if (time.textContent !== timeText) time.textContent = timeText;
     readout.hidden = false;
@@ -5108,7 +5107,7 @@
 
     e.preventDefault();
     if (!planDragCtx.moved) {
-      if (Math.hypot(dx, dy) < PLAN_MOVE_TOLERANCE) return;
+      if (Math.hypot(dx, dy) < 3) return;
       planDragCtx.moved = true;
       planDragCtx.block.classList.remove("armed");
       planDragCtx.block.classList.add("dragging");
@@ -5198,44 +5197,21 @@
       return;
     }
 
-    const cols = Array.from(calendarWeekGrid.children);
-    let targetCol = null;
+    const cols = Array.from(calendarWeekGrid.querySelectorAll(".calendar-day-col"));
     const bodyRect = calendarWeekBody.getBoundingClientRect();
-    // within the horizontal dead zone, stay locked onto the day the drag
-    // started on — only once the finger has deliberately strayed past it
-    // do we even look at which column it's currently over (see
-    // PLAN_DRAG_H_TOLERANCE above)
-    if (e.clientY >= bodyRect.top && e.clientY <= bodyRect.bottom && Math.abs(dx) <= PLAN_DRAG_H_TOLERANCE) {
-      targetCol = planDragCtx.sourceCol && planDragCtx.sourceCol.isConnected ? planDragCtx.sourceCol : null;
-    } else if (e.clientY >= bodyRect.top && e.clientY <= bodyRect.bottom) {
-      for (const col of cols) {
-        const rect = col.getBoundingClientRect();
-        if (
-          e.clientX >= rect.left &&
-          e.clientX < rect.right &&
-          e.clientY >= rect.top &&
-          e.clientY <= rect.bottom
-        ) {
-          targetCol = col;
-          break;
-        }
-      }
-    }
+    // Once lifted, the readout makes the actual pointer safe to use:
+    // there is no sideways dead zone or relative grip offset anymore.
+    const targetCol = rectContains(bodyRect, e.clientX, e.clientY)
+      ? cols.find(col => rectContains(col.getBoundingClientRect(), e.clientX, e.clientY))
+      : null;
     if (!targetCol) {
       clearPlanPlacementFeedback(planDragCtx.grid);
       planDragCtx.hoverDate = null;
       return;
     }
 
-    // vertical position tracks the finger RELATIVE to where the long-press
-    // started (not the finger's raw on-screen position), and is damped —
-    // so the block doesn't have to sit exactly under the finger to drag,
-    // and a slight grip shift during fine adjustment doesn't yank it far.
-    // Together with the 5-min snap below this keeps small nudges usable
-    // even though the finger itself still covers part of the block.
-    const dyMin = pxToMin(e.clientY - planDragCtx.startClientY) * PLAN_DRAG_DAMPING;
-    let startMin = Math.round((planDragCtx.plan.startMin + dyMin) / 5) * 5;
-    startMin = Math.max(calendarHourRange.startMin, Math.min(calendarHourRange.endMin - planDragCtx.duration, startMin));
+    // Use the same absolute, five-minute-snapped time as creating a plan.
+    const startMin = planStartAtPointer(targetCol, e.clientY, planDragCtx.duration);
 
     planDragCtx.hoverDate = targetCol.dataset.date;
     planDragCtx.previewStartMin = startMin;
@@ -5595,7 +5571,7 @@
       dateStr,
       plan,
       edge,
-      startClientY: e.clientY,
+      grid: dayCol.parentElement,
       previewStartMin: plan.startMin,
       previewEndMin: plan.endMin,
       lastVibrateMin: edge === "start" ? plan.startMin : plan.endMin,
@@ -5603,16 +5579,26 @@
     document.addEventListener("pointermove", onPlanResizeMove);
     document.addEventListener("pointerup", onPlanResizeEnd);
     document.addEventListener("pointercancel", onPlanResizeEnd);
+    showPlanResizeFeedback(planResizeCtx, e.clientX, e.clientY);
+  }
+
+  function showPlanResizeFeedback(ctx, clientX, clientY) {
+    const blockTime = ctx.block.querySelector(".cal-plan-time");
+    if (blockTime) blockTime.textContent = formatMinHM(ctx.edge === "end" ? ctx.previewEndMin : ctx.previewStartMin);
+    showPlanDrawReadout({ dateStr: ctx.dateStr, startMin: ctx.previewStartMin,
+      endMin: ctx.previewEndMin, edge: ctx.edge }, clientX, clientY);
   }
 
   function onPlanResizeMove(e) {
     if (!planResizeCtx) return;
     e.preventDefault();
     const ctx = planResizeCtx;
-    const { plan, edge, startClientY } = ctx;
-    const deltaMin = pxToMin(e.clientY - startClientY);
-    const base = edge === "start" ? plan.startMin : plan.endMin;
-    const target = Math.round((base + deltaMin) / 5) * 5;
+    if (!ctx.block.isConnected || ctx.grid !== calendarWeekGrid) {
+      cancelPlanResizePreview();
+      return;
+    }
+    const { plan, edge } = ctx;
+    const target = planMinuteAtPointer(ctx.dayCol, e.clientY);
     if (edge === "start") {
       // Preserve the opposite edge, including when a plan partly extends
       // outside the configured display range.
@@ -5629,23 +5615,30 @@
     }
     ctx.block.style.top = `${dayMinToPx(ctx.previewStartMin)}px`;
     ctx.block.style.height = `${minToPx(ctx.previewEndMin - ctx.previewStartMin)}px`;
-    const blockTime = ctx.block.querySelector(".cal-plan-time");
-    if (blockTime) blockTime.textContent = formatMinHM(ctx.previewStartMin);
+    updatePlanBufferArrow(ctx.block, plan, ctx.previewStartMin, ctx.previewEndMin);
+    showPlanResizeFeedback(ctx, e.clientX, e.clientY);
     ctx.handle.style.top = `${dayMinToPx(movedMin)}px`;
     const timeLabel = calendarDetail.querySelector(".cal-plan-time-label");
     if (timeLabel) timeLabel.textContent = `${formatMinHM(ctx.previewStartMin)}〜${formatMinHM(ctx.previewEndMin)}`;
   }
 
-  function onPlanResizeEnd(e) {
+  function cancelPlanResizePreview() {
     if (!planResizeCtx) return;
-    const { dateStr, plan, previewStartMin, previewEndMin } = planResizeCtx;
-    // Pointerdown on a handle prevents default focus changes. Preserve an
-    // uncommitted title before the selected block and editor are rebuilt.
-    const pendingTitle = calendarDetail.querySelector(".cal-plan-name-input")?.value;
     document.removeEventListener("pointermove", onPlanResizeMove);
     document.removeEventListener("pointerup", onPlanResizeEnd);
     document.removeEventListener("pointercancel", onPlanResizeEnd);
     planResizeCtx = null;
+    clearPlanDrawReadout();
+  }
+
+  function onPlanResizeEnd(e) {
+    if (!planResizeCtx) return;
+    const { dateStr, plan, previewStartMin, previewEndMin, block, grid } = planResizeCtx;
+    // Pointerdown on a handle prevents default focus changes. Preserve an
+    // uncommitted title before the selected block and editor are rebuilt.
+    const pendingTitle = calendarDetail.querySelector(".cal-plan-name-input")?.value;
+    cancelPlanResizePreview();
+    if (!block.isConnected || grid !== calendarWeekGrid) return;
 
     if (e.type !== "pointercancel" && (previewStartMin !== plan.startMin || previewEndMin !== plan.endMin)) {
       captureUndoSnapshot();
@@ -9484,7 +9477,8 @@
         const labelEnd = others.length ? Math.min(...others.map(other => other.position)) : 100;
         result.set(slot.plan, { top: slot.top, height: slot.height, offset: 0,
           lane: slot.entry.col, laneCount: slot.entry.colCount,
-          position: slot.position, labelStart: slot.position, labelEnd });
+          position: slot.position, labelStart: slot.position, labelEnd,
+          labelBufferLaneCount: hasPlanBuffer(slot.plan) ? slot.entry.colCount : 0 });
       }
       return result;
     }
@@ -9518,20 +9512,47 @@
       const offset = Math.max(0, top - start);
       const position = railPosition(entry);
       const rightRails = rails.filter(r => r.entry !== entry && r.position > position &&
-        r.top < top + height && r.bottom > top).map(r => r.position);
-      // Weekly labels share the reading area beyond intersecting arrows.
-      const labelStart = Math.max(position, ...rightRails);
+        r.top < top + height && r.bottom > top);
+      // Weekly labels share the reading area beyond intersecting arrows,
+      // including the second (short) arrow on a buffered rail.
+      const labelStart = Math.max(position, ...rightRails.map(r => r.position));
+      const labelBufferLaneCount = labelStart === position
+        ? (hasPlanBuffer(plan) ? entry.colCount : 0)
+        : Math.max(0, ...rightRails.filter(r => r.position === labelStart && hasPlanBuffer(r.entry.seg.ref))
+          .map(r => r.entry.colCount));
       const labelEnd = 100;
       labels.set(plan, { top, height, offset, lane: entry.col, laneCount: entry.colCount,
-        position, labelStart, labelEnd });
+        position, labelStart, labelEnd, labelBufferLaneCount });
       lastBottom = top + height + 1;
     }
     return labels;
   }
 
+  function hasPlanBuffer(plan) {
+    return (plan.beforeBufferMin || 0) > 0 || (plan.afterBufferMin || 0) > 0;
+  }
+
+  function arrowBufferShift(laneCount) {
+    if (!laneCount) return "0px";
+    // A full 6px gap for one/two rails; compact only in dense weekly columns.
+    return laneCount <= 2 ? "6px" : `clamp(3px, ${22 / (laneCount - 1)}%, 6px)`;
+  }
+
+  function updatePlanBufferArrow(block, plan, startMin, endMin) {
+    const buffer = block.querySelector(".plan-buffer-arrow");
+    if (!buffer) return;
+    const before = Math.min(Math.max(0, plan.beforeBufferMin || 0), startMin);
+    const after = Math.min(Math.max(0, plan.afterBufferMin || 0), 1440 - endMin);
+    buffer.style.top = `-${minToPx(before)}px`;
+    buffer.style.bottom = `-${minToPx(after)}px`;
+    buffer.hidden = !before && !after;
+  }
+
   function decorateArrowPlan(block, plan, slot) {
     block.classList.add("arrow-plan-block");
     block.style.setProperty("--arrow-position", `${slot.position}%`);
+    block.style.setProperty("--arrow-buffer-shift", arrowBufferShift(hasPlanBuffer(plan) ? slot.laneCount : 0));
+    block.style.setProperty("--arrow-label-buffer-shift", arrowBufferShift(slot.labelBufferLaneCount));
     block.style.setProperty("--arrow-label-position", `${slot.labelStart}%`);
     block.style.setProperty("--arrow-label-limit", `${slot.labelEnd}%`);
     block.style.setProperty("--arrow-label-gap", slot.labelEnd < 100 ? "3px" : "0px");
@@ -9543,13 +9564,18 @@
     const stem = document.createElement("span");
     stem.className = "plan-duration-stem";
     arrow.appendChild(stem);
-    for (const edge of ["before", "after"]) {
-      const minutes = edge === "before" ? (plan.beforeBufferMin || 0) : (plan.afterBufferMin || 0);
-      if (!minutes) continue;
-      const buffer = document.createElement("span");
-      buffer.className = `plan-arrow-buffer plan-arrow-buffer-${edge}`;
-      buffer.style.height = `${minToPx(minutes)}px`;
-      arrow.appendChild(buffer);
+    // The original solid arrow spans only the plan itself. A lighter,
+    // parallel double-headed arrow on its left spans the occupied buffer
+    // and the actual plan as one continuous time range.
+    if (hasPlanBuffer(plan)) {
+      const buffer = document.createElement("div");
+      buffer.className = "plan-buffer-arrow";
+      buffer.setAttribute("aria-hidden", "true");
+      const bufferStem = document.createElement("span");
+      bufferStem.className = "plan-duration-stem";
+      buffer.appendChild(bufferStem);
+      block.appendChild(buffer);
+      updatePlanBufferArrow(block, plan, plan.startMin, plan.endMin);
     }
     block.appendChild(arrow);
     const leader = document.createElement("span");
@@ -9685,6 +9711,7 @@
     clearLongPress(); // the grid is about to be torn down and rebuilt
     if (planDrawCtx) onPlanRangeDrawEnd({ type: "pointercancel" });
     if (planDragCtx) onPlanDragEnd({ type: "pointercancel" });
+    if (planResizeCtx) cancelPlanResizePreview();
     smartTitleLayoutObserver?.disconnect();
     const start = parseDateStr(weekAnchor);
     // Only the visible date list changes; CAL_DAYS stays at seven for weekly
