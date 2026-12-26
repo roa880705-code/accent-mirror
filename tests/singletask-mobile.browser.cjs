@@ -1263,7 +1263,7 @@ async function verifyCompactDailyMemo(engine,width,touch=true){
   try{
     await switchTab(page,'daily',touch);
     const memo=page.locator('#dailyNotesInput'), short=page.locator('#briefingMemoInput');
-    const stats=()=>memo.evaluate(e=>{
+    const stats=(field=memo)=>field.evaluate(e=>{
       const s=getComputedStyle(e),r=e.getBoundingClientRect(),f=e.parentElement.getBoundingClientRect();
       const sx=r.width/e.offsetWidth,sy=r.height/e.offsetHeight;
       const outline=getComputedStyle(e.parentElement).outlineStyle;
@@ -1277,7 +1277,12 @@ async function verifyCompactDailyMemo(engine,width,touch=true){
     assert(initial.equalBounds&&initial.interactive&&initial.width>70&&initial.height>100,JSON.stringify(initial));
     assert.equal(initial.font,16);
     assert(Math.abs(initial.visualFont-12)<0.15&&Math.abs(initial.visualGrid-15.6)<0.2&&Math.abs(initial.sy-0.75)<0.01,JSON.stringify(initial));
-    assert.equal(await short.evaluate(e=>getComputedStyle(e).fontSize),'16px');
+    const shortInitial=await stats(short);
+    assert(shortInitial.equalBounds&&shortInitial.interactive&&Math.abs(shortInitial.height-62)<0.5,JSON.stringify(shortInitial));
+    assert.equal(shortInitial.font,16);
+    assert(Math.abs(shortInitial.visualFont-12)<0.15&&Math.abs(shortInitial.sy-0.75)<0.01,JSON.stringify(shortInitial));
+    assert.equal(await short.evaluate(e=>getComputedStyle(e).backgroundImage),'none');
+    assert.equal(await short.getAttribute('maxlength'),'200');
     const point={x:initial.x+initial.width-8,y:initial.y+initial.height-8};
     if(touch)await page.touchscreen.tap(point.x,point.y);else await page.mouse.click(point.x,point.y);
     await memo.waitFor();
@@ -1291,23 +1296,33 @@ async function verifyCompactDailyMemo(engine,width,touch=true){
     await memo.evaluate(e=>{e.scrollTop=e.scrollHeight;});
     const scrolled=await stats();
     assert(scrolled.scrollTop>0&&scrolled.frameScroll===0&&scrolled.equalBounds,JSON.stringify(scrolled));
-    await short.fill('短いメモの確認');
+    const shortPoint={x:shortInitial.x+shortInitial.width-8,y:shortInitial.y+shortInitial.height-8};
+    if(touch)await page.touchscreen.tap(shortPoint.x,shortPoint.y);else await page.mouse.click(shortPoint.x,shortPoint.y);
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'briefingMemoInput');
+    const shortFocused=await stats(short);
+    assert(shortFocused.equalBounds&&shortFocused.outline==='solid'&&shortFocused.scale===shortInitial.scale,JSON.stringify(shortFocused));
+    const shortContent=Array.from({length:10},(_,i)=>`確認${i+1}：連絡事項`).join('\n');
+    await short.fill(shortContent);
+    await short.evaluate(e=>{e.scrollTop=e.scrollHeight;});
+    const shortScrolled=await stats(short);
+    assert(shortScrolled.scrollTop>0&&shortScrolled.frameScroll===0&&shortScrolled.equalBounds,JSON.stringify(shortScrolled));
     const daily=(await todayInfo(page)).daily;
     assert.equal(await page.evaluate(day=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:dailyNotes:v1'))[day],daily),content);
     await page.reload();
     await page.locator('.tab-daily.active').waitFor();
     assert.equal(await memo.inputValue(),content);
-    assert.equal(await short.inputValue(),'短いメモの確認');
+    assert.equal(await short.inputValue(),shortContent);
     assert.equal(await memo.evaluate(e=>e.scrollTop),0);
+    assert.equal(await short.evaluate(e=>e.scrollTop),0);
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 }
 
-test('compact daily memo retains a full-size native input and a 12px visual font at mobile and desktop widths',async()=>{
+test('both compact daily memos retain full-size native inputs and 12px visual fonts at mobile and desktop widths',async()=>{
   for(const width of [320,390,430,1280])await verifyCompactDailyMemo(browser,width,width!==1280);
 });
 
-test('WebKit mobile emulation: compact daily memo remains editable, scrollable and saved', {skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+test('WebKit mobile emulation: both compact memo fields remain editable, scrollable and saved', {skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();
   try{await verifyCompactDailyMemo(engine,390,true);}finally{await engine.close();}
 });
