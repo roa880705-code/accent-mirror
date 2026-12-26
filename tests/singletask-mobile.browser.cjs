@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const { chromium, webkit } = require('playwright');
 const app = path.join(__dirname, '..', 'todo-stopwatch');
 let server, browser, origin;
 const family = [
@@ -36,8 +36,8 @@ after(async () => {
   if(server) await new Promise(resolve => server.close(resolve));
 });
 
-async function open(width, height=844, touch=true, colorScheme='light', tasks=family) {
-  const context = await browser.newContext({ viewport: { width, height }, hasTouch:touch, isMobile:touch, colorScheme, timezoneId:'Asia/Tokyo' });
+async function open(width, height=844, touch=true, colorScheme='light', tasks=family, engine=browser) {
+  const context = await engine.newContext({ viewport: { width, height }, hasTouch:touch, isMobile:touch, colorScheme, timezoneId:'Asia/Tokyo' });
   await context.route('**/*', route => route.request().url().startsWith(origin + '/') ? route.continue() : route.abort());
   await context.addInitScript(data => {
     if (!localStorage.getItem('mobile-fixture-initialized')) {
@@ -1256,6 +1256,60 @@ test('paper timeline uses a clock-aligned half-hour grid and reversible local pr
       assert.deepEqual(errors,[]);
     }finally{await context.close();}
   }
+});
+
+async function verifyCompactDailyMemo(engine,width,touch=true){
+  const {page,context,errors}=await open(width,844,touch,'light',[],engine);
+  try{
+    await switchTab(page,'daily',touch);
+    const memo=page.locator('#dailyNotesInput'), short=page.locator('#briefingMemoInput');
+    const stats=()=>memo.evaluate(e=>{
+      const s=getComputedStyle(e),r=e.getBoundingClientRect(),f=e.parentElement.getBoundingClientRect();
+      const sx=r.width/e.offsetWidth,sy=r.height/e.offsetHeight;
+      const outline=getComputedStyle(e.parentElement).outlineStyle;
+      return {font:parseFloat(s.fontSize),visualFont:parseFloat(s.fontSize)*sx,visualGrid:parseFloat(s.backgroundSize)*sx,
+        equalBounds:Math.abs(r.left-f.left-1)<1&&Math.abs(r.top-f.top-1)<1&&Math.abs(f.right-r.right-1)<1&&Math.abs(f.bottom-r.bottom-1)<1,
+        interactive:document.elementFromPoint(r.right-5,r.bottom-5)===e,
+        x:r.left,y:r.top,width:r.width,height:r.height,scale:window.visualViewport.scale,
+        sy,outline,scrollTop:e.scrollTop,frameScroll:e.parentElement.scrollTop};
+    });
+    const initial=await stats();
+    assert(initial.equalBounds&&initial.interactive&&initial.width>70&&initial.height>100,JSON.stringify(initial));
+    assert.equal(initial.font,16);
+    assert(Math.abs(initial.visualFont-12)<0.15&&Math.abs(initial.visualGrid-15.6)<0.2&&Math.abs(initial.sy-0.75)<0.01,JSON.stringify(initial));
+    assert.equal(await short.evaluate(e=>getComputedStyle(e).fontSize),'16px');
+    const point={x:initial.x+initial.width-8,y:initial.y+initial.height-8};
+    if(touch)await page.touchscreen.tap(point.x,point.y);else await page.mouse.click(point.x,point.y);
+    await memo.waitFor();
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'dailyNotesInput');
+    const focused=await stats();
+    assert.equal(focused.scale,initial.scale);
+    assert(focused.equalBounds&&focused.outline==='solid',JSON.stringify(focused));
+    const content=Array.from({length:45},(_,i)=>`記録 ${i+1}：資料を確認する`).join('\n');
+    await memo.fill(content);
+    await memo.press('End');
+    await memo.evaluate(e=>{e.scrollTop=e.scrollHeight;});
+    const scrolled=await stats();
+    assert(scrolled.scrollTop>0&&scrolled.frameScroll===0&&scrolled.equalBounds,JSON.stringify(scrolled));
+    await short.fill('短いメモの確認');
+    const daily=(await todayInfo(page)).daily;
+    assert.equal(await page.evaluate(day=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:dailyNotes:v1'))[day],daily),content);
+    await page.reload();
+    await page.locator('.tab-daily.active').waitFor();
+    assert.equal(await memo.inputValue(),content);
+    assert.equal(await short.inputValue(),'短いメモの確認');
+    assert.equal(await memo.evaluate(e=>e.scrollTop),0);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+
+test('compact daily memo retains a full-size native input and a 12px visual font at mobile and desktop widths',async()=>{
+  for(const width of [320,390,430,1280])await verifyCompactDailyMemo(browser,width,width!==1280);
+});
+
+test('WebKit mobile emulation: compact daily memo remains editable, scrollable and saved', {skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();
+  try{await verifyCompactDailyMemo(engine,390,true);}finally{await engine.close();}
 });
 
 test('period badges follow per-date timetable switches without altering the registered timetable', async()=>{
