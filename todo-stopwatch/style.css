@@ -1855,6 +1855,10 @@ body {
   display: flex;
 }
 
+/* The time grid always reserves nine pixels for its scrollbar. Match the
+   weekly headers and task row in both paper and classic themes. */
+#weeklyWeekHeader, #weeklyUnscheduledRow { padding-right: 9px; }
+
 .cal-gutter-spacer {
   flex: none;
   width: var(--cal-gutter);
@@ -4628,7 +4632,7 @@ body.account-gated #printArea {
 .calendar.task-trays-hidden .someday-branch,
 .calendar.task-trays-hidden .cal-plan-block .cal-child-count-badge,
 .calendar.task-trays-hidden .cal-plan-block-extra-children,
-.calendar.task-trays-hidden .box-toggle-btn:not(.task-visibility-btn) {
+.calendar.task-trays-hidden .box-toggle-btn:not(.task-visibility-btn, .weekend-visibility-btn) {
   display: none !important;
 }
 /* 個別設定や予定編集で親欄を隠した時、子孫だけが取り残されない。 */
@@ -4678,6 +4682,7 @@ body.account-gated #printArea {
   .calendar .calendar-header-nav .calendar-today-btn { min-width: 44px; padding: 2px 3px; }
   .calendar .calendar-header-nav .calendar-month-label { font-size: clamp(.73rem, 2.4vw, 1rem); }
   .calendar .calendar-header-toggles > .task-visibility-btn { padding: 4px 6px; min-width: 74px; font-size: .7rem; }
+  .calendar .calendar-header-toggles > .weekend-visibility-btn { padding: 4px 6px; min-width: 62px; font-size: .7rem; }
   .calendar .calendar-header-toggles > .calendar-more-btn { min-width: 44px; font-size: 1.25rem; }
   .calendar-more-btn[aria-expanded="true"] { border-color: var(--ink); }
   .calendar-more-panel {
@@ -4727,6 +4732,35 @@ body.account-gated #printArea {
   .calendar .calendar-header-nav .calendar-today-btn { min-width: 40px; font-size: .72rem; }
   .calendar .calendar-header-toggles > .calendar-more-btn { min-width: 36px; }
   .calendar .calendar-header-toggles > .task-visibility-btn { min-width: 68px; font-size: .66rem; }
+}
+/* Keep all seven weekly header controls in one row without covering the
+   dates or reducing the grid's vertical space. Narrow screens can wrap the
+   two toggle labels and the date range inside their existing 44px height. */
+@media screen and (max-width: 480px) {
+  #weeklyCalendarView .calendar-header-nav {
+    grid-template-columns: 36px minmax(0, 1fr) 36px 40px;
+    gap: 2px;
+  }
+  #weeklyCalendarView .calendar-header-nav .calendar-nav-btn { width: 36px; }
+  #weeklyCalendarView .calendar-header-nav .calendar-today-btn { min-width: 40px; font-size: .72rem; }
+  #weeklyCalendarView .calendar-header-toggles { gap: 2px; }
+  #weeklyCalendarView .calendar-header-toggles > .task-visibility-btn { width: 54px; min-width: 54px; }
+  #weeklyCalendarView .calendar-header-toggles > .weekend-visibility-btn { width: 50px; min-width: 50px; }
+  #weeklyCalendarView .calendar-header-toggles > :is(.task-visibility-btn, .weekend-visibility-btn) {
+    white-space: normal;
+    text-align: center;
+    padding: 2px;
+    font-size: .66rem;
+    line-height: 1.12;
+  }
+  #weeklyCalendarView .calendar-header-toggles > .calendar-more-btn { width: 36px; min-width: 36px; }
+  #weeklyWeekLabel { line-height: 1.15; }
+  #weeklyWeekLabel > span { display: inline-block; white-space: nowrap; }
+}
+@media screen and (max-width: 360px) {
+  #weeklyCalendarView .calendar-header-toggles > .task-visibility-btn { width: 48px; min-width: 48px; }
+  #weeklyCalendarView .calendar-header-toggles > .weekend-visibility-btn { width: 44px; min-width: 44px; }
+  #weeklyWeekLabel { font-size: .63rem; }
 }
 @media screen and (max-width: 600px) {
   .wrap { padding-block: 6px; gap: 4px; }
@@ -4887,14 +4921,10 @@ body.account-gated #printArea {
 }
 :root[data-planner-timeline="paper"] #weeklyWeekHeader {
   background: var(--timeline-paper);
-  padding-right: 9px;
 }
 :root[data-planner-timeline="paper"] #weeklyWeekHeader .calendar-day-header {
   border-left: 1px solid var(--timeline-rule);
   border-radius: 0;
-}
-:root[data-planner-timeline="paper"] #weeklyUnscheduledRow {
-  padding-right: 9px;
 }
 :root[data-planner-timeline="paper"] :is(.briefing-memo-frame, .briefing-memo-input, .daily-notes-frame, .daily-notes-input) {
   background-color: var(--timeline-paper);
