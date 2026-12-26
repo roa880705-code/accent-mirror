@@ -1980,8 +1980,8 @@ async function verifyPreciseBufferedPlanEditing(engine,width=390) {
     const resizeEnd=async(prefix,grid,oldEnd,nextEnd,cancel)=>{
       await page.locator('#'+prefix+'WeekBody').evaluate(e=>e.scrollTop=350);
       const block=pair(grid);
-      await block.locator('.plan-arrow-label').tap();
       const handle=grid.locator('.cal-plan-resize-handle[data-edge="end"]');
+      if(!await handle.isVisible()) await block.locator('.plan-arrow-label').click();
       await handle.waitFor({state:'visible'});
       await page.locator('#'+prefix+'WeekBody').evaluate(e=>e.scrollTop=350);
       const rect=await handle.boundingBox();
@@ -2010,8 +2010,13 @@ async function verifyPreciseBufferedPlanEditing(engine,width=390) {
       if(cancel)assert.equal(await read(),original);
     };
     await resizeEnd('weekly',week,735,785,false);
-    await page.locator('#weeklyWeekHeader .calendar-day-header[data-date="'+tuesday+'"] .cdh-date').tap();
-    await page.locator('.tab-daily.active').waitFor();
+    // Keep the CDP touch stream dedicated to editing gestures. Navigate
+    // using normal mouse controls rather than mixing a second synthetic
+    // tap stream immediately following the touch release.
+    await switchTab(page,'daily',false);
+    assert.equal(await day.locator('.calendar-day-col').getAttribute('data-date'),monday);
+    await page.locator('#calendarNextBtn').click();
+    assert.equal(await day.locator('.calendar-day-col').getAttribute('data-date'),tuesday);
     await resizeEnd('calendar',day,785,770,true);
     await resizeEnd('calendar',day,785,770,false);
     if(cdp)await cdp.detach();
