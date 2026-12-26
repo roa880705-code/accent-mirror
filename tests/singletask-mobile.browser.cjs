@@ -1953,3 +1953,52 @@ test('nested arrows sit near the daily center and farther apart weekly while unr
     } finally {await context.close();}
   }
 });
+
+test('weekly smart titles display substantially more characters in short arrows without shrinking daily text',async()=>{
+  for(const width of [320,390,430]){
+    const {page,context,errors}=await open(width,844,true,'light',[]);
+    try {
+      const {daily}=await todayInfo(page);
+      const key='todoStopwatch:plans:v1';
+      const plans=[
+        {id:'isolated',label:'朝のオンライン打ち合わせ',startMin:480,endMin:510},
+        {id:'outer',label:'長時間の会議',startMin:600,endMin:840},
+        {id:'inner',label:'保護者への連絡事項確認',startMin:720,endMin:750},
+        {id:'tight',label:'あいうえお作文の添削',startMin:855,endMin:885},
+        {id:'next',label:'次の予定',startMin:885,endMin:915}
+      ];
+      await page.evaluate(({key,daily,plans})=>window.AppDataStorage.setItem(key,JSON.stringify({[daily]:plans})),{key,daily,plans});
+      await page.reload();
+      const before=await page.evaluate(k=>window.AppDataStorage.getItem(k),key);
+      await switchTab(page,'settings');
+      const toggle=page.locator('#smartPlanTitlesToggle');
+      if(!await toggle.isVisible()) await page.getByText('表示設定',{exact:true}).tap();
+      await toggle.check();
+      await page.locator('#weeklyArrowPlansToggle').check();
+      await page.locator('#dailyArrowPlansToggle').check();
+      await page.locator('#dailySmartPlanTitlesToggle').check();
+      const getStats=async(grid,label)=>page.locator('#'+grid+' .cal-plan-block[title='+JSON.stringify(label)+']').evaluate(e=>{
+        const row=e.querySelector('.smart-plan-title'),p=e.querySelector('.smart-plan-primary');
+        const runs=[...row.querySelectorAll('.smart-plan-primary,.smart-plan-context,.smart-plan-detail')];
+        return {letters:runs.filter(x=>!x.hidden).map(x=>x.textContent).join(''),font:parseFloat(getComputedStyle(p).fontSize),
+          time:e.querySelector('.cal-plan-time').textContent,arrowHeight:e.querySelector('.plan-duration-arrow').clientHeight,
+          labelHeight:e.querySelector('.plan-arrow-label').clientHeight,
+          fits:row.scrollHeight<=row.clientHeight+1&&row.scrollWidth<=row.clientWidth+1};
+      });
+      await switchTab(page,'weekly');
+      const a=await getStats('weeklyWeekGrid',plans[0].label);
+      const b=await getStats('weeklyWeekGrid',plans[2].label);
+      const c=await getStats('weeklyWeekGrid',plans[3].label);
+      assert(a.letters.length>=8 && b.letters.length>=5 && c.letters.length>=5,JSON.stringify({width,a,b,c}));
+      assert([a,b,c].every(g=>g.fits&&g.font<=9&&g.font>=7&&g.arrowHeight===20),JSON.stringify({width,a,b,c}));
+      assert(a.labelHeight>=36&&c.labelHeight===26,JSON.stringify({width,a,b,c}));
+      assert.deepEqual([a.time,b.time,c.time],['08:00','12:00','14:15']);
+      await switchTab(page,'daily');
+      const d=await getStats('calendarWeekGrid',plans[0].label);
+      assert.equal(d.font,11.2);
+      assert.equal(d.labelHeight,26);
+      assert.equal(await page.evaluate(k=>window.AppDataStorage.getItem(k),key),before);
+      assert.deepEqual(errors,[]);
+    } finally {await context.close();}
+  }
+});

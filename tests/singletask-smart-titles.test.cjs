@@ -107,3 +107,23 @@ test('same-start plans put the longest arrow to the left and route labels around
   assert.equal(weekly.get(outer).labelEnd,100);
   assert.equal(sandbox.segments(input)[0].seg.ref.id,'third','rectangle ordering remains unchanged');
 });
+
+test('weekly smart arrow labels can use spare vertical space without displacing the following event',()=>{
+  const code=src.slice(src.indexOf('  function layoutSegments('),src.indexOf('  function decorateArrowPlan('));
+  const sandbox=vm.createContext({});
+  vm.runInContext(code+'; this.segments=layoutSegments; this.slots=layoutArrowLabelSlots;',sandbox);
+  const longName={id:'first',label:'朝のオンライン打ち合わせ',startMin:540,endMin:570};
+  const close={id:'close',label:'次の予定確認作業',startMin:585,endMin:615};
+  const isolated={id:'isolated',label:'会議資料の作成と確認',startMin:720,endMin:750};
+  const plain={id:'plain',label:'予定',startMin:900,endMin:930};
+  const entries=sandbox.segments([longName,close,isolated,plain].map(ref=>({ref,startMs:ref.startMin,endMs:ref.endMin})),true);
+  const regular=sandbox.slots(entries,m=>m*2/3,m=>m*2/3,false,false);
+  const dense=sandbox.slots(entries,m=>m*2/3,m=>m*2/3,false,true);
+  const daily=sandbox.slots(entries,m=>m*2/3,m=>m*2/3,true,true);
+  assert.equal(regular.get(isolated).height,26);
+  assert.equal(daily.get(isolated).height,26);
+  assert.equal(dense.get(isolated).height,36);
+  assert.equal(dense.get(plain).height,26);
+  assert(dense.get(longName).top+dense.get(longName).height<dense.get(close).top);
+  assert.equal(dense.get(close).top,regular.get(close).top);
+});
