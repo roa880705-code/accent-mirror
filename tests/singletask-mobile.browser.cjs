@@ -186,8 +186,9 @@ test('a single parent on month/week/day can close its expanded children by tappi
   }finally{await context.close();}
 });
 
-async function switchTab(page, tab) {
-  await page.locator('.tab-'+tab).tap();
+async function switchTab(page, tab, touch=true) {
+  const button=page.locator('.tab-'+tab);
+  if(touch) await button.tap(); else await button.click();
   await page.waitForFunction(() => {
     const p = document.querySelector('#pagesTrack > .page:not([inert])').getBoundingClientRect();
     const v = document.getElementById('pages').getBoundingClientRect();
@@ -1760,19 +1761,23 @@ test('arrow mode uses the old rectangle during creation and movement, then resto
 
 test('short smart arrow plans keep a visible Japanese name on narrow and wide screens', async () => {
   for (const width of [320,1363]) {
-    const {page,context,errors}=await open(width,844,width<500,'light',[]);
+    const touch=width<500;
+    const {page,context,errors}=await open(width,844,touch,'light',[]);
     try {
       const {daily}=await todayInfo(page);
       const key='todoStopwatch:plans:v1';
       const label='一般入試に関する校内打ち合わせ';
       await page.evaluate(({key,date,label})=>window.AppDataStorage.setItem(key,JSON.stringify({[date]:[{id:'short-jp',label,startMin:600,endMin:630}]})),{key,date:daily,label});
       await page.reload();
-      await switchTab(page,'settings');
+      await switchTab(page,'settings',touch);
       const arrow=page.locator('#weeklyArrowPlansToggle');
-      if(!await arrow.isVisible()) await page.getByText('表示設定',{exact:true}).tap();
+      if(!await arrow.isVisible()) {
+        const section=page.getByText('表示設定',{exact:true});
+        if(touch) await section.tap(); else await section.click();
+      }
       await arrow.check();
       await page.locator('#smartPlanTitlesToggle').check();
-      await switchTab(page,'weekly');
+      await switchTab(page,'weekly',touch);
       const block=page.locator('#weeklyWeekGrid .cal-plan-block[title='+JSON.stringify(label)+']');
       assert.equal(await block.count(),1);
       const result=await block.evaluate(e=>{
