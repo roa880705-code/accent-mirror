@@ -2064,3 +2064,33 @@ test('two signed-in mobile browsers edit the same live memos without reload, pre
     assert.deepEqual(a.errors,[]);assert.deepEqual(b.errors,[]);
   }finally{await a.context.close();if(b)await b.context.close();}
 });
+
+test('idle signed-in daily view never reloads for an already migrated legacy priority row',async()=>{
+  const cloud=createReleaseCloud(),controller={user:'fixture-a'};
+  const key='priorityTasks:v1';
+  cloud.rows('fixture-a').set(key,{key,value:{},updated_at:'2026-01-01T00:00:00.000Z'});
+  const a=await openReleaseBrowser(cloud,controller,390,740);
+  try{
+    const page=a.page;
+    await page.locator('#beginnerGuideSkip').tap();
+    await loginFixture(page,'fixture-a');
+    await switchTab(page,'daily');
+    await page.waitForTimeout(1200);
+    const before=await page.evaluate(()=>{
+      window.fixtureIdleDocument='same-document';
+      const body=document.getElementById('calendarWeekBody');
+      body.scrollTop=Math.min(350,body.scrollHeight-body.clientHeight);
+      return {top:body.scrollTop,legacy:window.AppDataStorage.getItem('todoStopwatch:priorityTasks:v1')};
+    });
+    assert.equal(before.legacy,'{}');
+    // Invoke the very same background sync path repeatedly while idle.
+    for(let i=0;i<3;i++){
+      await page.evaluate(()=>window.AppSync.syncNow());
+      assert.equal(await page.evaluate(()=>window.fixtureIdleDocument),'same-document');
+      assert.equal(await page.locator('.tab-daily.active').count(),1);
+      assert.equal(await page.evaluate(()=>document.getElementById('calendarWeekBody').scrollTop),before.top);
+    }
+    assert.equal(cloud.writes.filter(w=>w.key===key).length,0);
+    assert.deepEqual(a.errors,[]);
+  }finally{await a.context.close();}
+});
