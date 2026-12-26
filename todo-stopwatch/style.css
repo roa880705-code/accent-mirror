@@ -4950,7 +4950,7 @@ body.account-gated #printArea {
    arrow and independently packed label receive pointer input. */
 :is(#weeklyWeekGrid, #calendarWeekGrid) .cal-plan-block.arrow-plan-block {
   --arrow-center: max(3px, var(--arrow-position));
-  --arrow-label-left: calc(max(3px, var(--arrow-label-position)) + 4px);
+  --arrow-label-left: calc(max(3px, var(--arrow-label-position)) + var(--arrow-label-inset, 4px));
   --arrow-label-right: var(--arrow-label-limit);
   border: 0;
   padding: 0;
@@ -4958,6 +4958,11 @@ body.account-gated #printArea {
   box-shadow: none;
   overflow: visible;
   pointer-events: none;
+}
+/* Weekly columns need every available pixel; keep the label just beyond
+   the arrow's 2.5px half-width while preserving the wider rail spacing. */
+#weeklyWeekGrid .cal-plan-block.arrow-plan-block {
+  --arrow-label-inset: 3px;
 }
 :is(#weeklyWeekGrid, #calendarWeekGrid) .cal-plan-block.arrow-plan-block :is(.plan-duration-arrow, .plan-arrow-label) {
   pointer-events: auto;

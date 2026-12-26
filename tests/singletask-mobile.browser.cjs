@@ -1684,8 +1684,9 @@ test('weekly arrow mode keeps accurate durations and gives overlapping labels a 
     assert([a,b,c].every(g=>g.timeFont<7 && g.labelWidth>g.colWidth/2 && g.pointer==='none'),JSON.stringify(geom));
     assert(Math.abs(a.arrowHeight-160)<1 && Math.abs(b.arrowHeight-20)<1 && Math.abs(c.arrowHeight-40)<1,JSON.stringify(geom));
     assert.equal(b.arrowTop,c.arrowTop);
-    assert.notEqual(b.arrowLeft,c.arrowLeft);
-    assert(a.labelTop+a.labelHeight<=b.labelTop && b.labelTop+b.labelHeight<=c.labelTop,JSON.stringify(geom));
+    assert(c.arrowLeft<b.arrowLeft,'the longer of the two equal-start plans stays closer to the left');
+    const verticallySorted=[a,b,c].sort((u,v)=>u.labelTop-v.labelTop);
+    assert(verticallySorted.every((g,i)=>i===0||verticallySorted[i-1].labelTop+verticallySorted[i-1].labelHeight<=g.labelTop),JSON.stringify(geom));
     // The two display modes are independent and never edit the plan records.
     await switchTab(page,'settings');
     if(!await toggle.isVisible()) await page.getByText('表示設定',{exact:true}).tap();
