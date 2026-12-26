@@ -1944,6 +1944,7 @@
       requestAnimationFrame(() => {
         updateDailyCalScrollbar();
         updateWeeklyCalScrollbar();
+        document.getElementById(prefix + "CalendarView").querySelectorAll(".cal-plan-block").forEach(fitCalendarPlanContent);
         repositionSomedayConnectors();
       });
     });
@@ -2233,9 +2234,9 @@
     if (fits()) { finishFit(); return; }
     // A weekly cell is only a few Japanese glyphs wide. Before discarding
     // any characters, progressively reduce the three existing font levels.
-    // Daily is deliberately unchanged; only the weekly opt-in uses these
-    // compact profiles. Preserve the original title and run ordering.
-    if (weekly) {
+    // Daily arrow labels also compact when their allocated horizontal
+    // lane is narrow. Otherwise keep the usual large daily lettering.
+    if (weekly || (block.matches("#calendarWeekGrid .arrow-plan-block") && host.clientWidth < block.clientWidth * 0.85)) {
       for (const density of ["compact", "dense"]) {
         row.dataset.smartDensity = density;
         if (fits()) { finishFit(); return; }
@@ -2252,10 +2253,45 @@
     finishFit();
   }
 
+  function fitCalendarPlanContent(block) {
+    if (block.matches(".armed, .dragging") || !block.getClientRects().length) return;
+    if (block.classList.contains("smart-plan-block")) fitSmartPlanTitle(block);
+    const host = block.querySelector(".plan-arrow-label");
+    if (!host || host.clientWidth < 1 || host.clientHeight < 1) return;
+    const title = host.querySelector(".cal-plan-block-title");
+    if (title && !title.classList.contains("smart-plan-title") && block.closest("#calendarWeekGrid")) {
+      delete title.dataset.arrowDensity;
+      for (const density of ["compact", "dense"]) {
+        if (title.scrollWidth <= title.clientWidth + 1) break;
+        title.dataset.arrowDensity = density;
+      }
+    }
+    const extra = host.querySelector(".cal-plan-block-extra");
+    if (!extra) return;
+    extra.hidden = false;
+    delete extra.dataset.arrowDensity;
+    extra.style.webkitLineClamp = "";
+    if (!extra.getClientRects().length) return; // Task OFF, not a data change.
+    const remaining = host.getBoundingClientRect().bottom - extra.getBoundingClientRect().top;
+    for (const density of ["compact", "dense"]) {
+      if (extra.scrollHeight <= remaining + 0.5) break;
+      extra.dataset.arrowDensity = density;
+    }
+    const line = parseFloat(getComputedStyle(extra).lineHeight);
+    const lines = Number.isFinite(line) && line > 0 ? Math.floor((remaining + 0.3) / line) : 0;
+    if (lines < 1) {
+      // No half-painted glyphs. The child-count badge still indicates
+      // linked tasks, and opening the plan reveals the complete content.
+      extra.hidden = true;
+    } else {
+      extra.style.webkitLineClamp = String(lines);
+    }
+  }
+
   const smartTitleLayoutObserver = typeof ResizeObserver === "function"
     ? new ResizeObserver(entries => {
       for (const entry of entries) {
-        if (entry.target.isConnected) fitSmartPlanTitle(entry.target);
+        if (entry.target.isConnected) fitCalendarPlanContent(entry.target);
       }
     }) : null;
 
@@ -5214,7 +5250,7 @@
         else block.removeAttribute("style");
         const timeEl = block.querySelector(".cal-plan-time");
         if (timeEl) timeEl.textContent = formatMinHM(plan.startMin);
-        if (block.classList.contains("smart-plan-block")) fitSmartPlanTitle(block);
+        fitCalendarPlanContent(block);
       }
       if (cancelled || scrolling) return;
       onPlanBlockClick(e, dateStr, plan);
@@ -9363,17 +9399,69 @@
   // the available width, but reserve reading space only where a rail really
   // crosses the label's vertical range.
   function layoutArrowLabelSlots(laidOut, pixelForMinute, pixelsForDuration, daily = false, compactWeeklyTitles = false) {
+    // Daily has enough horizontal space to keep every label aligned with
+    // its exact start. Give adjacent/overlapping *labels* their own rails,
+    // not just overlapping time intervals. The weekly layout below keeps
+    // its existing vertically packed strategy for the narrow day columns.
+    if (daily) {
+      const minHeight = 26, gap = 2;
+      const input = laidOut.map(({ seg }) => {
+        const start = pixelForMinute(seg.ref.startMin);
+        return {
+          ref: seg.ref,
+          startMs: pixelForMinute(seg.startMs ?? seg.ref.startMin),
+          endMs: Math.max(pixelForMinute(seg.endMs ?? seg.ref.endMin), start + minHeight) + gap,
+          realEnd: pixelForMinute(seg.endMs ?? seg.ref.endMin),
+        };
+      }).sort((a, b) => a.startMs - b.startMs || b.realEnd - a.realEnd);
+      const lanes = layoutSegments(input, true).sort((a, b) =>
+        a.seg.ref.startMin - b.seg.ref.startMin || a.col - b.col);
+      const slots = lanes.map((entry, i) => {
+        const plan = entry.seg.ref;
+        const top = pixelForMinute(plan.startMin);
+        const next = lanes[i + 1];
+        const nextStart = next ? pixelForMinute(next.seg.ref.startMin) : Infinity;
+        const desired = Math.max(minHeight, Math.min(88, pixelsForDuration(plan.endMin - plan.startMin)));
+        const height = Math.max(minHeight, Math.min(desired, nextStart - top - 1));
+        const reach = entry.colCount > 1 ? Math.min(entry.colCount === 3 ? 66 : 84,
+          100 * (entry.colCount - 1) / entry.colCount) : 0;
+        const position = entry.colCount > 1 ? reach * entry.col / (entry.colCount - 1) : 0;
+        return { entry, plan, top, height, position };
+      });
+      // A dense patch early in a long meeting must not pull otherwise
+      // isolated inner arrows away from the center for the rest of the day.
+      // Re-center only when the entire occupied interval meets exactly one
+      // other rail, and that rail is the outer one at the left edge.
+      for (const slot of slots) {
+        if (slot.entry.col === 0 || slot.entry.colCount <= 2) continue;
+        const neighbors = slots.filter(other => other !== slot &&
+          other.entry.seg.startMs < slot.entry.seg.endMs && other.entry.seg.endMs > slot.entry.seg.startMs);
+        if (neighbors.length === 1 && neighbors[0].entry.col === 0) slot.position = 50;
+      }
+      const result = new Map();
+      for (const slot of slots) {
+        // Reserve only the right-hand rails whose arrow OR text occupies
+        // this label's vertical interval. Earlier/later labels can use the
+        // freed width without jumping down the page.
+        const others = slots.filter(other => other !== slot &&
+          other.position > slot.position &&
+          other.entry.seg.startMs < slot.top + slot.height &&
+          other.entry.seg.endMs > slot.top);
+        const labelEnd = others.length ? Math.min(...others.map(other => other.position)) : 100;
+        result.set(slot.plan, { top: slot.top, height: slot.height, offset: 0,
+          lane: slot.entry.col, laneCount: slot.entry.colCount,
+          position: slot.position, labelStart: slot.position, labelEnd });
+      }
+      return result;
+    }
     const sorted = laidOut.slice().sort((a, b) => a.seg.ref.startMin - b.seg.ref.startMin ||
       a.col - b.col || b.seg.ref.endMin - a.seg.ref.endMin);
     const labels = new Map();
     const minLabelHeight = 26;
     const railPosition = entry => {
       if (entry.col === 0 || entry.colCount <= 1) return 0;
-      // For two daily plans the inner arrow sits in the middle. Additional
-      // rails spread out up to two-thirds of the column. Weekly leaves at
-      // least roughly half the column for reading, even with many overlaps.
-      const reach = daily ? Math.min(66, 100 * (entry.colCount - 1) / entry.colCount) : 38;
-      return reach * entry.col / (entry.colCount - 1);
+      // Weekly leaves roughly half the column for reading.
+      return 38 * entry.col / (entry.colCount - 1);
     };
     const rails = sorted.map(entry => ({
       entry,
@@ -9390,20 +9478,16 @@
       // In a sparse weekly timeline, a longer label may use otherwise
       // empty space below a short arrow. Never push the next label just
       // to obtain this extra height, and leave short names as they were.
-      const titleRoom = compactWeeklyTitles && !daily && Array.from(plan.label || "").length >= 6 ? 36 : minLabelHeight;
+      const titleRoom = compactWeeklyTitles && Array.from(plan.label || "").length >= 6 ? 36 : minLabelHeight;
       const desired = Math.max(titleRoom, Math.min(88, pixelsForDuration(plan.endMin - plan.startMin)));
       const height = Math.max(minLabelHeight, Math.min(desired, nextStart - top - 1));
       const offset = Math.max(0, top - start);
       const position = railPosition(entry);
       const rightRails = rails.filter(r => r.entry !== entry && r.position > position &&
         r.top < top + height && r.bottom > top).map(r => r.position);
-      const nearest = rightRails.length ? Math.min(...rightRails) : 100;
-      // In daily view retain the label beside its own arrow if there is
-      // enough horizontal room. Otherwise use the shared readable region
-      // to the right of all intersecting arrows (also the weekly strategy).
-      const useOwnRail = daily && nearest - position >= 20;
-      const labelStart = useOwnRail ? position : Math.max(position, ...rightRails);
-      const labelEnd = useOwnRail ? nearest : 100;
+      // Weekly labels share the reading area beyond intersecting arrows.
+      const labelStart = Math.max(position, ...rightRails);
+      const labelEnd = 100;
       labels.set(plan, { top, height, offset, lane: entry.col, laneCount: entry.colCount,
         position, labelStart, labelEnd });
       lastBottom = top + height + 1;
@@ -9515,7 +9599,13 @@
       thumbEl.style.height = `${thumbH}px`;
       thumbEl.style.top = `${ratio * maxThumbTop}px`;
     }
-    bodyEl.addEventListener("scroll", update, { passive: true });
+    let fadeTimer;
+    bodyEl.addEventListener("scroll", () => {
+      update();
+      trackEl.classList.add("scrolling");
+      clearTimeout(fadeTimer);
+      fadeTimer = setTimeout(() => trackEl.classList.remove("scrolling"), 700);
+    }, { passive: true });
     window.addEventListener("resize", update);
 
     // つまみ自体を直接ドラッグしてスクロールする(タスクページの
@@ -9845,7 +9935,7 @@
             timeEl.textContent = formatMinHM(p.startMin);
             if (useArrowPlans) {
               // The start time is always separate from the title, top-left,
-              // including when overlapping labels are displaced from the arrow.
+              // Weekly labels may be displaced; daily labels stay on the arrow start.
               labelHost.appendChild(timeEl);
             } else {
               titleRow.appendChild(timeEl);
@@ -9860,7 +9950,7 @@
               const directChildren = planChildrenOf(p, null);
               if (directChildren.length) {
                 const extra = document.createElement("div");
-                extra.className = "cal-plan-block-extra";
+                extra.className = "cal-plan-block-extra cal-plan-block-extra-children";
                 // メモ表示と見分けやすいよう、子タスクの項目名の頭に「◻︎」を付ける
                 extra.textContent = directChildren.map((c) => `◻︎${c.label}`).join(" / ");
                 labelHost.appendChild(extra);
@@ -9904,9 +9994,9 @@
       calendarWeekGrid.appendChild(dayCol);
     }
 
-    if (smartCalendarTitles) {
-      for (const block of calendarWeekGrid.querySelectorAll(".smart-plan-block")) {
-        fitSmartPlanTitle(block);
+    if (smartCalendarTitles || useArrowPlans) {
+      for (const block of calendarWeekGrid.querySelectorAll(".smart-plan-block, .arrow-plan-block")) {
+        fitCalendarPlanContent(block);
         smartTitleLayoutObserver?.observe(block);
       }
     }

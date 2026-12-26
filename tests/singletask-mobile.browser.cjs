@@ -1848,12 +1848,13 @@ test('daily experimental display settings are independent; overlapping labels an
     assert.equal(await all.locator('.smart-plan-title').count(),2);
     const geometry=await all.evaluateAll(es=>es.map(e=>{
       const a=e.querySelector('.plan-duration-arrow').getBoundingClientRect(), l=e.querySelector('.plan-arrow-label').getBoundingClientRect(), t=e.querySelector('.cal-plan-time');
-      return {aHeight:a.height,aX:a.left,labelTop:l.top,labelBottom:l.bottom, time:t.textContent, font:parseFloat(getComputedStyle(t).fontSize),name:e.title};
+      return {aHeight:a.height,aX:a.left,aTop:a.top,labelTop:l.top,labelBottom:l.bottom,labelLeft:l.left,labelRight:l.right, time:t.textContent, font:parseFloat(getComputedStyle(t).fontSize),name:e.title};
     }));
     assert.deepEqual(geometry.map(g=>g.aHeight).sort((a,b)=>a-b),[20,160]);
     assert(geometry.every(g=>g.time==='10:00'&&g.font<7));
     assert.notEqual(geometry[0].aX,geometry[1].aX);
-    assert(geometry[0].labelBottom<=geometry[1].labelTop || geometry[1].labelBottom<=geometry[0].labelTop);
+    assert(geometry.every(g=>Math.abs(g.aTop-g.labelTop)<0.5),'daily labels stay exactly at their start');
+    assert(geometry[0].labelRight<=geometry[1].labelLeft || geometry[1].labelRight<=geometry[0].labelLeft);
     assert.equal(await read(),before);
     await switchTab(page,'weekly');
     assert.equal(await page.locator('#weeklyWeekGrid .arrow-plan-block').count(),0);
@@ -2093,4 +2094,83 @@ test('idle signed-in daily view never reloads for an already migrated legacy pri
     assert.equal(cloud.writes.filter(w=>w.key===key).length,0);
     assert.deepEqual(a.errors,[]);
   }finally{await a.context.close();}
+});
+
+test('daily adjacent and nested arrows anchor the labels; child previews and scrollbar adapt without touching saved plans',async()=>{
+  for(const width of [320,390,430]){
+    const {page,context,errors}=await open(width,844,true,'light',[]);
+    try{
+      const {daily}=await todayInfo(page),key='todoStopwatch:plans:v1';
+      const plans=[
+        {id:'outer',label:'職員会議',startMin:570,endMin:810},
+        {id:'st',label:'ST',startMin:590,endMin:605},
+        {id:'assembly',label:'全校集会',startMin:605,endMin:635},
+        {id:'sub',label:'予定',startMin:685,endMin:715,blockDisplay:'children',
+          children:[{id:'sub-1',label:'買い物'},{id:'sub-2',label:'確認を行う'}]},
+        {id:'wide',label:'確認作業',startMin:840,endMin:930,blockDisplay:'children',
+          children:[{id:'wide-1',label:'資料を確認'},{id:'wide-2',label:'次回日程の連絡'}]},
+      ];
+      await page.evaluate(({key,daily,plans})=>{
+        window.AppDataStorage.setItem(key,JSON.stringify({[daily]:plans}));
+        localStorage.setItem('todoStopwatch:dailyArrowPlans:v1','1');
+        localStorage.setItem('todoStopwatch:dailySmartPlanTitles:v1','1');
+      },{key,daily,plans});
+      await page.reload();
+      await switchTab(page,'daily');
+      const grid=page.locator('#calendarWeekGrid');
+      const before=await page.evaluate(k=>window.AppDataStorage.getItem(k),key);
+      const all=grid.locator('.arrow-plan-block');
+      assert.equal(await all.count(),plans.length);
+      const geom=await all.evaluateAll(es=>es.map(e=>{
+        const a=e.querySelector('.plan-duration-arrow').getBoundingClientRect(),
+          l=e.querySelector('.plan-arrow-label').getBoundingClientRect(),
+          title=e.querySelector('.cal-plan-block-title'),time=e.querySelector('.cal-plan-time');
+        const r=time.getBoundingClientRect();
+        return {name:e.title,arrowX:a.left,arrowTop:a.top,arrowHeight:a.height,
+          left:l.left,right:l.right,top:l.top,bottom:l.bottom,
+          time:time.textContent,timeTop:r.top,timeVisible:r.width>0&&r.height>0,
+          title:title.innerText.trim()};
+      }));
+      const a=geom.find(g=>g.name==='ST'),b=geom.find(g=>g.name==='全校集会');
+      assert.deepEqual([a.time,b.time],['09:50','10:05']);
+      if(width>=390)assert.deepEqual([a.title,b.title],['ST','全校集会']);
+      assert(Math.abs(a.arrowHeight-10)<0.5&&Math.abs(b.arrowHeight-20)<0.5,JSON.stringify(geom));
+      assert(Math.abs(a.arrowX-b.arrowX)>12,JSON.stringify(geom));
+      assert(geom.every(g=>Math.abs(g.arrowTop-g.top)<0.5&&Math.abs(g.top-g.timeTop)<0.5&&g.timeVisible&&g.title.replace(/…/g,'').length>0),JSON.stringify(geom));
+      for(let i=0;i<geom.length;i++)for(let j=i+1;j<geom.length;j++){
+        const x=geom[i],y=geom[j];
+        assert(x.bottom<=y.top+0.5||y.bottom<=x.top+0.5||x.right<=y.left+0.5||y.right<=x.left+0.5,JSON.stringify({width,x,y}));
+      }
+      const toggle=page.locator('#calendarTaskVisibilityBtn');
+      const child=grid.locator('.cal-plan-block[title="確認作業"]');
+      const preview=child.locator('.cal-plan-block-extra-children'),badge=child.locator('.cal-child-count-badge');
+      assert.equal(await toggle.textContent(),'タスク OFF');
+      assert.equal(await preview.isVisible(),false);
+      assert.equal(await badge.isVisible(),false);
+      await toggle.tap();
+      await preview.waitFor({state:'visible'});
+      assert(await badge.isVisible());
+      const extras=await grid.locator('.cal-plan-block-extra-children').evaluateAll(es=>es.filter(e=>e.getClientRects().length).map(e=>({
+        bottom:e.getBoundingClientRect().bottom,limit:e.parentElement.getBoundingClientRect().bottom,
+        height:e.getBoundingClientRect().height,line:parseFloat(getComputedStyle(e).lineHeight)
+      })));
+      assert(extras.length>=1&&extras.every(e=>e.bottom<=e.limit+0.6&&e.height+0.5>=e.line),JSON.stringify(extras));
+      await toggle.tap();
+      assert(!await preview.isVisible()&&!await badge.isVisible());
+      // The narrow visual thumb keeps the large invisible touch target.
+      const thumb=page.locator('#calendarCalScrollbarThumb');
+      await page.evaluate(()=>{document.getElementById('calendarWeekBody').scrollTop=150;});
+      await page.waitForTimeout(950);
+      const idle=await thumb.evaluate(e=>({hit:e.getBoundingClientRect().width,visual:parseFloat(getComputedStyle(e,'::before').width),opacity:parseFloat(getComputedStyle(e,'::before').opacity)}));
+      assert(idle.hit>=20&&idle.visual<=5.1&&idle.opacity<0.5,JSON.stringify(idle));
+      const r=await thumb.boundingBox();
+      await page.mouse.move(r.x+r.width/2,r.y+r.height/2);
+      await page.mouse.down();
+      await page.mouse.move(r.x+r.width/2,r.y+r.height/2+25,{steps:5});
+      await page.mouse.up();
+      assert(await page.evaluate(()=>document.getElementById('calendarWeekBody').scrollTop)>150);
+      assert.equal(await page.evaluate(k=>window.AppDataStorage.getItem(k),key),before);
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  }
 });

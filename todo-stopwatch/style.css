@@ -2024,8 +2024,7 @@ body {
   right: 3px;
   width: 5px;
   border-radius: 999px;
-  background: var(--panel-line);
-  opacity: 0.5;
+  background: color-mix(in srgb, var(--panel-line) 40%, transparent);
   pointer-events: none;
 }
 
@@ -2041,17 +2040,30 @@ body {
   left: -8px;
   right: -8px;
   border-radius: 999px;
-  background: var(--muted);
-  opacity: 0.75;
+  background: transparent;
   touch-action: none;
   cursor: pointer;
   pointer-events: auto;
 }
-
-.calendar-scrollbar-thumb:active,
-.calendar-scrollbar-thumb.dragging {
+.calendar-scrollbar-thumb::before {
+  content: "";
+  position: absolute;
+  inset: 0 8px;
+  border-radius: inherit;
+  background: var(--muted);
+  opacity: 0.42;
+  pointer-events: none;
+  transition: opacity 150ms ease, inset 150ms ease;
+}
+.calendar-scrollbar.scrolling .calendar-scrollbar-thumb::before,
+.calendar-scrollbar-thumb:active::before,
+.calendar-scrollbar-thumb.dragging::before {
+  inset-inline: 7px;
+  opacity: 0.9;
+}
+.calendar-scrollbar-thumb:active::before,
+.calendar-scrollbar-thumb.dragging::before {
   background: var(--accent);
-  opacity: 1;
 }
 
 .calendar-hours {
@@ -4602,6 +4614,8 @@ body.account-gated #printArea {
 .calendar.task-trays-hidden .unscheduled-week-row,
 .calendar.task-trays-hidden .cal-thisweek-drilldown,
 .calendar.task-trays-hidden .someday-branch,
+.calendar.task-trays-hidden .cal-plan-block .cal-child-count-badge,
+.calendar.task-trays-hidden .cal-plan-block-extra-children,
 .calendar.task-trays-hidden .box-toggle-btn:not(.task-visibility-btn) {
   display: none !important;
 }
@@ -5107,4 +5121,27 @@ body.account-gated #printArea {
 #weeklyWeekGrid .smart-plan-block .plan-arrow-label > .cal-plan-time { font-size: 0.34rem; }
 #weeklyWeekGrid .smart-plan-block .plan-arrow-label > .cal-plan-block-title {
   max-height: calc(100% - 0.34rem);
+}
+
+/* Daily labels stay on their real start line; narrow horizontal lanes can
+   compact their own text without changing the ordinary headline size. */
+#calendarWeekGrid .arrow-plan-block .smart-plan-title[data-smart-density="compact"] .smart-plan-primary { font-size: 0.60rem; }
+#calendarWeekGrid .arrow-plan-block .smart-plan-title[data-smart-density="compact"] .smart-plan-context { font-size: 0.40rem; }
+#calendarWeekGrid .arrow-plan-block .smart-plan-title[data-smart-density="dense"] .smart-plan-primary { font-size: 0.50rem; }
+#calendarWeekGrid .arrow-plan-block .smart-plan-title[data-smart-density="dense"] .smart-plan-context { font-size: 0.35rem; }
+#calendarWeekGrid .arrow-plan-block .cal-plan-block-title[data-arrow-density="compact"] { font-size: 0.49rem; }
+#calendarWeekGrid .arrow-plan-block .cal-plan-block-title[data-arrow-density="dense"] { font-size: 0.44rem; }
+:is(#calendarWeekGrid, #weeklyWeekGrid) .arrow-plan-block .cal-plan-block-extra {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 0.48rem;
+  line-height: 1.16;
+}
+:is(#calendarWeekGrid, #weeklyWeekGrid) .arrow-plan-block .cal-plan-block-extra[data-arrow-density="compact"] { font-size: 0.42rem; }
+:is(#calendarWeekGrid, #weeklyWeekGrid) .arrow-plan-block .cal-plan-block-extra[data-arrow-density="dense"] { font-size: 0.36rem; }
+:is(#calendarWeekGrid, #weeklyWeekGrid) .arrow-plan-block .cal-plan-block-extra[hidden] { display: none !important; }
+.calendar.task-trays-hidden :is(#calendarWeekGrid, #weeklyWeekGrid) .smart-plan-block.has-children .smart-plan-title {
+  padding-right: 0;
 }
