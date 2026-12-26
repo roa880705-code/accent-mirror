@@ -1687,6 +1687,11 @@ test('weekly arrow mode keeps accurate durations and gives overlapping labels a 
     await page.locator('#smartPlanTitlesToggle').check();
     await switchTab(page,'weekly');
     assert.equal(await all.locator('.smart-plan-title').count(),3);
+    // A short arrow must not shrink its independent title into only an ellipsis.
+    const shortBlock=page.locator('#weeklyWeekGrid .cal-plan-block[title="個別面談"]');
+    assert.equal(await shortBlock.count(),1);
+    assert((await shortBlock.locator('.smart-plan-primary').textContent()).length>0);
+    assert.equal(await shortBlock.locator('.smart-plan-primary').isVisible(),true);
     assert.equal(await page.evaluate(k=>window.AppDataStorage.getItem(k),key),before);
     await page.reload();
     await page.locator('.tab-weekly.active').waitFor();

@@ -9225,7 +9225,10 @@
     const sorted = laidOut.slice().sort((a, b) => a.seg.ref.startMin - b.seg.ref.startMin ||
       a.seg.ref.endMin - b.seg.ref.endMin || a.col - b.col);
     const labels = new Map();
-    const minLabelHeight = 18;
+    // The arrow still reflects the exact duration. Allow enough independent
+    // label height for the tiny start time and one full Japanese glyph line,
+    // even when a 10–30 minute event itself occupies fewer pixels.
+    const minLabelHeight = 26;
     let lastBottom = -Infinity;
     for (let i = 0; i < sorted.length; i++) {
       const entry = sorted[i], plan = entry.seg.ref;

@@ -58,6 +58,7 @@ test('arrow labels have independent non-overlapping slots and preserve original 
   const [long,short,simultaneous]=plans.map(p=>slots.get(p));
   assert.equal(long.top,400);
   assert.equal(short.top,520);
+  assert(short.height>=26);
   assert(long.top+long.height<short.top);
   assert(short.top+short.height<simultaneous.top);
   assert.equal(simultaneous.offset,simultaneous.top-520);
