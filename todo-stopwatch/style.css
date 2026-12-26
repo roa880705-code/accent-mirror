@@ -4949,9 +4949,9 @@ body.account-gated #printArea {
    behavior but makes that rectangle invisible and non-interactive. Only the
    arrow and independently packed label receive pointer input. */
 :is(#weeklyWeekGrid, #calendarWeekGrid) .cal-plan-block.arrow-plan-block {
-  --arrow-step: min(5px, calc(22% / max(1, var(--arrow-lanes))));
-  --arrow-center: calc(3px + var(--arrow-lane) * var(--arrow-step));
-  --arrow-label-left: calc(4px + var(--arrow-lanes) * var(--arrow-step));
+  --arrow-center: max(3px, var(--arrow-position));
+  --arrow-label-left: calc(max(3px, var(--arrow-label-position)) + 4px);
+  --arrow-label-right: var(--arrow-label-limit);
   border: 0;
   padding: 0;
   background: transparent;
@@ -5024,7 +5024,7 @@ body.account-gated #printArea {
   position: absolute;
   left: var(--arrow-label-left);
   top: var(--arrow-label-offset);
-  width: calc(100% - var(--arrow-label-left));
+  width: max(0px, calc(var(--arrow-label-right) - var(--arrow-label-left) - var(--arrow-label-gap, 0px)));
   height: var(--arrow-label-height);
   box-sizing: border-box;
   padding: 0 1px;

@@ -65,3 +65,45 @@ test('arrow labels have independent non-overlapping slots and preserve original 
   assert.deepEqual([long.lane,short.lane,simultaneous.lane],[0,1,2]);
   assert.equal(JSON.stringify(plans),before);
 });
+
+test('nested arrow lanes spread to the daily center and weekly inner area without shifting unrelated labels',()=>{
+  const code=src.slice(src.indexOf('  function layoutSegments('),src.indexOf('  function decorateArrowPlan('));
+  const sandbox=vm.createContext({});
+  vm.runInContext(code+'; this.segments=layoutSegments; this.slots=layoutArrowLabelSlots;',sandbox);
+  const outer={id:'outer',startMin:565,endMin:805};
+  const inner={id:'inner',startMin:755,endMin:785};
+  const alone={id:'alone',startMin:815,endMin:845};
+  const entries=sandbox.segments([inner,alone,outer].map(ref=>({ref,startMs:ref.startMin,endMs:ref.endMin})),true);
+  const day=sandbox.slots(entries,m=>m*2/3,m=>m*2/3,true);
+  const week=sandbox.slots(entries,m=>m*2/3,m=>m*2/3,false);
+  assert.deepEqual([day.get(outer).position,day.get(inner).position,day.get(alone).position],[0,50,0]);
+  assert.deepEqual([week.get(outer).position,week.get(inner).position,week.get(alone).position],[0,38,0]);
+  for(const slots of [day,week]){
+    assert.equal(slots.get(outer).labelStart,0);
+    assert.equal(slots.get(outer).labelEnd,100);
+    assert.equal(slots.get(inner).labelStart,slots.get(inner).position);
+    assert.equal(slots.get(alone).labelStart,0);
+    assert.equal(slots.get(alone).labelEnd,100);
+  }
+});
+
+test('same-start plans put the longest arrow to the left and route labels around active rails',()=>{
+  const code=src.slice(src.indexOf('  function layoutSegments('),src.indexOf('  function decorateArrowPlan('));
+  const sandbox=vm.createContext({});
+  vm.runInContext(code+'; this.segments=layoutSegments; this.slots=layoutArrowLabelSlots;',sandbox);
+  const outer={id:'outer',startMin:600,endMin:840};
+  const child={id:'child',startMin:600,endMin:660};
+  const third={id:'third',startMin:600,endMin:630};
+  const input=[third,child,outer].map(ref=>({ref,startMs:ref.startMin,endMs:ref.endMin}));
+  const entries=sandbox.segments(input,true);
+  assert.deepEqual(Array.from(entries,x=>x.seg.ref.id),['outer','child','third']);
+  const daily=sandbox.slots(entries,m=>m*2/3,m=>m*2/3,true);
+  const weekly=sandbox.slots(entries,m=>m*2/3,m=>m*2/3,false);
+  assert.deepEqual([daily.get(outer).position,daily.get(child).position,daily.get(third).position],[0,33,66]);
+  assert.deepEqual([weekly.get(outer).position,weekly.get(child).position,weekly.get(third).position],[0,19,38]);
+  assert.equal(daily.get(outer).labelStart,0);
+  assert.equal(daily.get(outer).labelEnd,33);
+  assert.equal(weekly.get(outer).labelStart,38);
+  assert.equal(weekly.get(outer).labelEnd,100);
+  assert.equal(sandbox.segments(input)[0].seg.ref.id,'third','rectangle ordering remains unchanged');
+});

@@ -9267,8 +9267,11 @@
   // Lays same-day overlapping segments (e.g. a task plus a concurrent 割込
   // run) out side by side instead of stacking them on top of one another,
   // the way Google Calendar handles overlapping events.
-  function layoutSegments(segments) {
-    const sorted = segments.slice().sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+  function layoutSegments(segments, longerFirst = false) {
+    // In arrow mode, a containing plan with the same start belongs on the
+    // outer (left) rail. Keep the existing ordering for ordinary blocks.
+    const sorted = segments.slice().sort((a, b) => a.startMs - b.startMs ||
+      (longerFirst ? b.endMs - a.endMs : a.endMs - b.endMs));
     const laidOut = [];
     let columns = [];
     let clusterMembers = [];
@@ -9302,29 +9305,49 @@
     return laidOut;
   }
 
-  // Labels are independent of the occupied time intervals. Reserve narrow
-  // arrow lanes for the interval overlap; use a vertical label slot instead of
-  // allocating a full-width time rectangle to every concurrent plan.
-  function layoutArrowLabelSlots(laidOut, pixelForMinute, pixelsForDuration) {
+  // Labels have independent vertical slots. Spread overlapping arrows across
+  // the available width, but reserve reading space only where a rail really
+  // crosses the label's vertical range.
+  function layoutArrowLabelSlots(laidOut, pixelForMinute, pixelsForDuration, daily = false) {
     const sorted = laidOut.slice().sort((a, b) => a.seg.ref.startMin - b.seg.ref.startMin ||
-      a.seg.ref.endMin - b.seg.ref.endMin || a.col - b.col);
+      a.col - b.col || b.seg.ref.endMin - a.seg.ref.endMin);
     const labels = new Map();
-    // The arrow still reflects the exact duration. Allow enough independent
-    // label height for the tiny start time and one full Japanese glyph line,
-    // even when a 10–30 minute event itself occupies fewer pixels.
     const minLabelHeight = 26;
+    const railPosition = entry => {
+      if (entry.col === 0 || entry.colCount <= 1) return 0;
+      // For two daily plans the inner arrow sits in the middle. Additional
+      // rails spread out up to two-thirds of the column. Weekly leaves at
+      // least roughly half the column for reading, even with many overlaps.
+      const reach = daily ? Math.min(66, 100 * (entry.colCount - 1) / entry.colCount) : 38;
+      return reach * entry.col / (entry.colCount - 1);
+    };
+    const rails = sorted.map(entry => ({
+      entry,
+      position: railPosition(entry),
+      top: pixelForMinute(entry.seg.startMs ?? entry.seg.ref.startMin),
+      bottom: pixelForMinute(entry.seg.endMs ?? entry.seg.ref.endMin),
+    }));
     let lastBottom = -Infinity;
     for (let i = 0; i < sorted.length; i++) {
       const entry = sorted[i], plan = entry.seg.ref;
       const start = pixelForMinute(plan.startMin);
       const top = Math.max(start, lastBottom);
       const nextStart = i + 1 < sorted.length ? pixelForMinute(sorted[i + 1].seg.ref.startMin) : Infinity;
-      // Long slots use more vertical room only until the next label starts.
-      // Close or identical starts receive independent staggered label slots.
       const desired = Math.max(minLabelHeight, Math.min(88, pixelsForDuration(plan.endMin - plan.startMin)));
       const height = Math.max(minLabelHeight, Math.min(desired, nextStart - top - 1));
       const offset = Math.max(0, top - start);
-      labels.set(plan, { top, height, offset, lane: entry.col, laneCount: entry.colCount });
+      const position = railPosition(entry);
+      const rightRails = rails.filter(r => r.entry !== entry && r.position > position &&
+        r.top < top + height && r.bottom > top).map(r => r.position);
+      const nearest = rightRails.length ? Math.min(...rightRails) : 100;
+      // In daily view retain the label beside its own arrow if there is
+      // enough horizontal room. Otherwise use the shared readable region
+      // to the right of all intersecting arrows (also the weekly strategy).
+      const useOwnRail = daily && nearest - position >= 20;
+      const labelStart = useOwnRail ? position : Math.max(position, ...rightRails);
+      const labelEnd = useOwnRail ? nearest : 100;
+      labels.set(plan, { top, height, offset, lane: entry.col, laneCount: entry.colCount,
+        position, labelStart, labelEnd });
       lastBottom = top + height + 1;
     }
     return labels;
@@ -9332,9 +9355,10 @@
 
   function decorateArrowPlan(block, plan, slot) {
     block.classList.add("arrow-plan-block");
-    // Use a capped rail width so even several overlaps leave room to read.
-    block.style.setProperty("--arrow-lane", String(slot.lane));
-    block.style.setProperty("--arrow-lanes", String(slot.laneCount));
+    block.style.setProperty("--arrow-position", `${slot.position}%`);
+    block.style.setProperty("--arrow-label-position", `${slot.labelStart}%`);
+    block.style.setProperty("--arrow-label-limit", `${slot.labelEnd}%`);
+    block.style.setProperty("--arrow-label-gap", slot.labelEnd < 100 ? "3px" : "0px");
     block.style.setProperty("--arrow-label-offset", `${slot.offset}px`);
     block.style.setProperty("--arrow-label-height", `${slot.height}px`);
     const arrow = document.createElement("div");
@@ -9656,9 +9680,9 @@
             startMs: p.startMin - (p.beforeBufferMin || 0),
             endMs: p.endMin + (p.afterBufferMin || 0),
             ref: p,
-          }))
+          })), useArrowPlans
         );
-        const arrowSlots = useArrowPlans ? layoutArrowLabelSlots(plannedLayout, dayMinToPx, minToPx) : null;
+        const arrowSlots = useArrowPlans ? layoutArrowLabelSlots(plannedLayout, dayMinToPx, minToPx, CAL_DAYS === 1) : null;
         plannedLayout.forEach(({ seg, col, colCount }) => {
             const p = seg.ref;
             const hasBuffer = (p.beforeBufferMin || 0) > 0 || (p.afterBufferMin || 0) > 0;
