@@ -1379,6 +1379,7 @@ test('new plans track either direction as a 30-minute frame; name and both edges
     await hold(point,'calendar');
     assert.equal(await preview('calendar').innerText(),'10:00〜10:30');
     assert.equal(await page.locator('#planDrawReadout').isVisible(),false);
+    assert.equal(await page.locator('.calendar-day-col.plan-draw-target').count(),0);
     assert.equal(await preview('calendar').evaluate(e=>e.style.height),'20px');
     await page.mouse.move(point.x,point.y-15*point.perMin,{steps:5});
     assert.equal(await preview('calendar').innerText(),'09:45〜10:15');
@@ -1436,6 +1437,16 @@ test('new plans track either direction as a 30-minute frame; name and both edges
       assert.equal(await page.locator('#planDrawReadoutDate').textContent(),dateLabel(date));
       assert.equal(await page.locator('#planDrawReadoutTime').textContent(),time);
       assert.equal(await preview('weekly').evaluate(e=>e.parentElement.dataset.date),date);
+      // Exactly one full-height column is tinted, behind the schedule and
+      // without intercepting the ongoing pointer gesture.
+      assert.deepEqual(await cols.evaluateAll(es=>es.filter(e=>e.classList.contains('plan-draw-target')).map(e=>e.dataset.date)),[date]);
+      assert.equal(await cols.evaluateAll(es=>es.every(e=>{
+        const style=getComputedStyle(e,'::before');
+        return e.classList.contains('plan-draw-target')
+          ? style.content==='""' && style.pointerEvents==='none' && style.backgroundColor!=='rgba(0, 0, 0, 0)' &&
+            Math.abs(parseFloat(style.height)-e.clientHeight)<2
+          : style.content==='none';
+      })),true);
       assert.equal(await floating.evaluate((e,p)=>{
         const r=e.getBoundingClientRect(),v=window.visualViewport;
         return r.left>=v.offsetLeft&&r.right<=v.offsetLeft+v.width+1&&r.top>=v.offsetTop&&r.bottom<=v.offsetTop+v.height+1&&
@@ -1452,6 +1463,7 @@ test('new plans track either direction as a 30-minute frame; name and both edges
     await page.evaluate(()=>document.dispatchEvent(new PointerEvent('pointercancel',{bubbles:true})));
     await page.mouse.up();
     await floating.waitFor({state:'hidden'});
+    assert.equal(await page.locator('.calendar-day-col.plan-draw-target').count(),0);
     assert.equal((await readPlans())[otherDate],undefined);
     assert.equal((await readPlans())[destDate],undefined);
     await hold(weekPoint,'weekly');
@@ -1460,6 +1472,7 @@ test('new plans track either direction as a 30-minute frame; name and both edges
     assert.equal(await preview('weekly').innerText(),'11:50〜12:20');
     await page.mouse.up();
     await floating.waitFor({state:'hidden'});
+    assert.equal(await page.locator('.calendar-day-col.plan-draw-target').count(),0);
     await name.waitFor({state:'visible'});
     assert.equal(await page.locator('#weeklyDetail').isVisible(),false);
     assert.equal(await page.locator('#quickPlanNameTime').textContent(),dateLabel(destDate)+'　11:50〜12:20');
@@ -1500,13 +1513,20 @@ test('weekly finger gesture keeps the readout visible at both edges on a narrow 
     await assertReadout(points.a);
     const preview=page.locator('#weeklyWeekGrid .cal-plan-preview');
     assert.equal(await preview.evaluate(e=>e.parentElement.dataset.date),points.first);
+    assert.deepEqual(await page.locator('#weeklyWeekGrid .plan-draw-target').evaluateAll(es=>es.map(e=>e.dataset.date)),[points.first]);
     const firstTime=await page.locator('#planDrawReadoutTime').textContent();
     await touch('touchMove',points.b);
     await page.waitForFunction(date=>document.querySelector('#weeklyWeekGrid .cal-plan-preview')?.parentElement.dataset.date===date,points.last);
     await assertReadout(points.b);
+    assert.deepEqual(await page.locator('#weeklyWeekGrid .plan-draw-target').evaluateAll(es=>es.map(e=>e.dataset.date)),[points.last]);
+    assert.equal(await page.locator('#weeklyWeekGrid .plan-draw-target').evaluate(e=>{
+      const s=getComputedStyle(e,'::before');
+      return s.content==='""'&&s.pointerEvents==='none'&&s.backgroundColor!=='rgba(0, 0, 0, 0)';
+    }),true);
     assert.equal(await page.locator('#planDrawReadoutTime').textContent(),firstTime);
     await touch('touchEnd');
     await floating.waitFor({state:'hidden'});
+    assert.equal(await page.locator('.calendar-day-col.plan-draw-target').count(),0);
     await page.locator('#quickPlanNameInput').waitFor({state:'visible'});
     assert.equal(await page.locator('#quickPlanNameInput').evaluate(e=>e===document.activeElement),true);
     await page.locator('#quickPlanNameDone').tap();

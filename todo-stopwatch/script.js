@@ -4456,7 +4456,10 @@
       lastVibrateMin: startMin,
     };
     showDragPreview(dayCol, `${formatMinHM(startMin)}〜${formatMinHM(planDrawCtx.endMin)}`, startMin, PLAN_DEFAULT_MIN);
-    if (planDrawCtx.columns) showPlanDrawReadout(planDrawCtx, startClientX, startClientY);
+    if (planDrawCtx.columns) {
+      dayCol.classList.add("plan-draw-target");
+      showPlanDrawReadout(planDrawCtx, startClientX, startClientY);
+    }
 
     document.addEventListener("pointermove", onPlanRangeDrawMove);
     document.addEventListener("pointerup", onPlanRangeDrawEnd);
@@ -4483,6 +4486,10 @@
     if (ctx.columns) {
       const col = planDrawColumnAtX(ctx.columns, e.clientX);
       dayChanged = col !== ctx.dayCol;
+      if (dayChanged) {
+        ctx.dayCol.classList.remove("plan-draw-target");
+        col.classList.add("plan-draw-target");
+      }
       ctx.dayCol = col;
       ctx.dateStr = col.dataset.date;
     }
@@ -4504,7 +4511,10 @@
     document.removeEventListener("pointerup", onPlanRangeDrawEnd);
     document.removeEventListener("pointercancel", onPlanRangeDrawEnd);
     clearDragPreview();
-    if (columns) clearPlanDrawReadout();
+    if (columns) {
+      dayCol.classList.remove("plan-draw-target");
+      clearPlanDrawReadout();
+    }
     planDrawCtx = null;
     // A cancelled system gesture must not register an unintended plan.
     if (e.type === "pointercancel" || dayCol.isConnected === false) return;
