@@ -335,7 +335,7 @@
   // スケジュール済み→今日中)を実現するため、通常のitem(item.priority=
   // trueのフラグ付き、時間未定と同様プランIdなし)へ統合した。旧ストアに
   // 残っているデータがあれば、起動時に一度だけ通常のitemへ変換して
-  // 吸収し、旧キーは消す(呼び出し側はensurePriorityTasksArrayForDateの
+  // 吸収し、旧キーは空オブジェクトとして保持する(呼び出し側はensurePriorityTasksArrayForDateの
   // 代わりにensureItemsArrayForDateを使う)。
   function migratePriorityTasksToItems() {
     let raw;
@@ -368,7 +368,11 @@
         saveDrafts();
       }
     }
-    dataStorage.removeItem(PRIORITY_TASKS_KEY);
+    // The cloud keeps an empty object to mark migration complete. Removing
+    // only the local key makes every background check see a difference
+    // and reload the whole app even when nobody has edited anything.
+    // Keep both sides identical, including during subsequent idle boots.
+    dataStorage.setItem(PRIORITY_TASKS_KEY, JSON.stringify({}));
     // 他のsave*()と違い、このキーは書き込むための専用ラッパーを持たない
     // ままここでbareにremoveItemしていたため、クラウド側の(移行前の)古い
     // 値がいつまでも残り続けていた — サインイン中の別端末がリロードする

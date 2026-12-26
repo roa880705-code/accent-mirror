@@ -1338,3 +1338,53 @@ test('disjoint changes on the same line merge and an overlapping incremental ins
   await c.runTimeout(1800);await d.runTimeout(1800);
   assert.deepEqual(cloudNote(db),noteValue('ABC!時間XYZ?追加の文章'));
 });
+
+// Exercise the actual startup migration with the real sync engine: an
+// empty legacy row is still a real cloud row, not a deleted local key.
+function runPriorityMigration(h, items=[]) {
+  const script=fs.readFileSync(path.join(__dirname,'..','todo-stopwatch','script.js'),'utf8');
+  const start=script.indexOf('  function migratePriorityTasksToItems() {');
+  const end=script.indexOf('  // 学校の時限表示',start);
+  assert(start>=0&&end>start);
+  const context={
+    dataStorage:h.localStorage, window:h.window,
+    PRIORITY_TASKS_KEY:'todoStopwatch:priorityTasks:v1',
+    freshItem:label=>({label,priority:false}),
+    ensureItemsArrayForDate:()=>items,
+    saveState(){},saveDrafts(){},
+  };
+  vm.runInNewContext(script.slice(start,end)+'\nmigratePriorityTasksToItems();',context);
+}
+
+test('an already empty legacy priority row does not trigger idle reloads',async()=>{
+  const key='priorityTasks:v1',local='todoStopwatch:'+key;
+  const h=harness({remote:[row({},key)]});
+  await h.ready();
+  runPriorityMigration(h);
+  // Advance three background polling cycles. Run the second-read timer
+  // if an unexpected difference is detected, so the old bug reproduces.
+  for(let i=0;i<3;i++){
+    await h.tick();
+    if([...h.timers.values()].some(t=>t.delay===1500))await h.runTimeout(1500);
+  }
+  assert.equal(h.reloads,0);
+  assert.equal(h.localStorage.getItem(local),'{}');
+  assert.equal(h.writes.length,0);
+});
+
+test('legacy priority migration keeps its empty marker and never imports tasks twice',async()=>{
+  const key='priorityTasks:v1',local='todoStopwatch:'+key;
+  const items=[];
+  const h=harness({remote:[row({'2026-12-25':[{label:'架空の優先タスク'}]},key)]});
+  await h.ready();
+  runPriorityMigration(h,items);
+  runPriorityMigration(h,items);
+  assert.deepEqual(items,[{label:'架空の優先タスク',priority:true}]);
+  assert.equal(h.localStorage.getItem(local),'{}');
+  await h.runTimeout(8000);
+  assert.equal(h.writes.length,1);
+  assert.deepEqual(h.writes[0].value,{});
+  await h.tick();
+  if([...h.timers.values()].some(t=>t.delay===1500))await h.runTimeout(1500);
+  assert.equal(h.reloads,0);
+});
