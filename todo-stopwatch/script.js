@@ -1981,6 +1981,208 @@
     applyPlannerTimeline();
   });
 
+  // Experimental, device-local typography; never rewrite or sync plan labels.
+  const SMART_PLAN_TITLES_KEY = "todoStopwatch:smartPlanTitles:v1";
+  let smartPlanTitles = false;
+  try { smartPlanTitles = localStorage.getItem(SMART_PLAN_TITLES_KEY) === "1"; } catch {}
+  const smartPlanTitlesToggle = document.getElementById("smartPlanTitlesToggle");
+  function applySmartPlanTitlesSetting() {
+    if (smartPlanTitlesToggle) smartPlanTitlesToggle.checked = smartPlanTitles;
+  }
+  applySmartPlanTitlesSetting();
+  smartPlanTitlesToggle?.addEventListener("change", () => {
+    smartPlanTitles = smartPlanTitlesToggle.checked;
+    try { localStorage.setItem(SMART_PLAN_TITLES_KEY, smartPlanTitles ? "1" : "0"); } catch {}
+    renderCalendar();
+  });
+
+  const WEEKLY_ARROW_PLANS_KEY = "todoStopwatch:weeklyArrowPlans:v1";
+  let weeklyArrowPlans = false;
+  try { weeklyArrowPlans = localStorage.getItem(WEEKLY_ARROW_PLANS_KEY) === "1"; } catch {}
+  const weeklyArrowPlansToggle = document.getElementById("weeklyArrowPlansToggle");
+  if (weeklyArrowPlansToggle) {
+    weeklyArrowPlansToggle.checked = weeklyArrowPlans;
+    weeklyArrowPlansToggle.addEventListener("change", () => {
+      weeklyArrowPlans = weeklyArrowPlansToggle.checked;
+      try { localStorage.setItem(WEEKLY_ARROW_PLANS_KEY, weeklyArrowPlans ? "1" : "0"); } catch {}
+      renderCalendar();
+    });
+  }
+
+  // Use conservative, transparent phrase boundaries, not an external AI or a
+  // guessed summary. Preserve caution/status labels in reading order.
+  function smartTitleParts(value) {
+    const label = String(value ?? "").trim();
+    const flat = { original: label, primary: label, secondary: "", tertiary: "", topic: "", difference: "" };
+    if (!label || /中止|延期|取消|取り消|不要|未定|仮|キャンセル|保留|変更|禁止|必須|締切|〆切|期限|欠席|休止|休講|なし|しない|not\b|cancel|tentative|postpon/i.test(label)) return flat;
+    const relation = label.match(/^(.+?)(?:に関する|についての|について|関連の)(.+)$/s);
+    const separator = label.match(/^([^：:｜|\n]{2,36})[：:｜|\n]\s*(.+)$/s);
+    const commonSpace = label.match(/^([^\s]{2,24})[ 　]+(.+)$/s);
+    const split = relation || separator || commonSpace;
+    if (split) {
+      const topic = split[1].trim();
+      const difference = split[2].trim();
+      if (topic && difference && !/^[0-9０-９]+$/.test(topic)) {
+        // Without a contrasting peer, a topic is more informative than a
+        // generic "meeting", "confirmation", or "preparation" suffix.
+        const generic = /^(?:打ち合わせ|打合せ|打合わせ|会議|ミーティング|確認|準備|連絡|作業|対応|面談|相談|受取|提出|meeting|review|call)(?:する)?$/i.test(difference);
+        // Explicit year/edition prefixes are a third level, not discarded.
+        // Keep the whole topic as the contrast key so different years are
+        // not accidentally treated as a shared topic.
+        const edition = topic.match(/^((?:令和|平成|昭和)[0-9０-９元]+年度?|[0-9０-９]{4}年度?|第[0-9０-９]+回)\s*(.+)$/u);
+        const topicMain = edition ? edition[2].trim() : topic;
+        const tertiary = edition ? edition[1] : "";
+        return { original: label, primary: topicMain, secondary: difference, tertiary, topic, topicMain, difference,
+          canEmphasizeDifference: !generic && !!relation };
+      }
+    }
+    const recipient = label.match(/^(.{1,24}?(?:さん|様|先生|氏)(?:へ|に))(.+)$/s);
+    // A small, explicit grammar joins an existing object and action. Only
+    // grammatical "を" / "する" are omitted; qualifiers remain in context.
+    const action = (recipient ? recipient[2].trim() : label).match(/^(.{0,60}?)(議事録|報告書|申請書|見積書|資料|書類|メール|原稿)を?(送付|提出|送信|作成|確認|共有|更新|修正|印刷|整理)(?:する)?$/u);
+    if (action) {
+      const qualifier = action[1].trim();
+      const secondary = recipient ? recipient[1].trim() : qualifier;
+      const tertiary = recipient ? qualifier : "";
+      return { ...flat, primary: action[2] + action[3], secondary, tertiary };
+    }
+    if (recipient) return { ...flat, primary: recipient[2].trim(), secondary: recipient[1].trim() };
+    return flat;
+  }
+
+  function sharedSmartAction(text) {
+    const match = text.match(/^(.+?)(打ち合わせ|打合わせ|打合せ|ミーティング|会議|面談|相談|確認|準備|連絡|作業|対応|提出|送付)$/u);
+    return match ? { distinguishing: match[1].trim(), action: match[2] } : null;
+  }
+
+  function smartTitlesForWeek(dayDates) {
+    const planList = dayDates.flatMap(date => plansForDate(date));
+    const entries = planList.map(plan => [plan, smartTitleParts(plan.label)]);
+    const differences = new Map();
+    const actionGroups = new Map();
+    for (const [, parts] of entries) {
+      if (!parts.topic) continue;
+      if (!differences.has(parts.topic)) differences.set(parts.topic, new Set());
+      differences.get(parts.topic).add(parts.difference);
+      const action = sharedSmartAction(parts.difference);
+      if (action?.distinguishing) {
+        const key = JSON.stringify([parts.topic, action.action]);
+        if (!actionGroups.has(key)) actionGroups.set(key, new Set());
+        actionGroups.get(key).add(action.distinguishing);
+      }
+    }
+    return new Map(entries.map(([plan, parts]) => {
+      const contrast = parts.topic && differences.get(parts.topic)?.size > 1;
+      const action = sharedSmartAction(parts.difference);
+      const sharedAction = action?.distinguishing &&
+        actionGroups.get(JSON.stringify([parts.topic, action.action]))?.size > 1;
+      if (sharedAction) {
+        // Distinguish the two meetings at a glance: the unique term is large,
+        // their shared action is medium, and their shared topic is micro-type.
+        return [plan, { ...parts, primary: action.distinguishing,
+          secondary: action.action,
+          tertiary: [parts.topicMain || parts.topic, parts.tertiary].filter(Boolean).join(" ") }];
+      }
+      if (contrast || parts.canEmphasizeDifference) {
+        return [plan, { ...parts, primary: parts.difference, secondary: parts.topicMain || parts.topic }];
+      }
+      return [plan, parts];
+    }));
+  }
+
+  const smartTitleRuns = new WeakMap();
+
+  function appendSmartPlanTitle(titleRow, parts) {
+    titleRow.classList.add("smart-plan-title");
+    const runs = [];
+    for (const [key, cls] of [
+      ["primary", "smart-plan-primary"],
+      ["secondary", "smart-plan-context"],
+      ["tertiary", "smart-plan-detail"]
+    ]) {
+      const value = parts[key];
+      if (!value) continue;
+      const span = document.createElement("span");
+      span.className = cls;
+      span.textContent = value;
+      titleRow.appendChild(span);
+      runs.push({ el: span, chars: Array.from(value) });
+    }
+    const ellipsis = document.createElement("span");
+    ellipsis.className = "smart-plan-ellipsis";
+    ellipsis.textContent = "…";
+    ellipsis.hidden = true;
+    titleRow.appendChild(ellipsis);
+    smartTitleRuns.set(titleRow, { runs, ellipsis });
+  }
+
+  // Allow different font sizes on the same line. Measure actual rendered text
+  // instead of guessing how many characters fit. Keep prioritized runs in
+  // order, remove only their visible suffix when necessary, and mark truncation.
+  // This changes DOM presentation only; the original plan label is untouched.
+  function fitSmartPlanTitle(block) {
+    const row = block.querySelector(".smart-plan-title");
+    const model = row && smartTitleRuns.get(row);
+    if (!model || row.clientWidth < 1 || block.clientHeight < 1) return;
+    // Measure against the real space allocated to this label, not the
+    // intrinsic line box. Some Japanese fonts paint a glyph one or two pixels
+    // outside its nominal line height; comparing scrollHeight with the latter
+    // could incorrectly reject every character, even with enough spare room.
+    const host = row.parentElement;
+    row.style.height = "";
+    const hostStyle = getComputedStyle(host);
+    const above = row.getBoundingClientRect().top - host.getBoundingClientRect().top - host.clientTop;
+    const available = Math.max(0, host.clientHeight - above - (parseFloat(hostStyle.paddingBottom) || 0));
+    if (available < 1) return;
+    row.style.height = `${available}px`;
+    const { runs, ellipsis } = model;
+    const time = row.querySelector(".cal-plan-time");
+    const total = runs.reduce((n, run) => n + run.chars.length, 0);
+    function showPrefix(count, clipped) {
+      let remaining = count;
+      for (const run of runs) {
+        const n = Math.min(remaining, run.chars.length);
+        run.el.textContent = run.chars.slice(0, n).join("");
+        run.el.hidden = n === 0;
+        remaining -= n;
+      }
+      ellipsis.hidden = !clipped;
+    }
+    function fits() {
+      return row.scrollHeight <= row.clientHeight && row.scrollWidth <= row.clientWidth;
+    }
+    function finishFit() {
+      // Give any optional memo/child-task rows the unused label space back.
+      // Keep the glyphs' actual painted height so they are not clipped.
+      row.style.height = "";
+      if (row.scrollHeight > row.clientHeight) {
+        row.style.height = `${Math.min(available, row.scrollHeight)}px`;
+      }
+    }
+    if (time) time.hidden = false;
+    showPrefix(total, false);
+    if (fits()) { finishFit(); return; }
+    // Other text is more important than the optional start-time label.
+    if (time) time.hidden = true;
+    if (fits()) { finishFit(); return; }
+    let low = 0, high = total - 1, best = 0;
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      showPrefix(mid, true);
+      if (fits()) { best = mid; low = mid + 1; }
+      else high = mid - 1;
+    }
+    showPrefix(best, true);
+    finishFit();
+  }
+
+  const smartTitleLayoutObserver = typeof ResizeObserver === "function"
+    ? new ResizeObserver(entries => {
+      for (const entry of entries) {
+        if (entry.target.isConnected) fitSmartPlanTitle(entry.target);
+      }
+    }) : null;
+
   const PLANNER_INKS = { pencil: "シャーペン", green: "緑", red: "赤", blue: "青", black: "黒" };
   function plannerInkForPlan(plan) {
     if (Object.hasOwn(PLANNER_INKS, plan.plannerInk)) return plan.plannerInk;
@@ -9036,6 +9238,66 @@
     return laidOut;
   }
 
+  // Labels are independent of the occupied time intervals. Reserve narrow
+  // arrow lanes for the interval overlap; use a vertical label slot instead of
+  // allocating a full-width time rectangle to every concurrent plan.
+  function layoutArrowLabelSlots(laidOut, pixelForMinute, pixelsForDuration) {
+    const sorted = laidOut.slice().sort((a, b) => a.seg.ref.startMin - b.seg.ref.startMin ||
+      a.seg.ref.endMin - b.seg.ref.endMin || a.col - b.col);
+    const labels = new Map();
+    // The arrow still reflects the exact duration. Allow enough independent
+    // label height for the tiny start time and one full Japanese glyph line,
+    // even when a 10–30 minute event itself occupies fewer pixels.
+    const minLabelHeight = 26;
+    let lastBottom = -Infinity;
+    for (let i = 0; i < sorted.length; i++) {
+      const entry = sorted[i], plan = entry.seg.ref;
+      const start = pixelForMinute(plan.startMin);
+      const top = Math.max(start, lastBottom);
+      const nextStart = i + 1 < sorted.length ? pixelForMinute(sorted[i + 1].seg.ref.startMin) : Infinity;
+      // Long slots use more vertical room only until the next label starts.
+      // Close or identical starts receive independent staggered label slots.
+      const desired = Math.max(minLabelHeight, Math.min(88, pixelsForDuration(plan.endMin - plan.startMin)));
+      const height = Math.max(minLabelHeight, Math.min(desired, nextStart - top - 1));
+      const offset = Math.max(0, top - start);
+      labels.set(plan, { top, height, offset, lane: entry.col, laneCount: entry.colCount });
+      lastBottom = top + height + 1;
+    }
+    return labels;
+  }
+
+  function decorateArrowPlan(block, plan, slot) {
+    block.classList.add("arrow-plan-block");
+    // Use a capped rail width so even several overlaps leave room to read.
+    block.style.setProperty("--arrow-lane", String(slot.lane));
+    block.style.setProperty("--arrow-lanes", String(slot.laneCount));
+    block.style.setProperty("--arrow-label-offset", `${slot.offset}px`);
+    block.style.setProperty("--arrow-label-height", `${slot.height}px`);
+    const arrow = document.createElement("div");
+    arrow.className = "plan-duration-arrow";
+    arrow.setAttribute("aria-hidden", "true");
+    const stem = document.createElement("span");
+    stem.className = "plan-duration-stem";
+    arrow.appendChild(stem);
+    for (const edge of ["before", "after"]) {
+      const minutes = edge === "before" ? (plan.beforeBufferMin || 0) : (plan.afterBufferMin || 0);
+      if (!minutes) continue;
+      const buffer = document.createElement("span");
+      buffer.className = `plan-arrow-buffer plan-arrow-buffer-${edge}`;
+      buffer.style.height = `${minToPx(minutes)}px`;
+      arrow.appendChild(buffer);
+    }
+    block.appendChild(arrow);
+    const leader = document.createElement("span");
+    leader.className = "plan-arrow-leader";
+    leader.setAttribute("aria-hidden", "true");
+    block.appendChild(leader);
+    const labelBox = document.createElement("div");
+    labelBox.className = "plan-arrow-label";
+    block.appendChild(labelBox);
+    return labelBox;
+  }
+
   function renderCalendarDetail() {
     if (!selectedDayDetail) {
       calendarDetail.hidden = true;
@@ -9151,6 +9413,7 @@
 
   function renderCalendar() {
     clearLongPress(); // the grid is about to be torn down and rebuilt
+    if (CAL_DAYS !== 1) smartTitleLayoutObserver?.disconnect();
     const start = parseDateStr(weekAnchor);
     const end = new Date(start);
     end.setDate(end.getDate() + CAL_DAYS - 1);
@@ -9193,6 +9456,8 @@
       d.setDate(start.getDate() + i);
       return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
     });
+    const smartWeekTitles = CAL_DAYS !== 1 && smartPlanTitles ? smartTitlesForWeek(dayDates) : null;
+    const useArrowPlans = CAL_DAYS !== 1 && weeklyArrowPlans;
     // The hour gutter is shared by the whole displayed date range. Show
     // period badges only when at least one visible day has its timetable on.
     // On the daily page this naturally means just the selected date.
@@ -9320,13 +9585,15 @@
         // 前後の移動時間バッファも「その時間帯を占有している」ものとして
         // 重なり判定(layoutSegments)に含める — 他の予定が移動時間へ
         // めり込まず、正しく横に並んで避けてくれるようにするため。
-        layoutSegments(
+        const plannedLayout = layoutSegments(
           plansForDate(dateStr).map((p) => ({
             startMs: p.startMin - (p.beforeBufferMin || 0),
             endMs: p.endMin + (p.afterBufferMin || 0),
             ref: p,
           }))
-        ).forEach(({ seg, col, colCount }) => {
+        );
+        const arrowSlots = useArrowPlans ? layoutArrowLabelSlots(plannedLayout, dayMinToPx, minToPx) : null;
+        plannedLayout.forEach(({ seg, col, colCount }) => {
             const p = seg.ref;
             const hasBuffer = (p.beforeBufferMin || 0) > 0 || (p.afterBufferMin || 0) > 0;
 
@@ -9335,7 +9602,7 @@
             // 本体(cal-plan-block)だけがそこから右へ張り出す幅広い箱に
             // なる — 幹の部分は「予定名は無いが時間は押さえてある」こと
             // を示す控えめな見た目。
-            if (hasBuffer) {
+            if (hasBuffer && !useArrowPlans) {
               const beforeMin = p.beforeBufferMin || 0;
               const afterMin = p.afterBufferMin || 0;
               const spineLeft = `calc(${(col / colCount) * 100}% + 1px)`;
@@ -9390,10 +9657,10 @@
             // 消し、隣り合う2つの箱ではなく1つのT字形として見えるように
             // する(CSS .cal-plan-block.has-buffer参照)。すき間も無くし、
             // 本体の左辺が幹のコアピースの右辺にちょうど重なるようにする。
-            const blockLeftCss = hasBuffer
+            const blockLeftCss = useArrowPlans ? "1px" : hasBuffer
               ? `calc(${(col / colCount) * 100}% + ${PLAN_BUFFER_SPINE_W + 1}px)`
               : `calc(${(col / colCount) * 100}% + 1px)`;
-            const blockWidthCss = hasBuffer
+            const blockWidthCss = useArrowPlans ? "calc(100% - 2px)" : hasBuffer
               ? `calc(${(1 / colCount) * 100}% - ${PLAN_BUFFER_SPINE_W + 2}px)`
               : `calc(${(1 / colCount) * 100}% - 2px)`;
 
@@ -9405,22 +9672,42 @@
             block.style.height = `${minToPx(Math.max(1, p.endMin - p.startMin))}px`;
             block.style.left = blockLeftCss;
             block.style.width = blockWidthCss;
+            const labelHost = useArrowPlans ? decorateArrowPlan(block, p, arrowSlots.get(p)) : block;
+            if (useArrowPlans) {
+              block.title = p.label;
+              block.setAttribute("aria-label", p.label);
+            }
             // 予定名+開始時刻は1行目(省略記号付き)、メモ/子タスクの
             // 追加表示(ブロック表示設定、既定OFF)はその下に別行として
             // 積む — 短いブロックでは自然にoverflow:hiddenで隠れる。
             const titleRow = document.createElement("div");
             titleRow.className = "cal-plan-block-title";
-            titleRow.appendChild(document.createTextNode(p.label));
+            if (smartWeekTitles) {
+              block.classList.add("smart-plan-block");
+              // Accessible, exact original title; normal editing and dragging
+              // still use the same plan object and pointer handler below.
+              block.title = p.label;
+              block.setAttribute("aria-label", p.label);
+              appendSmartPlanTitle(titleRow, smartWeekTitles.get(p) || smartTitleParts(p.label));
+            } else {
+              titleRow.appendChild(document.createTextNode(p.label));
+            }
             const timeEl = document.createElement("span");
             timeEl.className = "cal-plan-time";
             timeEl.textContent = formatMinHM(p.startMin);
-            titleRow.appendChild(timeEl);
-            block.appendChild(titleRow);
+            if (useArrowPlans) {
+              // The start time is always separate from the title, top-left,
+              // including when overlapping labels are displaced from the arrow.
+              labelHost.appendChild(timeEl);
+            } else {
+              titleRow.appendChild(timeEl);
+            }
+            labelHost.appendChild(titleRow);
             if (p.blockDisplay === "memo" && p.memo) {
               const extra = document.createElement("div");
               extra.className = "cal-plan-block-extra";
               extra.textContent = p.memo;
-              block.appendChild(extra);
+              labelHost.appendChild(extra);
             } else if (p.blockDisplay === "children") {
               const directChildren = planChildrenOf(p, null);
               if (directChildren.length) {
@@ -9428,7 +9715,7 @@
                 extra.className = "cal-plan-block-extra";
                 // メモ表示と見分けやすいよう、子タスクの項目名の頭に「◻︎」を付ける
                 extra.textContent = directChildren.map((c) => `◻︎${c.label}`).join(" / ");
-                block.appendChild(extra);
+                labelHost.appendChild(extra);
               }
             }
             const leafCount = planLeafChildCount(p);
@@ -9437,7 +9724,7 @@
               const childBadge = document.createElement("span");
               childBadge.className = "cal-child-count-badge";
               childBadge.dataset.count = String(leafCount);
-              block.appendChild(childBadge);
+              labelHost.appendChild(childBadge);
             }
             const linkedItem = itemsArrayForDate(dateStr).find((it) => it.planId === p.id);
             block.classList.toggle("cal-plan-completed", !!(linkedItem && linkedItem.completed));
@@ -9467,6 +9754,13 @@
       dayCol.addEventListener("pointerdown", (e) => onDayColPointerDown(e, dayCol, dateStr));
 
       calendarWeekGrid.appendChild(dayCol);
+    }
+
+    if (smartWeekTitles) {
+      for (const block of calendarWeekGrid.querySelectorAll(".smart-plan-block")) {
+        fitSmartPlanTitle(block);
+        smartTitleLayoutObserver?.observe(block);
+      }
     }
 
     // A one-line hint only when the entire displayed timeline is empty.

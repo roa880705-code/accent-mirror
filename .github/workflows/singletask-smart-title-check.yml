@@ -1,0 +1,29 @@
+name: Singletask smart title verification
+on:
+  push:
+    branches: [chatgpt/singletask-smart-titles]
+permissions:
+  contents: read
+concurrency:
+  group: singletask-smart-title-check
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Unit tests
+        run: |
+          node --check todo-stopwatch/script.js
+          node --test tests/*.test.cjs
+      - name: Install pinned browser-test dependency
+        run: |
+          npm install --prefix "$RUNNER_TEMP/singletask-browser" --no-audit --no-fund --ignore-scripts --save-exact playwright@1.56.1
+          "$RUNNER_TEMP/singletask-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Test synthetic mobile and desktop layouts
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
+          node --test tests/singletask-mobile.browser.cjs
