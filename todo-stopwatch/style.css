@@ -2182,6 +2182,20 @@ body {
   transition: background 0.15s ease;
 }
 
+/* The weekly placement highlight is a translucent layer behind all plan
+   blocks. The grid's hour lines remain visible, and moving to another day
+   removes the previous tint immediately (no background transition). */
+#weeklyWeekGrid .calendar-day-col.plan-draw-target::before {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  background-color: rgba(184, 103, 42, 0.22);
+  background-color: color-mix(in srgb, var(--tab-weekly) 22%, transparent);
+  box-shadow: inset 1px 0 0 var(--tab-weekly), inset -1px 0 0 var(--tab-weekly);
+  pointer-events: none;
+}
+
 .calendar-day-col.drop-target {
   background: var(--accent-soft);
 }

@@ -161,7 +161,12 @@ test('long press placement keeps an exact 30-minute duration, snaps in both dire
 test('weekly placement moves across day boundaries without changing duration; the floating date/time stays visible and is cleared',()=>{
   const dates=Array.from({length:7},(_,i)=>'2026-12-'+(21+i));
   const columns=dates.map((date,i)=>({dataset:{date},isConnected:true,getBoundingClientRect:()=>({top:100,left:20+i*40,right:60+i*40})}));
-  for(const col of columns)col.parentElement={querySelectorAll:()=>columns};
+  for(const col of columns) {
+    col.parentElement={querySelectorAll:()=>columns};
+    const classes=new Set();
+    col.classList={add:c=>classes.add(c),remove:c=>classes.delete(c),contains:c=>classes.has(c)};
+  }
+  const highlighted=()=>columns.filter(c=>c.classList.contains('plan-draw-target')).map(c=>c.dataset.date);
   const previews=[],saved=[],listeners=new Map(),vibrations=[];
   const bubble={hidden:true,style:{},getBoundingClientRect:()=>({width:136,height:48})};
   const fields={planDrawReadout:bubble,planDrawReadoutDate:{textContent:''},planDrawReadoutTime:{textContent:''}};
@@ -180,29 +185,36 @@ test('weekly placement moves across day boundaries without changing duration; th
   sandbox.startPlanRangeDraw(columns[2],dates[2],120,y(480));
   assert.equal(bubble.hidden,false);
   assert.deepEqual(previews.at(-1),[dates[2],480,30]);
+  assert.deepEqual(highlighted(),[dates[2]]);
   assert.equal(fields.planDrawReadoutDate.textContent,dates[2]);
   assert.equal(fields.planDrawReadoutTime.textContent,'480〜510');
   move(240,480);
   assert.deepEqual(previews.at(-1),[dates[5],480,30]);
+  assert.deepEqual(highlighted(),[dates[5]]);
   assert.equal(vibrations.at(-1),16);
   move(0,465);
   assert.deepEqual(previews.at(-1),[dates[0],465,30]);
+  assert.deepEqual(highlighted(),[dates[0]]);
   assert.equal(bubble.style.left,'8px');
   move(320,500);
   assert.deepEqual(previews.at(-1),[dates[6],500,30]);
+  assert.deepEqual(highlighted(),[dates[6]]);
   assert.equal(bubble.style.left,'176px');
   assert.equal(fields.planDrawReadoutDate.textContent,dates[6]);
   assert.equal(fields.planDrawReadoutTime.textContent,'500〜530');
   assert.equal(parseFloat(bubble.style.top)+48,y(500)-48);
   listeners.get('pointerup')({type:'pointerup'});
   assert.deepEqual(saved,[[dates[6],500,530]]);
+  assert.deepEqual(highlighted(),[]);
   assert.equal(bubble.hidden,true);
   assert.equal(listeners.size,0);
   sandbox.startPlanRangeDraw(columns[0],dates[0],40,y(0));
+  assert.deepEqual(highlighted(),[dates[0]]);
   assert.equal(bubble.hidden,false);
   assert.equal(bubble.style.top,'148px'); // near the top, flip below the finger
   move(200,30);
   listeners.get('pointercancel')({type:'pointercancel'});
+  assert.deepEqual(highlighted(),[]);
   assert.equal(bubble.hidden,true);
   assert.equal(saved.length,1);
   assert.equal(listeners.size,0);
