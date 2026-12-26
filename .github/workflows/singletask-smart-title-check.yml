@@ -1,7 +1,7 @@
 name: Singletask smart title verification
 on:
   push:
-    branches: [chatgpt/singletask-smart-titles, chatgpt/singletask-daily-plan-display, chatgpt/singletask-arrow-spacing, chatgpt/singletask-weekly-title-density, chatgpt/singletask-live-memo-sync, chatgpt/singletask-idle-reload-fix, chatgpt/singletask-daily-arrow-layout]
+    branches: [chatgpt/singletask-smart-titles, chatgpt/singletask-daily-plan-display, chatgpt/singletask-arrow-spacing, chatgpt/singletask-weekly-title-density, chatgpt/singletask-live-memo-sync, chatgpt/singletask-idle-reload-fix, chatgpt/singletask-daily-arrow-layout, chatgpt/singletask-compact-daily-memo]
 permissions:
   contents: read
 concurrency:
@@ -23,8 +23,9 @@ jobs:
       - name: Install pinned browser-test dependency
         run: |
           npm install --prefix "$RUNNER_TEMP/singletask-browser" --no-audit --no-fund --ignore-scripts --save-exact playwright@1.56.1
-          "$RUNNER_TEMP/singletask-browser/node_modules/.bin/playwright" install --with-deps chromium
+          "$RUNNER_TEMP/singletask-browser/node_modules/.bin/playwright" install --with-deps chromium webkit
       - name: Test synthetic mobile and desktop layouts
         run: |
           export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
+          export SINGLETASK_TEST_WEBKIT=1
           node --test tests/singletask-mobile.browser.cjs
