@@ -1379,14 +1379,18 @@ test('new plans track either direction as a 30-minute frame; name and both edges
     assert.equal(await page.evaluate(({x,y})=>document.elementFromPoint(x,y)?.classList.contains('calendar-day-col'),point),true);
     await hold(point,'calendar');
     assert.equal(await preview('calendar').innerText(),'10:00〜10:30');
-    assert.equal(await page.locator('#planDrawReadout').isVisible(),false);
-    assert.equal(await page.locator('.calendar-day-col.plan-draw-target').count(),0);
+    assert.equal(await page.locator('#planDrawReadout').isVisible(),true);
+    assert.equal(await page.locator('#planDrawReadoutTime').textContent(),'10:00〜10:30');
+    assert.equal(await page.locator('#calendarWeekGrid .calendar-day-col.plan-draw-target').getAttribute('data-date'),today.daily);
     assert.equal(await preview('calendar').evaluate(e=>e.style.height),'20px');
     await page.mouse.move(point.x,point.y-15*point.perMin,{steps:5});
     assert.equal(await preview('calendar').innerText(),'09:45〜10:15');
     await page.mouse.move(point.x,point.y+15*point.perMin,{steps:5});
     assert.equal(await preview('calendar').innerText(),'10:15〜10:45');
+    assert.equal(await page.locator('#planDrawReadoutTime').textContent(),'10:15〜10:45');
     await page.mouse.up();
+    assert.equal(await page.locator('#planDrawReadout').isVisible(),false);
+    assert.equal(await page.locator('.calendar-day-col.plan-draw-target').count(),0);
     const name=page.locator('#quickPlanNameInput');
     await name.waitFor({state:'visible'});
     assert.deepEqual(await range(today.daily),[615,645,'予定']);
@@ -1736,6 +1740,9 @@ test('arrow mode uses the old rectangle during creation and movement, then resto
     await preview.waitFor({state:'visible'});
     assert.equal(await preview.evaluate(e=>e.classList.contains('arrow-plan-block')),false);
     assert.equal(await preview.evaluate(e=>getComputedStyle(e).borderTopStyle),'dashed');
+    const frameStyle=e=>{const c=getComputedStyle(e);return [c.color,c.backgroundColor,c.borderTopColor,c.borderTopStyle,c.borderTopWidth,c.opacity,c.boxShadow,c.borderRadius];};
+    const frame=await preview.evaluate(frameStyle);
+    const floating=page.locator('#planDrawReadout');
     await page.evaluate(()=>document.dispatchEvent(new PointerEvent('pointercancel',{bubbles:true})));
     await page.mouse.up();
     await preview.waitFor({state:'hidden'});
@@ -1743,11 +1750,20 @@ test('arrow mode uses the old rectangle during creation and movement, then resto
     await page.mouse.move(rect.x+rect.width/2,rect.y+Math.min(8,rect.height/2));
     await page.mouse.down();
     await arrow.locator('.plan-duration-arrow').waitFor({state:'hidden'});
-    assert.equal(await arrow.evaluate(e=>getComputedStyle(e).borderTopStyle),'dashed');
+    assert.deepEqual(await arrow.evaluate(frameStyle),frame);
+    assert.equal(await floating.isVisible(),true);
+    assert.equal(await page.locator('#planDrawReadoutTime').textContent(),'10:00〜11:00');
+    assert.equal(await grid.locator('.plan-draw-target').getAttribute('data-date'),daily);
     await page.mouse.move(target.x,rect.y+Math.min(8,rect.height/2),{steps:8});
     await page.locator('.arrow-plan-block.dragging').waitFor();
-    assert.equal(await arrow.evaluate(e=>getComputedStyle(e).borderTopStyle),'dashed');
+    assert.deepEqual(await arrow.evaluate(frameStyle),frame);
+    const dateLabel=date=>{const d=new Date(date+'T12:00:00Z');return (d.getUTCMonth()+1)+'/'+d.getUTCDate()+'('+['日','月','火','水','木','金','土'][d.getUTCDay()]+')';};
+    assert.equal(await page.locator('#planDrawReadoutDate').textContent(),dateLabel(target.date));
+    assert.equal(await page.locator('#planDrawReadoutTime').textContent(),'10:00〜11:00');
+    assert.equal(await grid.locator('.plan-draw-target').getAttribute('data-date'),target.date);
     await page.mouse.up();
+    assert.equal(await floating.isVisible(),false);
+    assert.equal(await grid.locator('.plan-draw-target').count(),0);
     await arrow.locator('.plan-duration-arrow').waitFor({state:'visible'});
     assert.equal(await arrow.evaluate(e=>getComputedStyle(e).borderTopWidth),'0px');
     const stored=await page.evaluate(k=>JSON.parse(window.AppDataStorage.getItem(k)),key);
@@ -1790,4 +1806,99 @@ test('short smart arrow plans keep a visible Japanese name on narrow and wide sc
       assert.deepEqual(errors,[]);
     } finally { await context.close(); }
   }
+});
+
+test('daily experimental display settings are independent; overlapping labels and move feedback work without modifying saved names', async()=>{
+  const {page,context,errors}=await open(390,844,true,'light',[]);
+  try {
+    const {daily}=await todayInfo(page);
+    const key='todoStopwatch:plans:v1';
+    const plans=[
+      {id:'daily-long',label:'英語科の職員会議についての資料準備',startMin:600,endMin:840},
+      {id:'daily-short',label:'英語科の職員会議についての議事録作成',startMin:600,endMin:630}
+    ];
+    await page.evaluate(({key,daily,plans})=>window.AppDataStorage.setItem(key,JSON.stringify({[daily]:plans})),{key,daily,plans});
+    await page.reload();
+    await switchTab(page,'daily');
+    const grid=page.locator('#calendarWeekGrid');
+    const all=grid.locator('.cal-plan-block');
+    const read=()=>page.evaluate(k=>window.AppDataStorage.getItem(k),key);
+    const before=await read();
+    assert.equal(await all.count(),2);
+    assert.equal(await all.locator('.plan-duration-arrow').count(),0);
+    assert.equal(await all.locator('.smart-plan-title').count(),0);
+    await switchTab(page,'settings');
+    const arrowToggle=page.locator('#dailyArrowPlansToggle');
+    const smartToggle=page.locator('#dailySmartPlanTitlesToggle');
+    if(!await arrowToggle.isVisible()) await page.getByText('表示設定',{exact:true}).tap();
+    assert.equal(await arrowToggle.isChecked(),false);
+    assert.equal(await smartToggle.isChecked(),false);
+    await arrowToggle.check();
+    await smartToggle.check();
+    assert.equal(await page.locator('#weeklyArrowPlansToggle').isChecked(),false);
+    assert.equal(await page.locator('#smartPlanTitlesToggle').isChecked(),false);
+    await switchTab(page,'daily');
+    assert.equal(await all.locator('.plan-duration-arrow').count(),2);
+    assert.equal(await all.locator('.smart-plan-title').count(),2);
+    const geometry=await all.evaluateAll(es=>es.map(e=>{
+      const a=e.querySelector('.plan-duration-arrow').getBoundingClientRect(), l=e.querySelector('.plan-arrow-label').getBoundingClientRect(), t=e.querySelector('.cal-plan-time');
+      return {aHeight:a.height,aX:a.left,labelTop:l.top,labelBottom:l.bottom, time:t.textContent, font:parseFloat(getComputedStyle(t).fontSize),name:e.title};
+    }));
+    assert.deepEqual(geometry.map(g=>g.aHeight).sort((a,b)=>a-b),[20,160]);
+    assert(geometry.every(g=>g.time==='10:00'&&g.font<7));
+    assert.notEqual(geometry[0].aX,geometry[1].aX);
+    assert(geometry[0].labelBottom<=geometry[1].labelTop || geometry[1].labelBottom<=geometry[0].labelTop);
+    assert.equal(await read(),before);
+    await switchTab(page,'weekly');
+    assert.equal(await page.locator('#weeklyWeekGrid .arrow-plan-block').count(),0);
+    assert.equal(await page.locator('#weeklyWeekGrid .smart-plan-title').count(),0);
+    await switchTab(page,'daily');
+    await page.reload();
+    await page.locator('.tab-daily.active').waitFor();
+    assert.equal(await all.locator('.plan-duration-arrow').count(),2);
+    await page.evaluate(()=>{document.getElementById('calendarWeekBody').scrollTop=320;});
+    const block=grid.locator('.arrow-plan-block[title='+JSON.stringify(plans[0].label)+']');
+    const rect=await block.locator('.plan-arrow-label').boundingBox();
+    const x=rect.x+rect.width/2,y=rect.y+Math.min(8,rect.height/2);
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await block.locator('.plan-duration-arrow').waitFor({state:'hidden'});
+    assert.equal(await page.locator('#planDrawReadoutTime').textContent(),'10:00〜14:00');
+    await page.mouse.move(x,y+30,{steps:5});
+    await block.locator('.plan-arrow-label').waitFor({state:'visible'});
+    assert.equal(await page.locator('#planDrawReadoutTime').textContent(),'10:20〜14:20');
+    assert.equal(await grid.locator('.plan-draw-target').getAttribute('data-date'),daily);
+    await page.evaluate(()=>document.dispatchEvent(new PointerEvent('pointercancel',{bubbles:true})));
+    await page.mouse.up();
+    assert.equal(await page.locator('#planDrawReadout').isVisible(),false);
+    assert.equal(await grid.locator('.plan-draw-target').count(),0);
+    await block.locator('.plan-duration-arrow').waitFor({state:'visible'});
+    assert.equal(await read(),before);
+    // Repeat, this time dropping successfully.
+    const rect2=await block.locator('.plan-arrow-label').boundingBox();
+    const x2=rect2.x+rect2.width/2,y2=rect2.y+Math.min(8,rect2.height/2);
+    await page.mouse.move(x2,y2);
+    await page.mouse.down();
+    await block.locator('.plan-duration-arrow').waitFor({state:'hidden'});
+    await page.mouse.move(x2,y2+30,{steps:5});
+    assert.equal(await page.locator('#planDrawReadoutTime').textContent(),'10:20〜14:20');
+    await page.mouse.up();
+    await block.locator('.plan-duration-arrow').waitFor({state:'visible'});
+    const stored=JSON.parse(await read())[daily].find(p=>p.id===plans[0].id);
+    assert.deepEqual([stored.label,stored.startMin,stored.endMin],[plans[0].label,620,860]);
+    assert.equal(await page.locator('#planDrawReadout').isVisible(),false);
+    await switchTab(page,'settings');
+    if(!await arrowToggle.isVisible()) await page.getByText('表示設定',{exact:true}).tap();
+    await arrowToggle.uncheck();
+    await smartToggle.uncheck();
+    await page.locator('#weeklyArrowPlansToggle').check();
+    await page.locator('#smartPlanTitlesToggle').check();
+    await switchTab(page,'daily');
+    assert.equal(await all.locator('.plan-duration-arrow').count(),0);
+    assert.equal(await all.locator('.smart-plan-title').count(),0);
+    await switchTab(page,'weekly');
+    assert.equal(await page.locator('#weeklyWeekGrid .arrow-plan-block').count(),2);
+    assert.equal(await page.locator('#weeklyWeekGrid .smart-plan-title').count(),2);
+    assert.deepEqual(errors,[]);
+  } finally {await context.close();}
 });

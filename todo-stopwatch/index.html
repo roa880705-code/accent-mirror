@@ -138,7 +138,15 @@
               <span>予定を上下の両矢印で表示する（実験・ウィークリー）</span>
             </label>
             <p class="settings-section-note">矢印で開始・終了を示し、開始時刻を左上に小さく表示します。重なる予定は矢印だけを横に並べ、予定名の幅を共有します。OFFで枠表示に戻ります（端末ごとの設定）。</p>
-            <p class="settings-section-note">ウィークリーとデイリーはそれぞれ独立して設定できます。</p>
+            <label class="settings-toggle-row">
+              <input type="checkbox" id="dailySmartPlanTitlesToggle">
+              <span>スマート予定名（実験・デイリー）</span>
+            </label>
+            <label class="settings-toggle-row">
+              <input type="checkbox" id="dailyArrowPlansToggle">
+              <span>予定を上下の両矢印で表示する（実験・デイリー）</span>
+            </label>
+            <p class="settings-section-note">日・週それぞれ独立した端末ごとの設定です。</p>
             <label class="settings-toggle-row">
               <input type="checkbox" id="showUnscheduledBoxWeeklyToggle">
               <span>ウィークリーに「当日中」欄を表示する</span>
@@ -631,7 +639,7 @@
 <style id="printPageStyle"></style>
 <div id="printArea"></div>
 
-<!-- Floating weekly placement readout: outside the clipped, swipeable grid. -->
+<!-- Floating plan placement readout: outside the clipped, swipeable grid. -->
 <div id="planDrawReadout" class="plan-draw-readout" aria-hidden="true" hidden>
   <div id="planDrawReadoutDate" class="plan-draw-readout-date"></div>
   <div id="planDrawReadoutTime" class="plan-draw-readout-time"></div>

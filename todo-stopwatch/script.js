@@ -2009,6 +2009,28 @@
     });
   }
 
+  const DAILY_SMART_PLAN_TITLES_KEY = "todoStopwatch:dailySmartPlanTitles:v1";
+  let dailySmartPlanTitles = false;
+  try { dailySmartPlanTitles = localStorage.getItem(DAILY_SMART_PLAN_TITLES_KEY) === "1"; } catch {}
+  const dailySmartPlanTitlesToggle = document.getElementById("dailySmartPlanTitlesToggle");
+  dailySmartPlanTitlesToggle.checked = dailySmartPlanTitles;
+  dailySmartPlanTitlesToggle.addEventListener("change", () => {
+    dailySmartPlanTitles = dailySmartPlanTitlesToggle.checked;
+    try { localStorage.setItem(DAILY_SMART_PLAN_TITLES_KEY, dailySmartPlanTitles ? "1" : "0"); } catch {}
+    renderCalendar();
+  });
+
+  const DAILY_ARROW_PLANS_KEY = "todoStopwatch:dailyArrowPlans:v1";
+  let dailyArrowPlans = false;
+  try { dailyArrowPlans = localStorage.getItem(DAILY_ARROW_PLANS_KEY) === "1"; } catch {}
+  const dailyArrowPlansToggle = document.getElementById("dailyArrowPlansToggle");
+  dailyArrowPlansToggle.checked = dailyArrowPlans;
+  dailyArrowPlansToggle.addEventListener("change", () => {
+    dailyArrowPlans = dailyArrowPlansToggle.checked;
+    try { localStorage.setItem(DAILY_ARROW_PLANS_KEY, dailyArrowPlans ? "1" : "0"); } catch {}
+    renderCalendar();
+  });
+
   // Use conservative, transparent phrase boundaries, not an external AI or a
   // guessed summary. Preserve caution/status labels in reading order.
   function smartTitleParts(value) {
@@ -4641,14 +4663,28 @@
     document.getElementById("planDrawReadout").hidden = true;
   }
 
+  // Creation and moving an existing plan use exactly the same destination
+  // tint and viewport-clamped date/time readout in both calendar views.
+  function showPlanPlacementFeedback(dayCol, dateStr, startMin, endMin, clientX, clientY) {
+    for (const col of dayCol.parentElement.querySelectorAll(".calendar-day-col")) {
+      col.classList.toggle("plan-draw-target", col === dayCol);
+    }
+    showPlanDrawReadout({ dateStr, startMin, endMin }, clientX, clientY);
+  }
+
+  function clearPlanPlacementFeedback(grid) {
+    grid?.querySelectorAll(".plan-draw-target").forEach(col => col.classList.remove("plan-draw-target"));
+    clearPlanDrawReadout();
+  }
+
   function startPlanRangeDraw(dayCol, dateStr, startClientX, startClientY) {
     vibrate(20);
     const startMin = planStartAtPointer(dayCol, startClientY);
     planDrawCtx = {
       dayCol,
       dateStr,
-      // Daily remains precisely the same. Weekly can move freely across
-      // all seven columns once the long press has actually been armed.
+      // Weekly can move freely across all seven columns once armed.
+      // Daily uses the same readout but cannot change the displayed date.
       columns: CAL_DAYS > 1 ? Array.from(dayCol.parentElement.querySelectorAll(".calendar-day-col")) : null,
       startClientX,
       startClientY,
@@ -4658,10 +4694,7 @@
       lastVibrateMin: startMin,
     };
     showDragPreview(dayCol, `${formatMinHM(startMin)}〜${formatMinHM(planDrawCtx.endMin)}`, startMin, PLAN_DEFAULT_MIN);
-    if (planDrawCtx.columns) {
-      dayCol.classList.add("plan-draw-target");
-      showPlanDrawReadout(planDrawCtx, startClientX, startClientY);
-    }
+    showPlanPlacementFeedback(dayCol, dateStr, startMin, planDrawCtx.endMin, startClientX, startClientY);
 
     document.addEventListener("pointermove", onPlanRangeDrawMove);
     document.addEventListener("pointerup", onPlanRangeDrawEnd);
@@ -4688,10 +4721,6 @@
     if (ctx.columns) {
       const col = planDrawColumnAtX(ctx.columns, e.clientX);
       dayChanged = col !== ctx.dayCol;
-      if (dayChanged) {
-        ctx.dayCol.classList.remove("plan-draw-target");
-        col.classList.add("plan-draw-target");
-      }
       ctx.dayCol = col;
       ctx.dateStr = col.dataset.date;
     }
@@ -4703,20 +4732,18 @@
       ctx.lastVibrateMin = startMin;
     }
     showDragPreview(ctx.dayCol, `${formatMinHM(startMin)}〜${formatMinHM(ctx.endMin)}`, startMin, PLAN_DEFAULT_MIN);
-    if (ctx.columns) showPlanDrawReadout(ctx, e.clientX, e.clientY);
+    showPlanPlacementFeedback(ctx.dayCol, ctx.dateStr, startMin, ctx.endMin, e.clientX, e.clientY);
   }
 
   function onPlanRangeDrawEnd(e) {
     if (!planDrawCtx) return;
-    const { dateStr, startMin, endMin, dayCol, columns } = planDrawCtx;
+    const { dateStr, startMin, endMin, dayCol } = planDrawCtx;
     document.removeEventListener("pointermove", onPlanRangeDrawMove);
     document.removeEventListener("pointerup", onPlanRangeDrawEnd);
     document.removeEventListener("pointercancel", onPlanRangeDrawEnd);
     clearDragPreview();
-    if (columns) {
-      dayCol.classList.remove("plan-draw-target");
-      clearPlanDrawReadout();
-    }
+    clearPlanPlacementFeedback(dayCol.parentElement);
+    dayCol.classList.remove("plan-draw-target");
     planDrawCtx = null;
     // A cancelled system gesture must not register an unintended plan.
     if (e.type === "pointercancel" || dayCol.isConnected === false) return;
@@ -4882,12 +4909,19 @@
   function startPlanDrag(e, block, dateStr, plan) {
     if (e.button !== undefined && e.button !== 0) return;
     e.stopPropagation();
+    if (planDragCtx) return;
+    if (calendarMomentumCancel) {
+      calendarMomentumCancel();
+      calendarMomentumCancel = null;
+    }
     planDragCtx = {
       block,
       dateStr,
       plan,
       duration: plan.endMin - plan.startMin,
       sourceCol: block.parentElement,
+      grid: block.parentElement.parentElement,
+      originalStyle: block.getAttribute("style"),
       startClientX: e.clientX,
       startClientY: e.clientY,
       startScrollTop: calendarWeekBody.scrollTop,
@@ -4907,7 +4941,15 @@
       if (!planDragCtx || planDragCtx.scrolling) return;
       planDragCtx.timer = null;
       planDragCtx.armed = true;
-      planDragCtx.block.classList.add("armed");
+      const ctx = planDragCtx;
+      if (!ctx.block.isConnected || ctx.grid !== calendarWeekGrid) {
+        onPlanDragEnd({ type: "pointercancel" });
+        return;
+      }
+      ctx.block.classList.add("armed", "plan-move-preview");
+      ctx.block.style.left = "1px";
+      ctx.block.style.width = "calc(100% - 2px)";
+      showPlanPlacementFeedback(ctx.sourceCol, ctx.dateStr, ctx.plan.startMin, ctx.plan.endMin, ctx.startClientX, ctx.startClientY);
       vibrate(15);
     }, PLAN_LONGPRESS_MS);
     document.addEventListener("pointermove", onPlanDragMove);
@@ -4918,6 +4960,10 @@
 
   function onPlanDragMove(e) {
     if (!planDragCtx) return;
+    if (!planDragCtx.block.isConnected || planDragCtx.grid !== calendarWeekGrid) {
+      onPlanDragEnd({ type: "pointercancel" });
+      return;
+    }
     const dx = e.clientX - planDragCtx.startClientX;
     const dy = e.clientY - planDragCtx.startClientY;
 
@@ -4958,7 +5004,7 @@
       planDragCtx.overDayUnscheduled = false;
       planDragCtx.overPriorityBox = false;
       planDragCtx.overThisWeekBox = false;
-      Array.from(calendarWeekGrid.children).forEach((c) => c.classList.remove("drop-target"));
+      clearPlanPlacementFeedback(planDragCtx.grid);
       Array.from(calendarUnscheduledRow.children).forEach((c) => c.classList.remove("drop-target"));
       calendarUnscheduledRow.classList.remove("drop-target");
       calendarPriorityBox.classList.remove("drop-target");
@@ -4974,7 +5020,7 @@
     if (overThisWeekBox) {
       planDragCtx.overDayUnscheduled = false;
       planDragCtx.overPriorityBox = false;
-      Array.from(calendarWeekGrid.children).forEach((c) => c.classList.remove("drop-target"));
+      clearPlanPlacementFeedback(planDragCtx.grid);
       Array.from(calendarUnscheduledRow.children).forEach((c) => c.classList.remove("drop-target"));
       calendarUnscheduledRow.classList.remove("drop-target");
       calendarPriorityBox.classList.remove("drop-target");
@@ -4992,7 +5038,7 @@
     planDragCtx.overPriorityBox = overPriorityBox;
     if (overPriorityBox) {
       planDragCtx.overDayUnscheduled = false;
-      Array.from(calendarWeekGrid.children).forEach((c) => c.classList.remove("drop-target"));
+      clearPlanPlacementFeedback(planDragCtx.grid);
       Array.from(calendarUnscheduledRow.children).forEach((c) => c.classList.remove("drop-target"));
       calendarUnscheduledRow.classList.remove("drop-target");
       return;
@@ -5024,7 +5070,7 @@
     }
     planDragCtx.overDayUnscheduled = overDayUnscheduled;
     if (overDayUnscheduled) {
-      Array.from(calendarWeekGrid.children).forEach((c) => c.classList.remove("drop-target"));
+      clearPlanPlacementFeedback(planDragCtx.grid);
       return;
     }
 
@@ -5035,7 +5081,7 @@
     // started on — only once the finger has deliberately strayed past it
     // do we even look at which column it's currently over (see
     // PLAN_DRAG_H_TOLERANCE above)
-    if (Math.abs(dx) <= PLAN_DRAG_H_TOLERANCE) {
+    if (e.clientY >= bodyRect.top && e.clientY <= bodyRect.bottom && Math.abs(dx) <= PLAN_DRAG_H_TOLERANCE) {
       targetCol = planDragCtx.sourceCol && planDragCtx.sourceCol.isConnected ? planDragCtx.sourceCol : null;
     } else if (e.clientY >= bodyRect.top && e.clientY <= bodyRect.bottom) {
       for (const col of cols) {
@@ -5052,10 +5098,10 @@
       }
     }
     if (!targetCol) {
-      cols.forEach((c) => c.classList.remove("drop-target"));
+      clearPlanPlacementFeedback(planDragCtx.grid);
+      planDragCtx.hoverDate = null;
       return;
     }
-    cols.forEach((c) => c.classList.toggle("drop-target", c === targetCol));
 
     // vertical position tracks the finger RELATIVE to where the long-press
     // started (not the finger's raw on-screen position), and is damped —
@@ -5083,28 +5129,46 @@
     // would-be start time is visible without waiting for the drop
     const timeEl = planDragCtx.block.querySelector(".cal-plan-time");
     if (timeEl) timeEl.textContent = formatMinHM(startMin);
+    showPlanPlacementFeedback(targetCol, planDragCtx.hoverDate, startMin, startMin + planDragCtx.duration, e.clientX, e.clientY);
   }
 
   function onPlanDragEnd(e) {
     if (!planDragCtx) return;
-    const { block, dateStr, plan, duration, moved, scrolling, timer, hoverDate, previewStartMin, overUnplannedBox, overDayUnscheduled, overPriorityBox, overThisWeekBox } = planDragCtx;
+    const ctx = planDragCtx;
+    const { block, dateStr, plan, duration, moved, scrolling, timer, hoverDate, previewStartMin, overUnplannedBox, overDayUnscheduled, overPriorityBox, overThisWeekBox } = ctx;
+    planDragCtx = null;
     if (timer) clearTimeout(timer);
     document.removeEventListener("pointermove", onPlanDragMove);
     document.removeEventListener("pointerup", onPlanDragEnd);
     document.removeEventListener("pointercancel", onPlanDragEnd);
-    block.classList.remove("dragging", "armed");
+    block.classList.remove("dragging", "armed", "plan-move-preview");
     calendarUnplannedBox.classList.remove("drop-target");
     calendarPriorityBox.classList.remove("drop-target");
     calendarThisWeekBox.classList.remove("drop-target");
-    Array.from(calendarWeekGrid.children).forEach((c) => c.classList.remove("drop-target"));
+    Array.from(ctx.grid.children).forEach((c) => c.classList.remove("drop-target"));
     Array.from(calendarUnscheduledRow.children).forEach((c) => c.classList.remove("drop-target"));
     calendarUnscheduledRow.classList.remove("drop-target");
-    planDragCtx = null;
+    clearPlanPlacementFeedback(ctx.grid);
 
-    if (scrolling) return; // was just scrolling the grid past this block
-
-    if (!moved) {
+    const cancelled = e.type === "pointercancel" || !block.isConnected || ctx.grid !== calendarWeekGrid;
+    if (cancelled || !moved) {
+      // Arming expands the block to the full column. Revert that temporary
+      // geometry whenever the gesture did not actually commit a move.
+      if (block.isConnected && ctx.sourceCol.isConnected) {
+        if (block.parentElement !== ctx.sourceCol) ctx.sourceCol.appendChild(block);
+        if (ctx.originalStyle !== null) block.setAttribute("style", ctx.originalStyle);
+        else block.removeAttribute("style");
+        const timeEl = block.querySelector(".cal-plan-time");
+        if (timeEl) timeEl.textContent = formatMinHM(plan.startMin);
+        if (block.classList.contains("smart-plan-block")) fitSmartPlanTitle(block);
+      }
+      if (cancelled || scrolling) return;
       onPlanBlockClick(e, dateStr, plan);
+      return;
+    }
+
+    if (!hoverDate && !overPriorityBox && !overDayUnscheduled && !overUnplannedBox && !overThisWeekBox) {
+      renderCalendar();
       return;
     }
 
@@ -9413,7 +9477,9 @@
 
   function renderCalendar() {
     clearLongPress(); // the grid is about to be torn down and rebuilt
-    if (CAL_DAYS !== 1) smartTitleLayoutObserver?.disconnect();
+    if (planDrawCtx) onPlanRangeDrawEnd({ type: "pointercancel" });
+    if (planDragCtx) onPlanDragEnd({ type: "pointercancel" });
+    smartTitleLayoutObserver?.disconnect();
     const start = parseDateStr(weekAnchor);
     const end = new Date(start);
     end.setDate(end.getDate() + CAL_DAYS - 1);
@@ -9456,8 +9522,8 @@
       d.setDate(start.getDate() + i);
       return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
     });
-    const smartWeekTitles = CAL_DAYS !== 1 && smartPlanTitles ? smartTitlesForWeek(dayDates) : null;
-    const useArrowPlans = CAL_DAYS !== 1 && weeklyArrowPlans;
+    const smartCalendarTitles = (CAL_DAYS === 1 ? dailySmartPlanTitles : smartPlanTitles) ? smartTitlesForWeek(dayDates) : null;
+    const useArrowPlans = CAL_DAYS === 1 ? dailyArrowPlans : weeklyArrowPlans;
     // The hour gutter is shared by the whole displayed date range. Show
     // period badges only when at least one visible day has its timetable on.
     // On the daily page this naturally means just the selected date.
@@ -9682,13 +9748,13 @@
             // 積む — 短いブロックでは自然にoverflow:hiddenで隠れる。
             const titleRow = document.createElement("div");
             titleRow.className = "cal-plan-block-title";
-            if (smartWeekTitles) {
+            if (smartCalendarTitles) {
               block.classList.add("smart-plan-block");
               // Accessible, exact original title; normal editing and dragging
               // still use the same plan object and pointer handler below.
               block.title = p.label;
               block.setAttribute("aria-label", p.label);
-              appendSmartPlanTitle(titleRow, smartWeekTitles.get(p) || smartTitleParts(p.label));
+              appendSmartPlanTitle(titleRow, smartCalendarTitles.get(p) || smartTitleParts(p.label));
             } else {
               titleRow.appendChild(document.createTextNode(p.label));
             }
@@ -9756,7 +9822,7 @@
       calendarWeekGrid.appendChild(dayCol);
     }
 
-    if (smartWeekTitles) {
+    if (smartCalendarTitles) {
       for (const block of calendarWeekGrid.querySelectorAll(".smart-plan-block")) {
         fitSmartPlanTitle(block);
         smartTitleLayoutObserver?.observe(block);
