@@ -1,7 +1,7 @@
 name: Singletask smart title verification
 on:
   push:
-    branches: [chatgpt/singletask-smart-titles, chatgpt/singletask-daily-plan-display, chatgpt/singletask-arrow-spacing]
+    branches: [chatgpt/singletask-smart-titles, chatgpt/singletask-daily-plan-display, chatgpt/singletask-arrow-spacing, chatgpt/singletask-weekly-title-density]
 permissions:
   contents: read
 concurrency:

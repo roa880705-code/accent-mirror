@@ -5083,3 +5083,28 @@ body.account-gated #printArea {
   overflow: hidden;
   pointer-events: auto;
 }
+
+
+/* Weekly smart titles prioritise legibility per character rather than the
+   daily headline size. The three levels remain distinct; reduce them only
+   when a measured title still does not fit. Keep the daily view unchanged. */
+#weeklyWeekGrid .smart-plan-title {
+  font-size: 0.30rem;
+  line-height: 1.06;
+}
+#weeklyWeekGrid .smart-plan-primary { font-size: 0.55rem; line-height: 1.04; }
+#weeklyWeekGrid .smart-plan-context { font-size: 0.40rem; line-height: 1.04; }
+#weeklyWeekGrid :is(.smart-plan-detail, .smart-plan-ellipsis, .smart-plan-title .cal-plan-time) {
+  font-size: 0.30rem;
+  line-height: 1.06;
+}
+#weeklyWeekGrid .smart-plan-title[data-smart-density="compact"] .smart-plan-primary { font-size: 0.49rem; }
+#weeklyWeekGrid .smart-plan-title[data-smart-density="compact"] .smart-plan-context { font-size: 0.37rem; }
+#weeklyWeekGrid .smart-plan-title[data-smart-density="dense"] .smart-plan-primary { font-size: 0.44rem; }
+#weeklyWeekGrid .smart-plan-title[data-smart-density="dense"] .smart-plan-context { font-size: 0.35rem; }
+
+/* A tiny but still independent start-time row leaves room for the title. */
+#weeklyWeekGrid .smart-plan-block .plan-arrow-label > .cal-plan-time { font-size: 0.34rem; }
+#weeklyWeekGrid .smart-plan-block .plan-arrow-label > .cal-plan-block-title {
+  max-height: calc(100% - 0.34rem);
+}

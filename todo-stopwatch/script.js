@@ -2146,6 +2146,9 @@
     const row = block.querySelector(".smart-plan-title");
     const model = row && smartTitleRuns.get(row);
     if (!model || row.clientWidth < 1 || block.clientHeight < 1) return;
+    // Reevaluate density when a resize grants the title more space.
+    delete row.dataset.smartDensity;
+    const weekly = !!block.closest("#weeklyWeekGrid");
     // Measure against the real space allocated to this label, not the
     // intrinsic line box. Some Japanese fonts paint a glyph one or two pixels
     // outside its nominal line height; comparing scrollHeight with the latter
@@ -2187,6 +2190,16 @@
     // Other text is more important than the optional start-time label.
     if (time) time.hidden = true;
     if (fits()) { finishFit(); return; }
+    // A weekly cell is only a few Japanese glyphs wide. Before discarding
+    // any characters, progressively reduce the three existing font levels.
+    // Daily is deliberately unchanged; only the weekly opt-in uses these
+    // compact profiles. Preserve the original title and run ordering.
+    if (weekly) {
+      for (const density of ["compact", "dense"]) {
+        row.dataset.smartDensity = density;
+        if (fits()) { finishFit(); return; }
+      }
+    }
     let low = 0, high = total - 1, best = 0;
     while (low <= high) {
       const mid = Math.floor((low + high) / 2);
@@ -9308,7 +9321,7 @@
   // Labels have independent vertical slots. Spread overlapping arrows across
   // the available width, but reserve reading space only where a rail really
   // crosses the label's vertical range.
-  function layoutArrowLabelSlots(laidOut, pixelForMinute, pixelsForDuration, daily = false) {
+  function layoutArrowLabelSlots(laidOut, pixelForMinute, pixelsForDuration, daily = false, compactWeeklyTitles = false) {
     const sorted = laidOut.slice().sort((a, b) => a.seg.ref.startMin - b.seg.ref.startMin ||
       a.col - b.col || b.seg.ref.endMin - a.seg.ref.endMin);
     const labels = new Map();
@@ -9333,7 +9346,11 @@
       const start = pixelForMinute(plan.startMin);
       const top = Math.max(start, lastBottom);
       const nextStart = i + 1 < sorted.length ? pixelForMinute(sorted[i + 1].seg.ref.startMin) : Infinity;
-      const desired = Math.max(minLabelHeight, Math.min(88, pixelsForDuration(plan.endMin - plan.startMin)));
+      // In a sparse weekly timeline, a longer label may use otherwise
+      // empty space below a short arrow. Never push the next label just
+      // to obtain this extra height, and leave short names as they were.
+      const titleRoom = compactWeeklyTitles && !daily && Array.from(plan.label || "").length >= 6 ? 36 : minLabelHeight;
+      const desired = Math.max(titleRoom, Math.min(88, pixelsForDuration(plan.endMin - plan.startMin)));
       const height = Math.max(minLabelHeight, Math.min(desired, nextStart - top - 1));
       const offset = Math.max(0, top - start);
       const position = railPosition(entry);
@@ -9682,7 +9699,7 @@
             ref: p,
           })), useArrowPlans
         );
-        const arrowSlots = useArrowPlans ? layoutArrowLabelSlots(plannedLayout, dayMinToPx, minToPx, CAL_DAYS === 1) : null;
+        const arrowSlots = useArrowPlans ? layoutArrowLabelSlots(plannedLayout, dayMinToPx, minToPx, CAL_DAYS === 1, !!smartCalendarTitles) : null;
         plannedLayout.forEach(({ seg, col, colCount }) => {
             const p = seg.ref;
             const hasBuffer = (p.beforeBufferMin || 0) > 0 || (p.afterBufferMin || 0) > 0;
