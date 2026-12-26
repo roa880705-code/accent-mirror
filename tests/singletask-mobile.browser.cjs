@@ -1400,7 +1400,7 @@ async function verifyWeeklyWeekendVisibility(engine,width,touch=true){
     assert.deepEqual(await readData(),before);
     // A weekend stays accessible on the daily page, independently of the
     // screen-only five-day preference (use a future Saturday to jump there).
-    await click(headers.nth(5));
+    await click(headers.nth(5).locator('.cdh-date'));
     await page.locator('.tab-daily.active').waitFor();
     assert.equal(await page.locator('#calendarWeekGrid .calendar-day-col').getAttribute('data-date'),dates[5]);
     assert.equal(await page.locator('#calendarWeekGrid .cal-plan-block-title').filter({hasText:'予定5'}).count(),1);
