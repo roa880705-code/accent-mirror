@@ -4901,7 +4901,9 @@ body.account-gated #printArea {
   white-space: normal;
   overflow: hidden;
   overflow-wrap: anywhere;
-  word-break: normal;
+  /* Fill the narrow remainder of a line with the next smaller character,
+     rather than moving a whole run of smaller characters to the next line. */
+  word-break: break-all;
   /* Small strut: a line containing only small characters is genuinely small. */
   font-size: 0.31rem;
   line-height: 1.10;
@@ -4936,7 +4938,7 @@ body.account-gated #printArea {
 #weeklyWeekGrid .smart-plan-title .cal-plan-time { display: none; }
 #weeklyWeekGrid .smart-plan-title [hidden] { display: none !important; }
 #weeklyWeekGrid .smart-plan-block.has-children .smart-plan-title { padding-right: 14px; }
-@container smart-plan (max-width: 27px) {
+@container smart-plan (max-width: 34px) {
   #weeklyWeekGrid .smart-plan-primary { font-size: 0.60rem; }
 }
 @container smart-plan (min-height: 112px) {

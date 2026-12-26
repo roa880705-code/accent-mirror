@@ -1540,6 +1540,7 @@ test('weekly finger gesture keeps the readout visible at both edges on a narrow 
 });
 
 test('smart weekly titles emphasize contrasts, fit variable plan sizes, preserve originals and persist an opt-in', async () => {
+  let mixedLineCount=0;
   for (const width of [320,390,430]) {
     const {page,context,errors}=await open(width,844,true,'light',[]);
     try {
@@ -1596,12 +1597,21 @@ test('smart weekly titles emphasize contrasts, fit variable plan sizes, preserve
       assert.equal(await page.locator('#weeklyWeekGrid img').count(),0);
       const stats=await long.evaluate(e=>{
         const a=e.querySelector('.smart-plan-primary'), b=e.querySelector('.smart-plan-context');
-        const ar=a.getClientRects()[0], br=b.getClientRects()[0], row=a.parentElement;
+        const row=a.parentElement;
+        // Compare individual glyphs at the size boundary: the whole inline
+        // span can have multiple rects when wrapped in a very narrow column.
+        const last=document.createRange(), first=document.createRange();
+        last.setStart(a.firstChild,a.firstChild.length-1);last.setEnd(a.firstChild,a.firstChild.length);
+        first.setStart(b.firstChild,0);first.setEnd(b.firstChild,1);
+        const ar=last.getBoundingClientRect(), br=first.getBoundingClientRect();
         return {primary:parseFloat(getComputedStyle(a).fontSize),context:parseFloat(getComputedStyle(b).fontSize),contextDisplay:getComputedStyle(b).display,
-          sameLine:!!ar&&!!br&&br.left>=ar.right-1&&br.top<ar.bottom&&br.bottom>ar.top,
+          sameLine:br.left>=ar.right-1&&br.top<ar.bottom&&br.bottom>ar.top,
+          canShareLine:row.getBoundingClientRect().right-ar.right>=br.width+2,
           fits:row.scrollHeight<=row.clientHeight&&row.scrollWidth<=row.clientWidth};
       });
-      assert(stats.primary>stats.context && stats.contextDisplay==='inline' && stats.sameLine && stats.fits,JSON.stringify(stats));
+      assert(stats.primary>stats.context && stats.contextDisplay==='inline' && stats.fits,JSON.stringify({width,...stats}));
+      assert(!stats.canShareLine || stats.sameLine,JSON.stringify({width,...stats}));
+      if(stats.sameLine) mixedLineCount++;
       const three=await recipient.evaluate(e=>{
         const sizes=['.smart-plan-primary','.smart-plan-context','.smart-plan-detail'].map(s=>parseFloat(getComputedStyle(e.querySelector(s)).fontSize));
         const visible=['.smart-plan-primary','.smart-plan-context','.smart-plan-detail'].every(s=>getComputedStyle(e.querySelector(s)).display!=='none');
@@ -1628,6 +1638,7 @@ test('smart weekly titles emphasize contrasts, fit variable plan sizes, preserve
       assert.deepEqual(errors,[]);
     } finally {await context.close();}
   }
+  assert(mixedLineCount>0,'different font sizes must share a line when space permits');
 });
 
 test('weekly arrow mode keeps accurate durations and gives overlapping labels a common reading area', async () => {
