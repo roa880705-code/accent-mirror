@@ -372,8 +372,17 @@
               <div class="briefing-memo-frame">
                 <textarea id="briefingMemoInput" class="briefing-memo-input" placeholder="短いメモ" aria-label="短いメモ" maxlength="200"></textarea>
               </div>
-              <div class="daily-notes-frame">
-                <textarea id="dailyNotesInput" class="daily-notes-input" placeholder="日次メモ" aria-label="日次メモ"></textarea>
+              <div class="daily-memo-section">
+                <div class="daily-memo-tabs" role="tablist" aria-label="メモの種類">
+                  <button type="button" id="dailyNotesTab" role="tab" aria-selected="true" aria-controls="dailyNotesPanel">日次メモ</button>
+                  <button type="button" id="fixedMemoTab" role="tab" aria-selected="false" aria-controls="fixedMemoPanel" tabindex="-1">固定メモ</button>
+                </div>
+                <div class="daily-notes-frame" id="dailyNotesPanel" role="tabpanel" aria-labelledby="dailyNotesTab">
+                  <textarea id="dailyNotesInput" class="daily-notes-input" placeholder="日次メモ" aria-label="日次メモ"></textarea>
+                </div>
+                <div class="daily-notes-frame" id="fixedMemoPanel" role="tabpanel" aria-labelledby="fixedMemoTab" hidden>
+                  <textarea id="fixedMemoInput" class="daily-notes-input fixed-memo-input" placeholder="固定メモ" aria-label="固定メモ"></textarea>
+                </div>
               </div>
             </div>
           </div>

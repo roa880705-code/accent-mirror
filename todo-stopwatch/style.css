@@ -2144,6 +2144,42 @@ body {
    .calendar-week-body の基本ルール(flex:1)でその列の残り高さいっぱいに
    伸びる — メモ欄との横並びの綱引きはもう無いので、幅の上書きは不要。 */
 
+.daily-memo-section {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.daily-memo-tabs {
+  display: flex;
+  flex: none;
+  gap: 3px;
+  padding: 0 3px;
+}
+.daily-memo-tabs button {
+  flex: 1;
+  min-width: 0;
+  min-height: 28px;
+  padding: 3px 0;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid var(--panel-line);
+  border-radius: 6px 6px 0 0;
+  color: var(--muted);
+  background: var(--panel);
+  cursor: pointer;
+}
+.daily-memo-tabs button[aria-selected="true"] {
+  color: var(--ink);
+  border-color: var(--accent);
+  box-shadow: inset 0 -2px var(--accent);
+}
+.daily-notes-frame[hidden] { display: none; }
+
 .daily-notes-frame {
   flex: 1;
   min-height: 0;
@@ -4930,13 +4966,17 @@ body.account-gated #printArea {
   background-color: var(--timeline-paper);
   border-color: var(--timeline-rule);
 }
-:root[data-planner-timeline="paper"] .daily-notes-input {
+.fixed-memo-input {
+  --memo-grid-line: var(--panel-line);
   background-image:
-    linear-gradient(to right, var(--timeline-half-rule) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--timeline-half-rule) 1px, transparent 1px);
+    linear-gradient(to right, var(--memo-grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--memo-grid-line) 1px, transparent 1px);
   background-size: 1.3em 1.3em;
   background-position: 10px 5px;
   background-attachment: local;
+}
+:root[data-planner-timeline="paper"] .fixed-memo-input {
+  --memo-grid-line: var(--timeline-half-rule);
 }
 
 /* Smart calendar titles: only when the optional device preference is enabled.
