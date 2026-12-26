@@ -40,6 +40,10 @@
   const DAY_TITLES_KEY = "todoStopwatch:dayTitles:v1";
   const BRIEFING_MEMO_KEY = "todoStopwatch:briefingMemo:v1";
   const DAILY_NOTES_KEY = "todoStopwatch:dailyNotes:v1";
+  // Reserved non-date entry: the existing memo map already merges each
+  // entry independently, and account backups already include the entire map.
+  const FIXED_MEMO_ENTRY = "__fixedMemo";
+  const DAILY_MEMO_TAB_KEY = "todoStopwatch:dailyMemoTab:v1";
   const PRIORITY_TASKS_KEY = "todoStopwatch:priorityTasks:v1";
   // 曜日ごとの時間割データ(科目名)自体は他の実データと同じく端末間で
   // 同期する。表示のオン/オフ(ウィークリー/デイリーのボタン)は端末
@@ -1055,6 +1059,9 @@
   const dailyThisWeekDrilldownListEl = document.getElementById("calendarThisWeekDrilldownList");
   const briefingMemoInput = document.getElementById("briefingMemoInput");
   const dailyNotesInput = document.getElementById("dailyNotesInput");
+  const fixedMemoInput = document.getElementById("fixedMemoInput");
+  const dailyMemoTabs = [document.getElementById("dailyNotesTab"), document.getElementById("fixedMemoTab")];
+  const dailyMemoPanels = [document.getElementById("dailyNotesPanel"), document.getElementById("fixedMemoPanel")];
   const weeklyWeekLabelEl = document.getElementById("weeklyWeekLabel");
   const weeklyWeekHeaderEl = document.getElementById("weeklyWeekHeader");
   const weeklyWeekBodyEl = document.getElementById("weeklyWeekBody");
@@ -1367,25 +1374,62 @@
     saveDailyNotes();
   });
 
+  fixedMemoInput.addEventListener("input", () => {
+    const value = fixedMemoInput.value;
+    if (value) dailyNotes[FIXED_MEMO_ENTRY] = value;
+    else delete dailyNotes[FIXED_MEMO_ENTRY];
+    saveDailyNotes();
+  });
+
+  // A device preference only; switching days never changes this tab.
+  function selectDailyMemoTab(index, remember = true) {
+    dailyMemoTabs.forEach((tab, i) => {
+      tab.setAttribute("aria-selected", String(i === index));
+      tab.tabIndex = i === index ? 0 : -1;
+      dailyMemoPanels[i].hidden = i !== index;
+    });
+    if (remember) {
+      try { localStorage.setItem(DAILY_MEMO_TAB_KEY, index === 1 ? "fixed" : "daily"); } catch {}
+    }
+  }
+  let initialMemoTab = 0;
+  try { initialMemoTab = localStorage.getItem(DAILY_MEMO_TAB_KEY) === "fixed" ? 1 : 0; } catch {}
+  selectDailyMemoTab(initialMemoTab, false);
+  dailyMemoTabs.forEach((tab, i) => {
+    tab.addEventListener("click", () => selectDailyMemoTab(i));
+    tab.addEventListener("keydown", event => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const next = event.key === "Home" ? 0 : event.key === "End" ? 1 : 1 - i;
+      selectDailyMemoTab(next);
+      dailyMemoTabs[next].focus();
+    });
+  });
+
   // Live memo reconciliation: update only these fields, never redraw the
   // calendar or replace an unfinished Japanese IME conversion.
   const memoInputs = {
-    "briefingMemo:v1": briefingMemoInput,
-    "dailyNotes:v1": dailyNotesInput,
+    "briefingMemo:v1": [{ input: briefingMemoInput, entry: () => weekAnchor }],
+    "dailyNotes:v1": [
+      { input: dailyNotesInput, entry: () => weekAnchor },
+      { input: fixedMemoInput, entry: () => FIXED_MEMO_ENTRY },
+    ],
   };
   const composingMemos = new Set();
-  for (const [key, input] of Object.entries(memoInputs)) {
-    input.addEventListener("compositionstart", () => composingMemos.add(key));
-    input.addEventListener("compositionend", () => {
-      composingMemos.delete(key);
-      // Some browsers commit the final conversion before compositionend.
-      input.dispatchEvent(new Event("input"));
-    });
-    input.addEventListener("blur", () => composingMemos.delete(key));
+  for (const fields of Object.values(memoInputs)) {
+    for (const { input } of fields) {
+      input.addEventListener("compositionstart", () => composingMemos.add(input));
+      input.addEventListener("compositionend", () => {
+        composingMemos.delete(input);
+        // Some browsers commit the final conversion before compositionend.
+        input.dispatchEvent(new Event("input"));
+      });
+      input.addEventListener("blur", () => composingMemos.delete(input));
+    }
   }
   window.AppSync?.registerMemoView({
     visible: () => !!document.querySelector(".tab-daily.active"),
-    composing: key => composingMemos.has(key),
+    composing: key => !!memoInputs[key]?.some(({ input }) => composingMemos.has(input)),
     apply(key, value, patchesForText) {
       // Replace the in-memory map too, so a later edit to another date
       // cannot accidentally overwrite newly received text.
@@ -1393,14 +1437,16 @@
       else if (key === "dailyNotes:v1") dailyNotes = value;
       else return;
       if (!document.querySelector(".tab-daily.active")) return;
-      const input = memoInputs[key], next = value[weekAnchor] || "";
-      if (input.value === next) return;
-      const scrollTop = input.scrollTop, scrollLeft = input.scrollLeft;
-      for (const patch of patchesForText(input.value, next)) {
-        input.setRangeText(patch.text, patch.start, patch.end, "preserve");
+      for (const { input, entry } of memoInputs[key]) {
+        const next = value[entry()] || "";
+        if (input.value === next) continue;
+        const scrollTop = input.scrollTop, scrollLeft = input.scrollLeft;
+        for (const patch of patchesForText(input.value, next)) {
+          input.setRangeText(patch.text, patch.start, patch.end, "preserve");
+        }
+        input.scrollTop = scrollTop;
+        input.scrollLeft = scrollLeft;
       }
-      input.scrollTop = scrollTop;
-      input.scrollLeft = scrollLeft;
     },
   });
 
@@ -2661,7 +2707,7 @@
     "someday:v1": "いつか",
     "dayTitles:v1": "日付タイトル",
     "briefingMemo:v1": "ブリーフィングメモ",
-    "dailyNotes:v1": "メモ",
+    "dailyNotes:v1": "日次メモ・固定メモ",
     "priorityTasks:v1": "最優先タスク(旧形式)",
     "timetable:v1": "時間割",
     "periodSettings:v1": "時限設定",
@@ -9725,6 +9771,14 @@
       calendarWeekLabel.textContent = `${start.getMonth() + 1}/${start.getDate()}(${WEEKDAYS[start.getDay()]})`;
       briefingMemoInput.value = briefingMemos[weekAnchor] || "";
       dailyNotesInput.value = dailyNotes[weekAnchor] || "";
+      // Fixed notes are the same document on every day. Preserve caret and
+      // scroll position across date navigation and ordinary calendar redraws.
+      const fixedMemo = dailyNotes[FIXED_MEMO_ENTRY] || "";
+      if (fixedMemoInput.value !== fixedMemo) {
+        fixedMemoInput.value = fixedMemo;
+        fixedMemoInput.scrollTop = 0;
+        fixedMemoInput.setSelectionRange(0, 0);
+      }
       // Setting .value moves the cursor to the end but leaves scrollTop
       // wherever it last was (browsers don't reset it just because the value
       // changed) — so revisiting a day whose memo overflows the box showed

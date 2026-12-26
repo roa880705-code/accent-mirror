@@ -1355,7 +1355,8 @@ test('paper timeline uses a clock-aligned half-hour grid and reversible local pr
         assert.equal(grid.repeat,'repeat-y');
       };
       await checkGrid('daily','#calendarHours','#calendarWeekGrid');
-      assert.notEqual(await page.locator('#dailyNotesInput').evaluate(el=>getComputedStyle(el).backgroundImage),'none');
+      assert.equal(await page.locator('#dailyNotesInput').evaluate(el=>getComputedStyle(el).backgroundImage),'none');
+      assert.notEqual(await page.locator('#fixedMemoInput').evaluate(el=>getComputedStyle(el).backgroundImage),'none');
       await checkGrid('weekly','#weeklyHours','#weeklyWeekGrid');
       assert.equal(await page.locator('#weeklyWeekGrid .calendar-day-col').count(),7);
 
@@ -1369,6 +1370,7 @@ test('paper timeline uses a clock-aligned half-hour grid and reversible local pr
       assert.equal(await page.locator('#calendarHours .cal-hour-label').first().innerText(),'8:00');
       assert.equal(await page.locator('#calendarWeekGrid').evaluate(el=>getComputedStyle(el).backgroundSize),'100% 40px, 100% 960px');
       assert.equal(await page.locator('#dailyNotesInput').evaluate(el=>getComputedStyle(el).backgroundImage),'none');
+      assert.notEqual(await page.locator('#fixedMemoInput').evaluate(el=>getComputedStyle(el).backgroundImage),'none');
       assert.equal(await page.evaluate(key=>window.AppDataStorage.getItem(key),storageKey),rangeBefore);
       await page.reload();
       await page.locator('.tab-daily.active').waitFor();
@@ -1401,7 +1403,7 @@ async function verifyCompactDailyMemo(engine,width,touch=true){
     const initial=await stats();
     assert(initial.equalBounds&&initial.interactive&&initial.width>70&&initial.height>100,JSON.stringify(initial));
     assert.equal(initial.font,16);
-    assert(Math.abs(initial.visualFont-12)<0.15&&Math.abs(initial.visualGrid-15.6)<0.2&&Math.abs(initial.sy-0.75)<0.01,JSON.stringify(initial));
+    assert(Math.abs(initial.visualFont-12)<0.15&&Math.abs(initial.sy-0.75)<0.01,JSON.stringify(initial));
     const shortInitial=await stats(short);
     assert(shortInitial.equalBounds&&shortInitial.interactive&&Math.abs(shortInitial.height-62)<0.5,JSON.stringify(shortInitial));
     assert.equal(shortInitial.font,16);
@@ -1439,6 +1441,44 @@ async function verifyCompactDailyMemo(engine,width,touch=true){
     assert.equal(await short.inputValue(),shortContent);
     assert.equal(await memo.evaluate(e=>e.scrollTop),0);
     assert.equal(await short.evaluate(e=>e.scrollTop),0);
+    // The original daily note now has plain paper; the permanent memo retains
+    // the same effective font, touch surface and grid as the old editor.
+    const fixed=page.locator('#fixedMemoInput');
+    const click=async selector=>touch?page.locator(selector).tap():page.locator(selector).click();
+    assert.equal(await memo.evaluate(e=>getComputedStyle(e).backgroundImage),'none');
+    assert.equal(await fixed.isVisible(),false);
+    await click('#fixedMemoTab');
+    assert.equal(await memo.isVisible(),false);
+    assert.equal(await page.locator('#fixedMemoTab').getAttribute('aria-selected'),'true');
+    const fixedInitial=await stats(fixed);
+    assert(fixedInitial.equalBounds&&fixedInitial.interactive&&fixedInitial.width>70&&fixedInitial.height>100,JSON.stringify(fixedInitial));
+    assert.equal(fixedInitial.font,16);
+    assert(Math.abs(fixedInitial.visualFont-12)<0.15&&Math.abs(fixedInitial.visualGrid-15.6)<0.2&&Math.abs(fixedInitial.sy-0.75)<0.01,JSON.stringify(fixedInitial));
+    assert.notEqual(await fixed.evaluate(e=>getComputedStyle(e).backgroundImage),'none');
+    const fixedPoint={x:fixedInitial.x+fixedInitial.width-8,y:fixedInitial.y+fixedInitial.height-8};
+    if(touch)await page.touchscreen.tap(fixedPoint.x,fixedPoint.y);else await page.mouse.click(fixedPoint.x,fixedPoint.y);
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'fixedMemoInput');
+    assert.equal((await stats(fixed)).scale,fixedInitial.scale);
+    await fixed.fill('共通の覚え書き');
+    await click('#calendarNextBtn');
+    assert.equal(await fixed.inputValue(),'共通の覚え書き');
+    assert.equal(await fixed.isVisible(),true);
+    await click('#dailyNotesTab');
+    assert.equal(await memo.inputValue(),'');
+    await memo.fill('翌日の記録');
+    await click('#calendarPrevBtn');
+    assert.equal(await memo.inputValue(),content);
+    await click('#fixedMemoTab');
+    assert.equal(await fixed.inputValue(),'共通の覚え書き');
+    await page.reload();
+    await page.locator('.tab-daily.active').waitFor();
+    assert.equal(await fixed.isVisible(),true);
+    assert.equal(await fixed.inputValue(),'共通の覚え書き');
+    assert.equal(await memo.inputValue(),content);
+    assert.equal(await short.inputValue(),shortContent);
+    await fixed.fill('');
+    assert.equal(await page.evaluate(day=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:dailyNotes:v1'))[day],daily),content);
+    assert.equal(await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:dailyNotes:v1')).__fixedMemo),undefined);
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 }
@@ -2456,7 +2496,7 @@ test('weekly smart titles display substantially more characters in short arrows 
   }
 });
 
-test('two signed-in mobile browsers edit the same live memos without reload, preserve IME and cursor, and sync deletion', {timeout:90000}, async()=>{
+test('two signed-in mobile browsers edit the same live memos without reload, preserve IME and cursor, and sync deletion', {timeout:120000}, async()=>{
   const cloud=createReleaseCloud(),ca={user:'fixture-a'},cb={user:'fixture-a'};
   const a=await openReleaseBrowser(cloud,ca,390,740);
   let b;
@@ -2505,6 +2545,22 @@ test('two signed-in mobile browsers edit the same live memos without reload, pre
     await qn.fill('新しいメモ');
     await p.waitForFunction(()=>document.getElementById('dailyNotesInput').value==='新しいメモ');
     assert.deepEqual(cloud.rows('fixture-a').get(NOTE).value,{[day]:'新しいメモ'});
+    // Editing two different memo tabs on two devices must combine entries,
+    // and an update to a hidden field is ready when its tab is opened.
+    await p.locator('#fixedMemoTab').tap();
+    await p.locator('#fixedMemoInput').fill('共通の情報');
+    await qn.fill('日別の更新');
+    await fixtureEventually(()=>cloud.rows('fixture-a').get(NOTE)?.value?.__fixedMemo==='共通の情報'&&cloud.rows('fixture-a').get(NOTE)?.value?.[day]==='日別の更新','daily and fixed entries did not merge');
+    await q.waitForFunction(()=>document.getElementById('fixedMemoInput').value==='共通の情報');
+    await q.locator('#fixedMemoTab').tap();
+    assert.equal(await q.locator('#fixedMemoInput').inputValue(),'共通の情報');
+    await q.locator('#calendarNextBtn').tap();
+    assert.equal(await q.locator('#fixedMemoInput').inputValue(),'共通の情報');
+    await q.locator('#fixedMemoInput').fill('共通の情報・追記');
+    await p.waitForFunction(()=>document.getElementById('fixedMemoInput').value==='共通の情報・追記');
+    await q.locator('#fixedMemoInput').fill('');
+    await p.waitForFunction(()=>document.getElementById('fixedMemoInput').value==='');
+    assert.deepEqual(cloud.rows('fixture-a').get(NOTE).value,{[day]:'日別の更新'});
     for(const page of [p,q]){
       assert.equal(await page.evaluate(()=>window.fixtureMemoDocument),'no-reload');
       assert.equal(await page.evaluate(()=>window.AppSync.conflictArchive()),null);
