@@ -128,6 +128,9 @@
   let scopeUserId = null;
   let scopeMismatch = false;
   let viewActivated = false;
+  // The main document owns live planner objects after boot. Never write a
+  // remote value underneath it without synchronously updating those objects.
+  let liveView = null;
   let gateVisible = false;
   let accountReloadQueued = false;
 
@@ -556,6 +559,7 @@
         return false;
       }
       const isMergeable = MERGEABLE_TEXT_KEYS.includes(syncKey);
+      let mergedForLocal = false;
       // pushする前に、サーバー側に既にこのpush(editedAtSnapshot時点の
       // 編集)より新しい内容が無いか確認する。タブがスリープ/バックグラウ
       // ンドで長時間止まっていた場合など、起きた時点で(スリープ前の)
@@ -585,34 +589,25 @@
         const merged = mergeTextObjects(value, existing.value);
         if (JSON.stringify(merged) !== JSON.stringify(value)) {
           value = merged;
-          const localKey = LOCAL_KEY_MAP[syncKey];
-          if (localKey) {
-            const json = JSON.stringify(value);
-            profileStorage.setItem(localKey, json);
-            lastMarkedJson[syncKey] = json;
-          }
+          // Do not overwrite storage before the async cloud write succeeds.
+          // A newer local edit may arrive, or the editor may still be open.
+          mergedForLocal = true;
         }
       } else if (existing && (editedAtSnapshot == null || (loadMeta()[syncKey] || {}).conflictPending || new Date(existing.updated_at).getTime() > editedAtSnapshot)) {
-        // サーバー側の方が新しい — この古い内容では上書きせず、
-        // 代わりにサーバー側を取り込んで諦める(次のリロードで反映)。
-        const localKey = LOCAL_KEY_MAP[syncKey];
-        if (localKey) {
-          if (canonicalJson(value) !== canonicalJson(existing.value)) {
-            preserveConflict(userId, syncKey, value, editedAtSnapshot, existing.updated_at);
-          }
-          // A retry may arrive while the user is typing in an unrelated
-          // task or note. Do not replace data and reload under their input.
-          if (isUserTyping() && Date.now() >= BOOT_APPLY_DEADLINE) {
-            markConflict(syncKey);
-            return false;
-          }
-          const json = JSON.stringify(existing.value);
-          profileStorage.setItem(localKey, json);
-          lastMarkedJson[syncKey] = json;
+        // Preserve the losing edit before accepting the newer cloud value.
+        // An identical value needs only acknowledgement, not a UI refresh.
+        const differs = canonicalJson(value) !== canonicalJson(existing.value);
+        if (differs) preserveConflict(userId, syncKey, value, editedAtSnapshot, existing.updated_at);
+        if (differs && !canApplyRemote()) {
+          markConflict(syncKey);
+          return false;
         }
-        markSynced(syncKey, editedAtSnapshot);
+        if (differs) {
+          acceptRemoteValues({ [syncKey]: { value: existing.value, editedAt: editedAtSnapshot } });
+        } else {
+          markSynced(syncKey, editedAtSnapshot);
+        }
         log("push superseded by newer server value for", syncKey, "— adopted server value");
-        location.reload();
         return true;
       }
       // supabase-js resolves this even on a server-side rejection (e.g. an
@@ -661,6 +656,12 @@
       }
       if (!accountMatchesScope() || session.user.id !== userId) return false;
       markSynced(syncKey, editedAtSnapshot);
+      // A merged note is now on the server. Update the UI only if no newer
+      // edit arrived and the view is idle; otherwise the next pull takes it.
+      if (mergedForLocal && !hasUnsyncedLocalEdit(syncKey) &&
+          !Object.prototype.hasOwnProperty.call(pending, syncKey) && canApplyRemote()) {
+        acceptRemoteValues({ [syncKey]: { value, editedAt: editedAtSnapshot } });
+      }
       return true;
     } catch (err) {
       log("push failed for", syncKey, err);
@@ -966,84 +967,138 @@
   }
   function recordEdit() { if (USAGE_STATS_ENABLED) recordUsage(true); }
 
-  // 入力中(INPUT/TEXTAREA/contentEditableにフォーカスがある)場合は、たとえ
-  // 他端末からの更新を検知しても今リロードすると入力中の内容が消えてしまう
-  // ため、このtickではリロードを見送り次回に回す。
   function isUserTyping() {
     const el = document.activeElement;
     if (!el) return false;
     const tag = el.tagName;
-    return tag === "INPUT" || tag === "TEXTAREA" || !!el.isContentEditable;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !!el.isContentEditable;
   }
 
-  // 「重い」完全リアルタイム同期(Supabase Realtimeでの購読・差分マージ)
-  // までは実装せず、軽量な「一定間隔+タブ復帰時にバックグラウンドで
-  // クラウド側を覗きに行き、変化があれば(サインイン直後と同じ)
-  // initialSync()+リロードで丸ごと反映する」方式。既存のinitialSync()の
-  // 「未pushのローカル編集があるキーは触らない」判定をそのまま流用する
-  // ため、他端末の更新を取りこぼさずに済み、かつ自分がまさに編集中の
-  // データを誤って上書きすることもない。
+  function canApplyRemote() {
+    if (!accountMatchesScope() || restorePausesWrites() || isUserTyping()) return false;
+    // The view can be activated just before its handlers are registered.
+    return liveView ? liveView.canApply() : !viewActivated;
+  }
+
+  // One synchronous transaction: storage, sync metadata, and live objects.
+  // No await between these operations (the one-second save tick must never
+  // see new storage with old memory). Keep the existing boot/retry path for
+  // uninitialized documents; account changes always use the security gate.
+  function acceptRemoteValues(entries) {
+    const keys = Object.keys(entries);
+    if (!keys.length) return;
+    if (!canApplyRemote()) throw new Error("Remote application deferred");
+    const previous = new Map();
+    try {
+      for (const key of keys) {
+        const localKey = LOCAL_KEY_MAP[key];
+        previous.set(localKey, profileStorage.getItem(localKey));
+        profileStorage.setItem(localKey, JSON.stringify(entries[key].value));
+      }
+    } catch (err) {
+      for (const [localKey, raw] of previous) {
+        if (raw === null) profileStorage.removeItem(localKey);
+        else profileStorage.setItem(localKey, raw);
+      }
+      throw err;
+    }
+    for (const key of keys) {
+      const entry = entries[key];
+      markSynced(key, entry.editedAt);
+      lastMarkedJson[key] = JSON.stringify(entry.value);
+      if (entry.sendMerged) {
+        markEdited(key);
+        pending[key] = entry.value;
+        schedulePush(key);
+      }
+    }
+    if (liveView) liveView.apply(keys);
+    else if (Date.now() >= BOOT_APPLY_DEADLINE) location.reload();
+  }
+
   const BACKGROUND_SYNC_CHECK_MS = 45000;
   let backgroundCheckInFlight = false;
+  let deferredCheckTimer = null;
 
-  // pull結果とlocalStorageを比較し、(このタブ未pushの編集があるキーを
-  // 除いて)実際に食い違いがあるかどうかを返す。
-  async function remoteDiffersFromLocal() {
-    const remote = await pullAll();
-    let changed = false;
-    Object.entries(LOCAL_KEY_MAP).forEach(([syncKey, localKey]) => {
-      if (changed) return;
-      if (!Object.prototype.hasOwnProperty.call(remote, syncKey)) return;
-      if (hasUnsyncedLocalEdit(syncKey)) return; // このタブでの未push編集を優先
+  function deferRemoteCheck() {
+    if (!liveView || deferredCheckTimer !== null || !accountMatchesScope()) return;
+    // While editing, wait locally; don't poll the server every second.
+    deferredCheckTimer = setTimeout(() => {
+      deferredCheckTimer = null;
+      if (!accountMatchesScope()) return;
+      if (!canApplyRemote() || backgroundCheckInFlight || syncInFlight) deferRemoteCheck();
+      else checkForRemoteUpdates();
+    }, 1200);
+  }
+
+  function localRevisionSnapshot() {
+    const meta = loadMeta();
+    return Object.fromEntries(Object.entries(LOCAL_KEY_MAP).map(([key, localKey]) =>
+      [key, [meta[key]?.editedAt, lastMarkedJson[key], profileStorage.getItem(localKey)]]));
+  }
+
+  function remoteChanges(remote, beforeRead) {
+    const entries = {};
+    const meta = loadMeta();
+    for (const [syncKey, localKey] of Object.entries(LOCAL_KEY_MAP)) {
+      if (!Object.prototype.hasOwnProperty.call(remote, syncKey)) continue;
+      if (hasUnsyncedLocalEdit(syncKey) || Object.hasOwn(pending, syncKey) ||
+          Object.hasOwn(inFlightPushes, syncKey)) continue;
       const raw = profileStorage.getItem(localKey);
-      if (raw === null) { changed = true; return; }
-      try {
-        if (canonicalJson(remote[syncKey]) !== canonicalJson(JSON.parse(raw))) changed = true;
-      } catch {
-        changed = true;
-      }
-    });
-    return changed;
+      const revision = beforeRead[syncKey];
+      // A completed local send may no longer have a pending flag when a
+      // slow read returns. Do not apply that potentially stale response.
+      if (revision[0] !== meta[syncKey]?.editedAt || revision[1] !== lastMarkedJson[syncKey] ||
+          revision[2] !== raw) continue;
+      let local;
+      try { local = raw === null ? undefined : JSON.parse(raw); } catch {}
+      if (canonicalJson(remote[syncKey]) === canonicalJson(local)) continue;
+      const value = MERGEABLE_TEXT_KEYS.includes(syncKey) && local && typeof local === "object"
+        ? mergeTextObjects(local, remote[syncKey]) : remote[syncKey];
+      entries[syncKey] = {
+        value,
+        sendMerged: canonicalJson(value) !== canonicalJson(remote[syncKey]),
+      };
+    }
+    return entries;
   }
 
   async function checkForRemoteUpdates() {
     if (!configured || !accountMatchesScope()) return;
-    if (syncInFlight || backgroundCheckInFlight || restoreInFlight) return;
+    if (syncInFlight || backgroundCheckInFlight || restorePausesWrites()) return;
     backgroundCheckInFlight = true;
     renderSyncStatus();
     try {
       if (initialSyncNeeded) {
-        // Confirm that the backend is reachable before attempting a fresh
-        // boot. A failed pull must not trigger uploads or a reload loop.
+        // Boot recovery still requires a verified fresh boot. Never
+        // interrupt an edit, or mistake a failed read for an empty account.
         await pullAll();
-        if (!isUserTyping()) location.reload();
+        if (canApplyRemote()) location.reload();
+        else deferRemoteCheck();
         return;
       }
       await awaitPendingPushes();
-      const differs = await remoteDiffersFromLocal();
+      const beforeRead = localRevisionSnapshot();
+      const remote = await pullAll();
+      if (!accountMatchesScope()) return;
+      const changes = remoteChanges(remote, beforeRead);
       if (!Object.keys(pending).length && !Object.keys(inFlightPushes).length) syncError = false;
-      renderSyncStatus();
-      if (!differs) {
+      if (!Object.keys(changes).length) {
         if (!Object.keys(pending).length && !Object.keys(inFlightPushes).length) lastConfirmedSyncAt = Date.now();
         return;
       }
-      // ここで一度差分ありと出ても即リロードしない: 直前のawaitPendingPushes
-      // でこのタブのpushは確実に完了させているとはいえ、pull自体が読み取り
-      // 用の別リクエストである以上、サーバー側の反映タイミング次第で
-      // ごく短い間だけ実際より古い値を読んでしまう可能性を完全には排除
-      // できない。少し間を置いてもう一度確認し、2回とも差分ありの場合に
-      // 限ってリロードすることで、そうした瞬間的なズレによる誤反応を防ぐ。
+      if (!canApplyRemote()) { deferRemoteCheck(); return; }
+      // Confirm the discrepancy after the server has had a chance to
+      // settle, then recheck the local edit flags for this fresh snapshot.
       await new Promise((r) => setTimeout(r, 1500));
-      if (!(await remoteDiffersFromLocal())) return;
-      if (isUserTyping()) return; // 次のtick/タブ復帰時に再チェック
-      // ここで initialSync() を呼んでから reload しない: await を挟むと、
-      // その間に script.js の毎秒自動保存(このタブに残っている古い
-      // メモリ上のstateをそのままlocalStorageへ書き戻す処理)が割り込み、
-      // 今まさに書いたはずの最新値を古い値で上書きしてしまう競合が起き
-      // うる。reload()自体は新しいページの起動シーケンス
-      // (AppSyncReady → initialSync())で改めて最新値を取り込むので、
-      // ここでは即座にreloadするだけでよい。
-      location.reload();
+      const beforeConfirmation = localRevisionSnapshot();
+      const latest = await pullAll();
+      if (!accountMatchesScope()) return;
+      if (!canApplyRemote()) { deferRemoteCheck(); return; }
+      const confirmed = remoteChanges(latest, beforeConfirmation);
+      if (!Object.keys(confirmed).length) return;
+      acceptRemoteValues(confirmed);
+      if (!Object.keys(pending).length && !Object.keys(inFlightPushes).length) lastConfirmedSyncAt = Date.now();
     } catch (err) {
       syncError = true;
       log("background sync check failed", err);
@@ -1170,6 +1225,9 @@
     isLibraryMissing: () => libraryMissing,
     isSignedIn: () => accountMatchesScope(),
     userEmail: () => accountMatchesScope() ? (session.user.email || null) : null,
+    registerLiveView(view) {
+      if (viewActivated && typeof view?.canApply === "function" && typeof view?.apply === "function") liveView = view;
+    },
     // Call after every localStorage.setItem for one of the six keys above —
     // a no-op when sync isn't configured or no one is signed in.
     markDirty(syncKey, value) {

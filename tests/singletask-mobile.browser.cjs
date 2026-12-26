@@ -1538,3 +1538,77 @@ test('weekly finger gesture keeps the readout visible at both edges on a narrow 
     await cdp.detach();
   } finally { await context.close(); }
 });
+
+test('live cloud sync keeps the weekly document, date and scroll, and waits through long press and plan naming',async()=>{
+  const cloud=createReleaseCloud(), controller={user:'fixture-a'};
+  const {page,context,errors}=await openReleaseBrowser(cloud,controller,390,740);
+  try {
+    await page.locator('#beginnerGuideSkip').tap();
+    await loginFixture(page,'fixture-a');
+    await switchTab(page,'weekly');
+    await page.locator('#weeklyNextBtn').tap();
+    const body=page.locator('#weeklyWeekBody');
+    await body.evaluate(e=>{e.scrollTop=360;});
+    await page.waitForTimeout(650);
+    const before=await body.evaluate(e=>e.scrollTop);
+    const week=(await readView(page)).weekly;
+    const first=await page.locator('#weeklyWeekGrid .calendar-day-col').first().getAttribute('data-date');
+    const last=await page.locator('#weeklyWeekGrid .calendar-day-col').last().getAttribute('data-date');
+    const setCloud=(key,value)=>cloud.rows('fixture-a').set(key,{key,value,updated_at:new Date().toISOString()});
+    let navigations=0;
+    page.on('framenavigated',frame=>{if(frame===page.mainFrame())navigations++;});
+    await page.evaluate(()=>{window.fixtureDocumentIdentity='same-document';});
+    setCloud('plans:v1',{[first]:[{id:'remote-plan',label:'別端末の予定',startMin:600,endMin:630}]});
+    await page.evaluate(()=>window.AppSync.syncNow());
+    await page.locator('#weeklyWeekGrid .cal-plan-block').filter({hasText:'別端末の予定'}).waitFor();
+    assert.equal(await page.evaluate(()=>window.fixtureDocumentIdentity),'same-document');
+    assert.equal(navigations,0);
+    assert.equal((await readView(page)).weekly,week);
+    assert(Math.abs(await body.evaluate(e=>e.scrollTop)-before)<=2);
+    assert.equal(await page.locator('.tab-weekly.active').count(),1);
+    // Empty migration marker must not disappear from storage each time.
+    setCloud('priorityTasks:v1',{});
+    await page.evaluate(()=>window.AppSync.syncNow());
+    await page.waitForFunction(()=>window.AppDataStorage.getItem('todoStopwatch:priorityTasks:v1')==='{}');
+    await page.evaluate(()=>window.AppSync.syncNow());
+    assert.equal(navigations,0);
+
+    const point=await page.evaluate(()=>{
+      const body=document.getElementById('weeklyWeekBody').getBoundingClientRect();
+      const col=[...document.querySelectorAll('#weeklyWeekGrid .calendar-day-col')].at(-1);
+      const r=col.getBoundingClientRect();
+      return {x:r.left+r.width/2,y:Math.max(r.top,body.top)+50};
+    });
+    await page.mouse.move(point.x,point.y); await page.mouse.down();
+    await page.locator('#planDrawReadout').waitFor({state:'visible'});
+    setCloud('dayTitles:v1',[{id:'remote-title',label:'別端末の日付タイトル',start:first,end:first}]);
+    await page.evaluate(()=>window.AppSync.syncNow());
+    assert.equal(await page.locator('#planDrawReadout').isVisible(),true);
+    assert.equal(await page.locator('#weeklyWeekHeader').getByText('別端末の日付タイトル').count(),0);
+    await page.mouse.move(point.x,point.y+20,{steps:4}); await page.mouse.up();
+    const name=page.locator('#quickPlanNameInput');
+    await name.fill('編集中の予定');
+    await page.waitForTimeout(1400);
+    assert.equal(await name.inputValue(),'編集中の予定');
+    assert.equal(await name.evaluate(e=>e===document.activeElement),true);
+    assert.equal(await page.locator('#weeklyWeekHeader').getByText('別端末の日付タイトル').count(),0);
+    await page.locator('#quickPlanNameDone').tap();
+    await page.locator('#quickPlanName').waitFor({state:'hidden'});
+    // Tap blank grid space to finish the selected plan's edit mode.
+    const blank=await page.evaluate(()=>{
+      const body=document.getElementById('weeklyWeekBody').getBoundingClientRect();
+      const col=document.querySelectorAll('#weeklyWeekGrid .calendar-day-col')[2];
+      const r=col.getBoundingClientRect();
+      return {x:r.left+r.width/2,y:Math.max(r.top,body.top)+40};
+    });
+    await page.mouse.click(blank.x,blank.y);
+    await page.locator('#weeklyWeekHeader').getByText('別端末の日付タイトル').waitFor({state:'visible'});
+    assert.equal(await page.evaluate(()=>window.fixtureDocumentIdentity),'same-document');
+    assert.equal(navigations,0);
+    assert.equal((await readView(page)).weekly,week);
+    const plans=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1')));
+    assert.equal(plans[first][0].label,'別端末の予定');
+    assert(plans[last].some(p=>p.label==='編集中の予定'));
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});

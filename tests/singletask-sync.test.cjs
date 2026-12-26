@@ -1174,3 +1174,52 @@ test('aggregate accepts four valid counts only and discards an old account respo
   pause.resolve({data:good,error:null});
   assert.equal(await request,null);
 });
+
+test('live sync applies confirmed remote values in place and defers while the planner is busy', async()=>{
+  const remote=new Map([[KEY,row({day:['original']})]]);
+  const h=harness({sharedRemote:remote}); await h.ready();
+  assert.equal(h.window.AppDataStorage.openView(),true);
+  let idle=false; const applied=[];
+  h.window.AppSync.registerLiveView({canApply:()=>idle,apply:keys=>applied.push({keys:[...keys],value:JSON.parse(h.localStorage.getItem(LOCAL))})});
+  remote.set(KEY,row({day:['remote']}));
+  await h.window.AppSync.syncNow();
+  assert.equal(h.reloads,0); assert.deepEqual(applied,[]);
+  assert.deepEqual(JSON.parse(h.localStorage.getItem(LOCAL)),{day:['original']});
+  idle=true;
+  await h.runTimeout(1200);
+  await h.runTimeout(1500);
+  assert.deepEqual(applied,[{keys:[KEY],value:{day:['remote']}}]);
+  assert.equal(h.reloads,0);
+  assert.equal(h.writes.length,0);
+  await h.window.AppSync.syncNow();
+  assert.equal(applied.length,1);
+});
+
+test('live conflict adoption waits for interaction to finish and retains the losing edit',async()=>{
+  const remote=new Map([[KEY,row({day:['original']})]]);
+  const h=harness({sharedRemote:remote}); await h.ready(); h.window.AppDataStorage.openView();
+  let idle=false; const values=[];
+  h.window.AppSync.registerLiveView({canApply:()=>idle,apply:()=>values.push(JSON.parse(h.localStorage.getItem(LOCAL)))});
+  h.edit({day:['local edit']});
+  remote.set(KEY,{key:KEY,value:{day:['later cloud']},updated_at:'2099-01-01T00:00:00Z'});
+  await h.runTimeout(8000);
+  assert.deepEqual(values,[]);
+  assert.deepEqual(JSON.parse(h.localStorage.getItem(LOCAL)),{day:['local edit']});
+  idle=true; await h.runTimeout(30000);
+  assert.deepEqual(values,[{day:['later cloud']}]);
+  assert.equal(h.reloads,0);
+  assert.deepEqual(JSON.parse(h.window.AppSync.conflictArchive()).records[0].value,{day:['local edit']});
+});
+
+test('live pull merges notes and schedules the unified content to the cloud', async()=>{
+  const key='dailyNotes:v1', local='todoStopwatch:'+key;
+  const remote=new Map([[key,row({day:'first'},key)]]);
+  const h=harness({sharedRemote:remote}); await h.ready(); h.window.AppDataStorage.openView();
+  let synced; h.window.AppSync.registerLiveView({canApply:()=>true,apply:()=>{synced=JSON.parse(h.localStorage.getItem(local));}});
+  remote.set(key,row({day:'second'},key));
+  const sync=h.window.AppSync.syncNow(); await h.drain(); await h.runTimeout(1500); await sync;
+  assert.match(synced.day,/first[\s\S]*second/);
+  await h.runTimeout(8000);
+  assert.match(remote.get(key).value.day,/first[\s\S]*second/);
+  assert.equal(h.reloads,0);
+});
