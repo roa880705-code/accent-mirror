@@ -1566,6 +1566,12 @@ test('live cloud sync keeps the weekly document, date and scroll, and waits thro
     assert.equal((await readView(page)).weekly,week);
     assert(Math.abs(await body.evaluate(e=>e.scrollTop)-before)<=2);
     assert.equal(await page.locator('.tab-weekly.active').count(),1);
+    // Empty migration marker must not disappear from storage each time.
+    setCloud('priorityTasks:v1',{});
+    await page.evaluate(()=>window.AppSync.syncNow());
+    await page.waitForFunction(()=>window.AppDataStorage.getItem('todoStopwatch:priorityTasks:v1')==='{}');
+    await page.evaluate(()=>window.AppSync.syncNow());
+    assert.equal(navigations,0);
 
     const point=await page.evaluate(()=>{
       const body=document.getElementById('weeklyWeekBody').getBoundingClientRect();
@@ -1589,8 +1595,13 @@ test('live cloud sync keeps the weekly document, date and scroll, and waits thro
     await page.locator('#quickPlanNameDone').tap();
     await page.locator('#quickPlanName').waitFor({state:'hidden'});
     // Tap blank grid space to finish the selected plan's edit mode.
-    await page.locator('#weeklyNextBtn').tap();
-    await page.locator('#weeklyPrevBtn').tap();
+    const blank=await page.evaluate(()=>{
+      const body=document.getElementById('weeklyWeekBody').getBoundingClientRect();
+      const col=document.querySelectorAll('#weeklyWeekGrid .calendar-day-col')[2];
+      const r=col.getBoundingClientRect();
+      return {x:r.left+r.width/2,y:Math.max(r.top,body.top)+40};
+    });
+    await page.mouse.click(blank.x,blank.y);
     await page.locator('#weeklyWeekHeader').getByText('別端末の日付タイトル').waitFor({state:'visible'});
     assert.equal(await page.evaluate(()=>window.fixtureDocumentIdentity),'same-document');
     assert.equal(navigations,0);

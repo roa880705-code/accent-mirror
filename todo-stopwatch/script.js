@@ -3408,6 +3408,10 @@
     if (key === "weekly") weeklyWeekAnchor = weekAnchor;
     else dailyWeekAnchor = weekAnchor;
     viewScroll[key] = null;
+    // Navigating to another day/week ends the old day's plan editing.
+    // Otherwise the invisible selection could indefinitely defer live sync.
+    selectedPlanId = null;
+    selectedDayDetail = null;
     calendarAutoScrollPending = true;
     renderCalendar();
     rememberViewNavigation();
@@ -10971,7 +10975,9 @@
     return syncPointers.size === 0 && performance.now() - lastSyncInteraction > 400 &&
       !activeDayPress && !planDrawCtx && !planDragCtx && !planResizeCtx && !dayTitleDragCtx &&
       !trayDragCtx && !somedayDragCtx && !tasklistReorderCtx && !tasklistScrollbarDragCtx &&
-      !pageSwipeCtx && !quickPlanNameSession && !selectedPlanId &&
+      !pageSwipeCtx && !quickPlanNameSession &&
+      !(selectedPlanId && isCalendarPage(activePage) &&
+        (calendarWeekGrid.querySelector(".cal-plan-block.selected") || !calendarDetail.hidden)) &&
       !document.querySelector(".modal-backdrop:not([hidden])") &&
       !document.querySelector("#weeklyMorePanel:not([hidden]), #calendarMorePanel:not([hidden])") &&
       pendingViewScrolls.size === 0;
