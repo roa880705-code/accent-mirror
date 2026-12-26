@@ -166,3 +166,40 @@ test('very close independent daily events also get separate rails without changi
   assert.equal(new Set(p.map(x=>slots.get(x).position)).size,3);
   assert(p.every(x=>slots.get(x).top===px(x.startMin)&&slots.get(x).offset===0));
 });
+
+test('pointer time snaps to the actual timeline position, including a cropped time range and midnight',()=>{
+  const code=src.slice(src.indexOf('  function planMinuteAtPointer('),src.indexOf('  // Weekly placement follows'));
+  const calendarHourRange={startMin:420,endMin:1080};
+  const sandbox=vm.createContext({
+    calendarHourRange,PLAN_DEFAULT_MIN:30,pxToDayMin:px=>px*1.5+calendarHourRange.startMin,
+  });
+  vm.runInContext(code+';this.minute=planMinuteAtPointer;this.start=planStartAtPointer;',sandbox);
+  const col={getBoundingClientRect:()=>({top:-100})};
+  const y=min=>-100+(min-calendarHourRange.startMin)/1.5;
+  assert.equal(sandbox.minute(col,y(677)),675);
+  assert.equal(sandbox.start(col,y(680),90),680);
+  assert.equal(sandbox.start(col,y(1075),90),990);
+  assert.equal(sandbox.start(col,y(405),90),420);
+  assert.equal(sandbox.start(col,y(700),1200),240);
+  calendarHourRange.startMin=0;calendarHourRange.endMin=1440;
+  assert.equal(sandbox.start(col,y(1435),60),1380);
+});
+
+test('buffer rails reserve the second arrow only where a buffered plan occupies the label interval',()=>{
+  const code=src.slice(src.indexOf('  function layoutSegments('),src.indexOf('  function decorateArrowPlan('));
+  const sandbox=vm.createContext({});
+  vm.runInContext(code+'; this.segments=layoutSegments; this.slots=layoutArrowLabelSlots;',sandbox);
+  const outer={label:'会議',startMin:570,endMin:810};
+  const inner={label:'面談',startMin:575,endMin:605,beforeBufferMin:5,afterBufferMin:20};
+  const isolated={label:'通常',startMin:840,endMin:870};
+  const plans=[outer,inner,isolated],before=JSON.stringify(plans),px=m=>m*2/3;
+  const entries=sandbox.segments(plans.map(ref=>({ref,startMs:ref.startMin-(ref.beforeBufferMin||0),endMs:ref.endMin+(ref.afterBufferMin||0)})),true);
+  const week=sandbox.slots(entries,px,px,false,false),day=sandbox.slots(entries,px,px,true,false);
+  assert.equal(week.get(outer).labelBufferLaneCount,2);
+  assert.equal(week.get(inner).labelBufferLaneCount,2);
+  assert.equal(day.get(outer).labelBufferLaneCount,0);
+  assert.equal(day.get(inner).labelBufferLaneCount,2);
+  assert.equal(week.get(isolated).labelBufferLaneCount,0);
+  assert.equal(day.get(isolated).labelBufferLaneCount,0);
+  assert.equal(JSON.stringify(plans),before);
+});

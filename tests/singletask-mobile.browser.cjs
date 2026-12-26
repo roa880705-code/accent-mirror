@@ -1888,6 +1888,146 @@ test('weekly arrow mode keeps accurate durations and gives overlapping labels a 
   } finally { await context.close(); }
 });
 
+async function verifyPreciseBufferedPlanEditing(engine,width=390) {
+  const {page,context,errors}=await open(width,844,true,'light',[],engine);
+  try {
+    const {weekly}=await todayInfo(page);
+    const addDays=(d,n)=>{const date=new Date(d+'T12:00:00Z');date.setUTCDate(date.getUTCDate()+n);return date.toISOString().slice(0,10);};
+    const monday=addDays(weekly,7),tuesday=addDays(monday,1),key='todoStopwatch:plans:v1';
+    const plans=[
+      {id:'before',label:'前だけ',startMin:480,endMin:510,beforeBufferMin:15},
+      {id:'pair',label:'面談と移動',startMin:570,endMin:630,beforeBufferMin:20,afterBufferMin:25},
+      {id:'after',label:'後だけ',startMin:610,endMin:635,afterBufferMin:15},
+      {id:'none',label:'通常予定',startMin:840,endMin:870}
+    ];
+    await page.evaluate(({key,monday,plans})=>{
+      window.AppDataStorage.setItem(key,JSON.stringify({[monday]:plans}));
+      for(const k of ['weeklyArrowPlans','dailyArrowPlans','smartPlanTitles','dailySmartPlanTitles'])
+        localStorage.setItem('todoStopwatch:'+k+':v1','1');
+      localStorage.setItem('todoStopwatch:weeklyWeekendVisible:v1','0');
+    },{key,monday,plans});
+    await page.reload();
+    await switchTab(page,'weekly');
+    await page.locator('#weeklyNextBtn').tap();
+    const week=page.locator('#weeklyWeekGrid'),day=page.locator('#calendarWeekGrid');
+    const read=()=>page.evaluate(k=>window.AppDataStorage.getItem(k),key);
+    const before=await read();
+    const pair=grid=>grid.locator('.arrow-plan-block[title="面談と移動"]');
+    const assertArrows=async grid=>{
+      assert.equal(await grid.locator('.plan-duration-arrow').count(),plans.length);
+      assert.equal(await grid.locator('.plan-buffer-arrow').count(),3);
+      const bounds=await grid.locator('.arrow-plan-block').evaluateAll(es=>es.map(e=>{
+        const a=e.querySelector('.plan-duration-arrow').getBoundingClientRect(),
+          b=e.querySelector('.plan-buffer-arrow')?.getBoundingClientRect(),
+          l=e.querySelector('.plan-arrow-label').getBoundingClientRect(),
+          c=e.parentElement.getBoundingClientRect();
+        return {name:e.title, a:{x:a.left,y:a.top,b:a.bottom,h:a.height,r:a.right},
+          b:b?{x:b.left,y:b.top,b:b.bottom,h:b.height}:null,
+          labelX:l.left,colX:c.left,colY:c.top, time:e.querySelector('.cal-plan-time').textContent,
+          bufferPointer:e.querySelector('.plan-buffer-arrow')?getComputedStyle(e.querySelector('.plan-buffer-arrow')).pointerEvents:null};
+      }));
+      const near=(a,b)=>Math.abs(a-b)<0.8;
+      for(const p of plans){
+        const g=bounds.find(b=>b.name===p.label);
+        assert(near(g.a.y-g.colY,p.startMin*2/3)&&near(g.a.h,(p.endMin-p.startMin)*2/3),JSON.stringify(g));
+        if(!p.beforeBufferMin&&!p.afterBufferMin){assert.equal(g.b,null);continue;}
+        assert(g.b.x>=g.colX&&g.a.x-g.b.x>=3&&g.labelX>=g.a.r-0.5,JSON.stringify(g));
+        assert(near(g.a.y-g.b.y,(p.beforeBufferMin||0)*2/3)&&near(g.b.b-g.a.b,(p.afterBufferMin||0)*2/3),JSON.stringify(g));
+        assert.equal(g.bufferPointer,'none');
+      }
+      assert.equal(await grid.locator('.cal-plan-buffer-spine').count(),0);
+    };
+    assert.equal(await week.locator('.calendar-day-col').count(),5);
+    await assertArrows(week);
+    await page.locator('#weeklyWeekHeader .calendar-day-header[data-date="'+monday+'"] .cdh-date').tap();
+    await page.locator('.tab-daily.active').waitFor();
+    await assertArrows(day);
+    assert.equal(await read(),before);
+    await switchTab(page,'weekly');
+    // A genuine touch in Chromium; WebKit uses the same pointer handlers.
+    const cdp=engine===browser?await context.newCDPSession(page):null;
+    const point=async(prefix,date,minute,xFraction=0.5)=>page.evaluate(({prefix,date,minute,xFraction})=>{
+      const body=document.getElementById(prefix+'WeekBody');
+      const col=document.querySelector('#'+prefix+'WeekGrid .calendar-day-col[data-date="'+date+'"]');
+      const r=col.getBoundingClientRect();
+      return {x:Math.round(r.left+r.width*xFraction),y:Math.round(r.top+minute*2/3)};
+    },{prefix,date,minute,xFraction});
+    const down=async p=>{if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[p]});else{await page.mouse.move(p.x,p.y);await page.mouse.down();}};
+    const move=async p=>{if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[p]});else await page.mouse.move(p.x,p.y,{steps:5});};
+    const up=async()=>{if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});else await page.mouse.up();};
+    const readout=page.locator('#planDrawReadout'),time=page.locator('#planDrawReadoutTime');
+    await page.locator('#weeklyWeekBody').evaluate(e=>e.scrollTop=290);
+    const r=await pair(week).locator('.plan-arrow-label').boundingBox();
+    const grip={x:Math.round(r.x+r.width*0.7),y:Math.round(r.y+Math.min(10,r.height/2))};
+    await down(grip);
+    await pair(week).locator('.plan-duration-arrow').waitFor({state:'hidden'});
+    assert.equal(await pair(week).locator('.plan-buffer-arrow').isVisible(),false);
+    const target=await point('weekly',tuesday,675,0.15);
+    await move(target);
+    await page.waitForFunction(()=>document.getElementById('planDrawReadoutTime').textContent==='11:15〜12:15');
+    assert.equal(await week.locator('.plan-draw-target').getAttribute('data-date'),tuesday);
+    assert.equal(await pair(week).evaluate(e=>e.style.top),'450px');
+    assert.equal(await read(),before);
+    await up();
+    await pair(week).locator('.plan-buffer-arrow').waitFor({state:'visible'});
+    assert.equal(await readout.isVisible(),false);
+    const saved=JSON.parse(await read());
+    assert.deepEqual(saved[tuesday].map(p=>[p.id,p.startMin,p.endMin,p.beforeBufferMin,p.afterBufferMin]),[['pair',675,735,20,25]]);
+    assert.equal(saved[monday].some(p=>p.id==='pair'),false);
+
+    // Resize the real end in both views; the label temporarily shows the
+    // end, the readout is above the finger, and the longer arrow grows too.
+    const resizeEnd=async(prefix,grid,oldEnd,nextEnd,cancel)=>{
+      await page.locator('#'+prefix+'WeekBody').evaluate(e=>e.scrollTop=350);
+      const block=pair(grid);
+      await block.locator('.plan-arrow-label').tap();
+      const handle=grid.locator('.cal-plan-resize-handle[data-edge="end"]');
+      await handle.waitFor({state:'visible'});
+      await page.locator('#'+prefix+'WeekBody').evaluate(e=>e.scrollTop=350);
+      const rect=await handle.boundingBox();
+      const at={x:Math.round(rect.x+rect.width/2),y:Math.round(rect.y+rect.height/2)};
+      const hm=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+      const original=await read();
+      await down(at);
+      await readout.waitFor({state:'visible'});
+      assert.equal(await time.textContent(),'終了 '+hm(oldEnd));
+      const dest=await point(prefix,tuesday,nextEnd);
+      await move({x:at.x,y:dest.y});
+      await page.waitForFunction(t=>document.getElementById('planDrawReadoutTime').textContent===t,'終了 '+hm(nextEnd));
+      assert.equal(await block.locator('.cal-plan-time').textContent(),hm(nextEnd));
+      const g=await block.evaluate(e=>{const a=e.querySelector('.plan-duration-arrow').getBoundingClientRect(),b=e.querySelector('.plan-buffer-arrow').getBoundingClientRect();return [a.height,b.height];});
+      assert(Math.abs(g[0]-(nextEnd-675)*2/3)<0.8&&Math.abs(g[1]-(nextEnd-675+45)*2/3)<0.8,JSON.stringify(g));
+      assert.equal(await read(),original);
+      if(cancel) {
+        if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});
+        else{await page.evaluate(()=>document.dispatchEvent(new PointerEvent('pointercancel',{bubbles:true})));await up();}
+      } else await up();
+      await readout.waitFor({state:'hidden'});
+      assert.equal(await block.locator('.cal-plan-time').textContent(),'11:15');
+      const p=JSON.parse(await read())[tuesday].find(p=>p.id==='pair');
+      assert.equal(p.endMin,cancel?oldEnd:nextEnd);
+      assert.deepEqual([p.startMin,p.beforeBufferMin,p.afterBufferMin],[675,20,25]);
+      if(cancel)assert.equal(await read(),original);
+    };
+    await resizeEnd('weekly',week,735,785,false);
+    await page.locator('#weeklyWeekHeader .calendar-day-header[data-date="'+tuesday+'"] .cdh-date').tap();
+    await page.locator('.tab-daily.active').waitFor();
+    await resizeEnd('calendar',day,785,770,true);
+    await resizeEnd('calendar',day,785,770,false);
+    if(cdp)await cdp.detach();
+    assert.deepEqual(errors,[]);
+  } finally {await context.close();}
+}
+
+test('five-day weekly and daily buffered arrows, absolute pointer move and temporary end time',async()=>{
+  await verifyPreciseBufferedPlanEditing(browser,390);
+});
+
+test('WebKit: precise plan placement, dual buffer arrows and resize readout',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();
+  try{await verifyPreciseBufferedPlanEditing(engine,390);}finally{await engine.close();}
+});
+
 test('arrow mode uses the old rectangle during creation and movement, then restores the arrow', async () => {
   const {page,context,errors}=await open(390,844,true,'light',[]);
   try {
@@ -1933,12 +2073,12 @@ test('arrow mode uses the old rectangle during creation and movement, then resto
     assert.equal(await floating.isVisible(),true);
     assert.equal(await page.locator('#planDrawReadoutTime').textContent(),'10:00〜11:00');
     assert.equal(await grid.locator('.plan-draw-target').getAttribute('data-date'),daily);
-    await page.mouse.move(target.x,rect.y+Math.min(8,rect.height/2),{steps:8});
+    await page.mouse.move(target.x,target.y+45*2/3,{steps:8});
     await page.locator('.arrow-plan-block.dragging').waitFor();
     assert.deepEqual(await arrow.evaluate(frameStyle),frame);
     const dateLabel=date=>{const d=new Date(date+'T12:00:00Z');return (d.getUTCMonth()+1)+'/'+d.getUTCDate()+'('+['日','月','火','水','木','金','土'][d.getUTCDay()]+')';};
     assert.equal(await page.locator('#planDrawReadoutDate').textContent(),dateLabel(target.date));
-    assert.equal(await page.locator('#planDrawReadoutTime').textContent(),'10:00〜11:00');
+    assert.equal(await page.locator('#planDrawReadoutTime').textContent(),'10:45〜11:45');
     assert.equal(await grid.locator('.plan-draw-target').getAttribute('data-date'),target.date);
     await page.mouse.up();
     assert.equal(await floating.isVisible(),false);
@@ -1947,8 +2087,8 @@ test('arrow mode uses the old rectangle during creation and movement, then resto
     assert.equal(await arrow.evaluate(e=>getComputedStyle(e).borderTopWidth),'0px');
     const stored=await page.evaluate(k=>JSON.parse(window.AppDataStorage.getItem(k)),key);
     assert.equal(stored[target.date][0].label,label);
-    assert.equal(stored[target.date][0].startMin,600);
-    assert.equal(stored[target.date][0].endMin,660);
+    assert.equal(stored[target.date][0].startMin,645);
+    assert.equal(stored[target.date][0].endMin,705);
     assert.equal(stored[daily],undefined);
     assert.deepEqual(errors,[]);
   } finally { await context.close(); }
@@ -2044,9 +2184,10 @@ test('daily experimental display settings are independent; overlapping labels an
     await page.mouse.down();
     await block.locator('.plan-duration-arrow').waitFor({state:'hidden'});
     assert.equal(await page.locator('#planDrawReadoutTime').textContent(),'10:00〜14:00');
-    await page.mouse.move(x,y+30,{steps:5});
+    const moveY=await block.evaluate(e=>e.parentElement.getBoundingClientRect().top+675*2/3);
+    await page.mouse.move(x,moveY,{steps:5});
     await block.locator('.plan-arrow-label').waitFor({state:'visible'});
-    assert.equal(await page.locator('#planDrawReadoutTime').textContent(),'10:20〜14:20');
+    assert.equal(await page.locator('#planDrawReadoutTime').textContent(),'11:15〜15:15');
     assert.equal(await grid.locator('.plan-draw-target').getAttribute('data-date'),daily);
     await page.evaluate(()=>document.dispatchEvent(new PointerEvent('pointercancel',{bubbles:true})));
     await page.mouse.up();
@@ -2060,12 +2201,13 @@ test('daily experimental display settings are independent; overlapping labels an
     await page.mouse.move(x2,y2);
     await page.mouse.down();
     await block.locator('.plan-duration-arrow').waitFor({state:'hidden'});
-    await page.mouse.move(x2,y2+30,{steps:5});
-    assert.equal(await page.locator('#planDrawReadoutTime').textContent(),'10:20〜14:20');
+    const moveY2=await block.evaluate(e=>e.parentElement.getBoundingClientRect().top+675*2/3);
+    await page.mouse.move(x2,moveY2,{steps:5});
+    assert.equal(await page.locator('#planDrawReadoutTime').textContent(),'11:15〜15:15');
     await page.mouse.up();
     await block.locator('.plan-duration-arrow').waitFor({state:'visible'});
     const stored=JSON.parse(await read())[daily].find(p=>p.id===plans[0].id);
-    assert.deepEqual([stored.label,stored.startMin,stored.endMin],[plans[0].label,620,860]);
+    assert.deepEqual([stored.label,stored.startMin,stored.endMin],[plans[0].label,675,915]);
     assert.equal(await page.locator('#planDrawReadout').isVisible(),false);
     await switchTab(page,'settings');
     if(!await arrowToggle.isVisible()) await page.getByText('表示設定',{exact:true}).tap();
