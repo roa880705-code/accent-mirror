@@ -131,19 +131,28 @@ test('closing an expanded weekly task before its delayed connector draw does not
 test('long press placement keeps an exact 30-minute duration, snaps in both directions, and clamps to visible boundaries',()=>{
   const calendarHourRange={startMin:435,endMin:1380};
   const previews=[],saved=[],listeners=new Map();
-  const dayCol={getBoundingClientRect:()=>({top:100})};
+  const classes=new Set();
+  const dayCol={getBoundingClientRect:()=>({top:100}),classList:{toggle:(c,on)=>on?classes.add(c):classes.delete(c),remove:c=>classes.delete(c)}};
+  dayCol.parentElement={querySelectorAll:()=>[dayCol]};
+  const bubble={hidden:true,style:{},getBoundingClientRect:()=>({width:136,height:48})};
+  const fields={planDrawReadout:bubble,planDrawReadoutDate:{textContent:''},planDrawReadoutTime:{textContent:''}};
   const y=min=>100+(min-calendarHourRange.startMin)*40/60;
   const sandbox={
     calendarHourRange,CAL_DAYS:1,PLAN_DEFAULT_MIN:30,pxToDayMin:px=>px*60/40+calendarHourRange.startMin,
-    vibrate:()=>{},formatMinHM:min=>String(min),
+    vibrate:()=>{},formatMinHM:min=>String(min),formatDateLabel:date=>date,
+    window:{innerWidth:390,innerHeight:844},
     showDragPreview:(col,label,start,duration)=>previews.push([start,duration]),
     clearDragPreview:()=>{},finalizePlanRangeDraw:(date,start,end)=>saved.push([date,start,end]),
-    document:{addEventListener:(kind,fn)=>listeners.set(kind,fn),removeEventListener:kind=>listeners.delete(kind)}
+    document:{getElementById:id=>fields[id],addEventListener:(kind,fn)=>listeners.set(kind,fn),removeEventListener:kind=>listeners.delete(kind)}
   };
   vm.runInNewContext(section('  let planDrawCtx = null;', '  function finalizePlanRangeDraw('),sandbox);
   const move=min=>listeners.get('pointermove')({clientX:20,clientY:y(min),preventDefault(){}});
   sandbox.startPlanRangeDraw(dayCol,'2026-12-25',20,y(600));
   assert.deepEqual(previews.at(-1),[600,30]);
+  assert.equal(bubble.hidden,false);
+  assert.equal(classes.has('plan-draw-target'),true);
+  assert.equal(fields.planDrawReadoutDate.textContent,'2026-12-25');
+  assert.equal(fields.planDrawReadoutTime.textContent,'600〜630');
   move(585);assert.deepEqual(previews.at(-1),[585,30]);
   move(615);assert.deepEqual(previews.at(-1),[615,30]);
   move(600);assert.deepEqual(previews.at(-1),[600,30]);
@@ -151,10 +160,14 @@ test('long press placement keeps an exact 30-minute duration, snaps in both dire
   move(1380);assert.deepEqual(previews.at(-1),[1350,30]);
   listeners.get('pointerup')({type:'pointerup'});
   assert.deepEqual(saved,[['2026-12-25',1350,1380]]);
+  assert.equal(bubble.hidden,true);
+  assert.equal(classes.has('plan-draw-target'),false);
   sandbox.startPlanRangeDraw(dayCol,'2026-12-25',20,y(720));
   move(700);
   listeners.get('pointercancel')({type:'pointercancel'});
   assert.equal(saved.length,1);
+  assert.equal(bubble.hidden,true);
+  assert.equal(classes.has('plan-draw-target'),false);
   assert.equal(listeners.size,0);
 });
 
@@ -164,7 +177,7 @@ test('weekly placement moves across day boundaries without changing duration; th
   for(const col of columns) {
     col.parentElement={querySelectorAll:()=>columns};
     const classes=new Set();
-    col.classList={add:c=>classes.add(c),remove:c=>classes.delete(c),contains:c=>classes.has(c)};
+    col.classList={add:c=>classes.add(c),remove:c=>classes.delete(c),contains:c=>classes.has(c),toggle:(c,on)=>on?classes.add(c):classes.delete(c)};
   }
   const highlighted=()=>columns.filter(c=>c.classList.contains('plan-draw-target')).map(c=>c.dataset.date);
   const previews=[],saved=[],listeners=new Map(),vibrations=[];
