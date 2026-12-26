@@ -4882,3 +4882,193 @@ body.account-gated #printArea {
   background-position: 10px 5px;
   background-attachment: local;
 }
+
+/* Smart weekly titles: only when the optional device preference is enabled.
+   Words of different sizes share a line and flow into any available space.
+   Micro-type is supplemental; the full source label stays in the editor. */
+#weeklyWeekGrid .cal-plan-block.smart-plan-block {
+  container: smart-plan / size;
+  padding: 0 1px;
+  border-width: 1px;
+  border-radius: 2px;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+#weeklyWeekGrid .cal-plan-block.smart-plan-block.has-buffer { border-left-width: 0; }
+#weeklyWeekGrid .smart-plan-title {
+  display: block;
+  max-height: 100%;
+  white-space: normal;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  /* Small strut: a line containing only small characters is genuinely small. */
+  font-size: 0.31rem;
+  line-height: 1.10;
+  text-overflow: clip;
+}
+#weeklyWeekGrid .smart-plan-title .smart-plan-primary,
+#weeklyWeekGrid .smart-plan-title .smart-plan-context,
+#weeklyWeekGrid .smart-plan-title .smart-plan-detail,
+#weeklyWeekGrid .smart-plan-title .smart-plan-ellipsis {
+  display: inline;
+  vertical-align: baseline;
+}
+#weeklyWeekGrid .smart-plan-primary {
+  font-size: 0.70rem;
+  line-height: 1.04;
+  font-weight: 750;
+}
+#weeklyWeekGrid .smart-plan-context {
+  font-size: 0.44rem;
+  line-height: 1.04;
+  font-weight: 550;
+  margin-inline-start: 1px;
+}
+#weeklyWeekGrid .smart-plan-detail,
+#weeklyWeekGrid .smart-plan-ellipsis,
+#weeklyWeekGrid .smart-plan-title .cal-plan-time {
+  font-size: 0.31rem;
+  line-height: 1.10;
+  font-weight: 500;
+  margin-inline-start: 1px;
+}
+#weeklyWeekGrid .smart-plan-title .cal-plan-time { display: none; }
+#weeklyWeekGrid .smart-plan-title [hidden] { display: none !important; }
+#weeklyWeekGrid .smart-plan-block.has-children .smart-plan-title { padding-right: 14px; }
+@container smart-plan (max-width: 27px) {
+  #weeklyWeekGrid .smart-plan-primary { font-size: 0.60rem; }
+}
+@container smart-plan (min-height: 112px) {
+  #weeklyWeekGrid .smart-plan-title .cal-plan-time { display: inline; }
+}
+
+/* Arrow mode keeps the event's real time rectangle for existing drag/resize
+   behavior but makes that rectangle invisible and non-interactive. Only the
+   arrow and independently packed label receive pointer input. */
+#weeklyWeekGrid .cal-plan-block.arrow-plan-block {
+  --arrow-step: min(5px, calc(22% / max(1, var(--arrow-lanes))));
+  --arrow-center: calc(3px + var(--arrow-lane) * var(--arrow-step));
+  --arrow-label-left: calc(4px + var(--arrow-lanes) * var(--arrow-step));
+  border: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+  pointer-events: none;
+}
+#weeklyWeekGrid .cal-plan-block.arrow-plan-block :is(.plan-duration-arrow, .plan-arrow-label) {
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+#weeklyWeekGrid .plan-duration-arrow {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--arrow-center);
+  width: 5px;
+  transform: translateX(-50%);
+  color: inherit;
+}
+#weeklyWeekGrid .plan-duration-stem {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  left: 50%;
+  border-left: 1px solid currentColor;
+}
+#weeklyWeekGrid .plan-duration-arrow::before,
+#weeklyWeekGrid .plan-duration-arrow::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  width: 3.5px;
+  height: 3.5px;
+  border-left: 1px solid currentColor;
+  border-top: 1px solid currentColor;
+  box-sizing: border-box;
+}
+#weeklyWeekGrid .plan-duration-arrow::before {
+  top: 1px;
+  transform: translateX(-50%) rotate(45deg);
+}
+#weeklyWeekGrid .plan-duration-arrow::after {
+  bottom: 1px;
+  transform: translateX(-50%) rotate(225deg);
+}
+#weeklyWeekGrid .plan-arrow-buffer {
+  position: absolute;
+  left: 50%;
+  border-left: 1px dashed currentColor;
+  opacity: 0.65;
+  pointer-events: none;
+}
+#weeklyWeekGrid .plan-arrow-buffer-before { bottom: 100%; }
+#weeklyWeekGrid .plan-arrow-buffer-after { top: 100%; }
+#weeklyWeekGrid .plan-arrow-leader {
+  position: absolute;
+  pointer-events: none;
+  left: var(--arrow-center);
+  top: 0;
+  width: calc(var(--arrow-label-left) - var(--arrow-center) - 1px);
+  height: var(--arrow-label-offset);
+  border-top: 1px solid currentColor;
+  border-right: 1px solid currentColor;
+  box-sizing: border-box;
+  opacity: 0.55;
+}
+#weeklyWeekGrid .plan-arrow-label {
+  position: absolute;
+  left: var(--arrow-label-left);
+  top: var(--arrow-label-offset);
+  width: calc(100% - var(--arrow-label-left));
+  height: var(--arrow-label-height);
+  box-sizing: border-box;
+  padding: 0 1px;
+  overflow: hidden;
+  text-align: left;
+}
+#weeklyWeekGrid .plan-arrow-label > .cal-plan-time {
+  display: block;
+  margin: 0;
+  font-size: 0.38rem;
+  line-height: 1;
+  font-weight: 600;
+  opacity: 0.8;
+  text-align: left;
+}
+#weeklyWeekGrid .plan-arrow-label > .cal-plan-block-title {
+  max-height: calc(100% - 0.38rem);
+}
+#weeklyWeekGrid .arrow-plan-block.selected .plan-arrow-label {
+  outline: 1px dashed currentColor;
+  outline-offset: -1px;
+}
+/* Creating a plan still uses the original .cal-plan-preview rectangle.
+   Existing arrow plans temporarily recover that rectangle when armed for
+   movement, while their real start/end geometry and live time stay intact. */
+#weeklyWeekGrid .cal-plan-block.arrow-plan-block:is(.armed, .dragging) {
+  border: 2px dashed currentColor;
+  border-radius: 4px;
+  padding: 0;
+  background: var(--card-bg);
+  overflow: hidden;
+  pointer-events: auto;
+  z-index: 20;
+}
+#weeklyWeekGrid .arrow-plan-block:is(.armed, .dragging) :is(.plan-duration-arrow, .plan-arrow-leader) {
+  display: none;
+}
+#weeklyWeekGrid .arrow-plan-block:is(.armed, .dragging) .plan-arrow-label {
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  padding: 1px 3px;
+  outline: none;
+  cursor: grabbing;
+}
+#weeklyWeekGrid .arrow-plan-block.dragging {
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.25);
+}
