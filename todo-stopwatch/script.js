@@ -59,9 +59,8 @@
   // (中身の移動機能自体は非表示時も裏で維持される — タスクページなど別の
   // 場所から引き続き操作できる)。
   const DISPLAY_SETTINGS_KEY = "todoStopwatch:displaySettings:v1";
-  // 直近開いていたタブ(設定/タスク/月/週/日/ログ)。他端末の更新を
-  // 取り込むための自動リロード(sync.jsのcheckForRemoteUpdates、約45秒
-  // ごと)のたびに、このタブへ戻す — 他端末の内容と紐づく話ではなく
+  // 直近開いていたタブ(設定/タスク/月/週/日/ログ)。起動時や明示的な
+  // 再読み込み時にこのタブへ戻す — 他端末の内容と紐づく話ではなく
   // 「今この端末でどのタブを見ていたか」というこの端末だけのUI状態
   // なので、あえてクラウド同期はしない(LOCAL_KEY_MAPに載せない)。
   const LAST_PAGE_KEY = "todoStopwatch:lastPage:v1";
@@ -368,7 +367,9 @@
         saveDrafts();
       }
     }
-    dataStorage.removeItem(PRIORITY_TASKS_KEY);
+    // Keep the empty marker locally as well as in the cloud. Removing it
+    // meant every periodic pull found a missing key and reloaded the page.
+    dataStorage.setItem(PRIORITY_TASKS_KEY, "{}");
     // 他のsave*()と違い、このキーは書き込むための専用ラッパーを持たない
     // ままここでbareにremoveItemしていたため、クラウド側の(移行前の)古い
     // 値がいつまでも残り続けていた — サインイン中の別端末がリロードする
@@ -10946,6 +10947,104 @@
     } catch {}
   }
 
+  // ---- In-place cloud updates ----
+  // Capture interaction even when a long press has not yet become a drag.
+  // A short quiet period also covers the click after pointerup and inertia.
+  const syncPointers = new Set();
+  let lastSyncInteraction = -Infinity;
+  const touchSyncInteraction = () => { lastSyncInteraction = performance.now(); };
+  document.addEventListener("pointerdown", e => {
+    syncPointers.add(e.pointerId);
+    touchSyncInteraction();
+  }, { capture: true, passive: true });
+  for (const event of ["pointerup", "pointercancel"]) {
+    window.addEventListener(event, e => {
+      syncPointers.delete(e.pointerId);
+      touchSyncInteraction();
+    }, { capture: true, passive: true });
+  }
+  window.addEventListener("blur", () => { syncPointers.clear(); touchSyncInteraction(); });
+  document.addEventListener("scroll", touchSyncInteraction, { capture: true, passive: true });
+  document.addEventListener("keydown", touchSyncInteraction, { capture: true, passive: true });
+
+  function canApplyCloudView() {
+    return syncPointers.size === 0 && performance.now() - lastSyncInteraction > 400 &&
+      !activeDayPress && !planDrawCtx && !planDragCtx && !planResizeCtx && !dayTitleDragCtx &&
+      !trayDragCtx && !somedayDragCtx && !tasklistReorderCtx && !tasklistScrollbarDragCtx &&
+      !pageSwipeCtx && !quickPlanNameSession && !selectedPlanId &&
+      !document.querySelector(".modal-backdrop:not([hidden])") &&
+      !document.querySelector("#weeklyMorePanel:not([hidden]), #calendarMorePanel:not([hidden])") &&
+      pendingViewScrolls.size === 0;
+  }
+
+  function applyCloudView(keys) {
+    const changed = new Set(keys);
+    const is = (...names) => names.some(name => changed.has(name));
+    // Capture real viewport positions before rebuilding any content. Time
+    // columns use absolute minutes, so a remote hour-range change also
+    // preserves the time the user was looking at (when still in range).
+    const calendarScrolls = [dailyWeekBodyEl, weeklyWeekBodyEl].map(el => [el, pxToDayMin(el.scrollTop)]);
+    const scrolls = [tasklistScrollArea, listWrap, briefingMemoInput, dailyNotesInput,
+      document.getElementById("monthlyWeeksScroll")].filter(Boolean).map(el => [el, el.scrollTop]);
+    if (is("v6")) state = loadState();
+    if (is("history:v1")) history = loadHistory();
+    if (is("drafts:v1")) drafts = loadDrafts();
+    if (is("plans:v1")) plans = loadPlans();
+    if (is("someday:v1")) someday = loadSomeday();
+    if (is("dayTitles:v1")) dayTitles = loadDayTitles();
+    if (is("briefingMemo:v1")) briefingMemos = loadBriefingMemos();
+    if (is("dailyNotes:v1")) dailyNotes = loadDailyNotes();
+    if (is("thisWeekTasks:v1")) thisWeekTasks = loadThisWeekTasks();
+    if (is("periodSettings:v1")) periodSettings = loadPeriodSettings();
+    if (is("timetable:v1")) timetable = loadTimetable();
+    if (is("calendarHourRange:v1")) calendarHourRange = loadCalendarHourRange();
+    if (is("displaySettings:v1")) displaySettings = loadDisplaySettings();
+    if (is("priorityTasks:v1")) migratePriorityTasksToItems();
+
+    // Undo snapshots contain entire categories. Never allow an old local
+    // snapshot to overwrite newly received remote data.
+    const scheduleChanged = is("v6", "drafts:v1", "plans:v1", "someday:v1", "priorityTasks:v1");
+    const titlesChanged = is("dayTitles:v1");
+    if (scheduleChanged || titlesChanged) {
+      for (const stack of [...Object.values(undoStacks), ...Object.values(redoStacks)]) {
+        for (let i = stack.length - 1; i >= 0; i--) {
+          if ((stack[i].scope === "dayTitles" && titlesChanged) ||
+              (stack[i].scope !== "dayTitles" && scheduleChanged)) stack.splice(i, 1);
+        }
+      }
+      updateUndoBadges();
+    }
+
+    if (is("periodSettings:v1")) renderPeriodSettingsUI();
+    if (is("timetable:v1", "periodSettings:v1")) renderTimetableSettingsUI();
+    if (is("calendarHourRange:v1")) renderCalendarHourRangeUI();
+    if (is("calendarHourRange:v1", "periodSettings:v1")) refreshCalendarHours();
+    if (is("displaySettings:v1")) updateBoxDisplayToggleUI();
+
+    if (is("history:v1")) renderHistory();
+    if (is("v6")) {
+      sideworkInput.value = state.sidework.label;
+      choreInput.value = state.chore.label;
+    }
+    if (is("v6", "history:v1", "drafts:v1", "plans:v1", "priorityTasks:v1")) {
+      applyModeUI();
+      buildRows();
+    }
+    // Do not navigate, restore a tab, reset the date, or unmount the app.
+    // Render the existing surfaces with the new data in the same frame.
+    calendarAutoScrollPending = false;
+    render();
+    for (const [el, minute] of calendarScrolls) {
+      el.scrollTop = Math.max(0, dayMinToPx(minute));
+    }
+    for (const [el, top] of scrolls) el.scrollTop = top;
+    captureActiveView();
+    writeViewMemory();
+    updateDailyCalScrollbar();
+    updateWeeklyCalScrollbar();
+    updateTasklistScrollbar();
+  }
+
   migratePriorityTasksToItems();
   unlinkOrphanedPlanIds();
   rolloverIfNeeded();
@@ -10961,6 +11060,7 @@
   goToPage(initialPage, true); // 直近開いていたタブと当日中の閲覧位置を復元
   setupViewMemoryEvents(initialPage);
   writeViewMemory();
+  window.AppSync?.registerLiveView({ canApply: canApplyCloudView, apply: applyCloudView });
   if (typeof ResizeObserver === "function") {
     const layoutObserver = new ResizeObserver(() => {
       measureMonthlyRows();
