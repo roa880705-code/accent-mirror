@@ -127,3 +127,42 @@ test('weekly smart arrow labels can use spare vertical space without displacing 
   assert(dense.get(longName).top+dense.get(longName).height<dense.get(close).top);
   assert.equal(dense.get(close).top,regular.get(close).top);
 });
+
+test('daily adjacent short nested plans keep start labels anchored with separated arrow rails',()=>{
+  const code=src.slice(src.indexOf('  function layoutSegments('),src.indexOf('  function decorateArrowPlan('));
+  const sandbox=vm.createContext({});
+  vm.runInContext(code+'; this.segments=layoutSegments; this.slots=layoutArrowLabelSlots;',sandbox);
+  const plans=[
+    {id:'outer',label:'会議',startMin:570,endMin:810},
+    {id:'st',label:'ST',startMin:590,endMin:605},
+    {id:'assembly',label:'集会',startMin:605,endMin:635},
+    {id:'child',label:'予定',startMin:685,endMin:715},
+    {id:'later',label:'独立予定',startMin:815,endMin:845}
+  ];
+  const before=JSON.stringify(plans), px=m=>m*2/3;
+  const entries=sandbox.segments(plans.map(ref=>({ref,startMs:ref.startMin,endMs:ref.endMin})),true);
+  const result=sandbox.slots(entries,px,px,true,true);
+  const slots=plans.map(p=>result.get(p));
+  assert(slots.every((s,i)=>s.offset===0&&s.top===px(plans[i].startMin)));
+  assert.equal(slots[0].position,0);
+  assert(slots[2].position-slots[1].position>=30,'touching arrows need different lanes');
+  assert.equal(slots[3].position,50,"later isolated nested rail remains centered");
+  assert.equal(slots[4].position,0);
+  for(let i=0;i<slots.length;i++)for(let j=i+1;j<slots.length;j++){
+    const a=slots[i],b=slots[j];
+    if(a.top+a.height>b.top&&b.top+b.height>a.top)
+      assert(a.labelEnd<=b.labelStart||b.labelEnd<=a.labelStart,'labels must not overlap in both dimensions');
+  }
+  assert.equal(JSON.stringify(plans),before);
+});
+
+test('very close independent daily events also get separate rails without changing their start time',()=>{
+  const code=src.slice(src.indexOf('  function layoutSegments('),src.indexOf('  function decorateArrowPlan('));
+  const sandbox=vm.createContext({});
+  vm.runInContext(code+'; this.segments=layoutSegments; this.slots=layoutArrowLabelSlots;',sandbox);
+  const p=[{startMin:600,endMin:605},{startMin:605,endMin:610},{startMin:610,endMin:615}];
+  const px=m=>m*2/3, entries=sandbox.segments(p.map(ref=>({ref,startMs:ref.startMin,endMs:ref.endMin})),true);
+  const slots=sandbox.slots(entries,px,px,true);
+  assert.equal(new Set(p.map(x=>slots.get(x).position)).size,3);
+  assert(p.every(x=>slots.get(x).top===px(x.startMin)&&slots.get(x).offset===0));
+});
