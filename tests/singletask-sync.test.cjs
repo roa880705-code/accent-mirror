@@ -147,14 +147,21 @@ function harness({ local = {}, remote = [], sharedRemote = null, session = ACCOU
         return { error:null, data:[{key:payload.key}] };
       };
       return {
-        select: () => ({
-          eq: async () => {
+        select: () => {
+          let keys;
+          const read = async () => {
             reads++;
             if (firstRead && reads === 1) return firstRead.promise;
             const error = readErrors.shift();
-            return error ? { data: null, error } : { data: [...remoteRows.values()], error: null };
-          },
-        }),
+            return error ? { data: null, error } : { data: [...remoteRows.values()].filter(r=>!keys||keys.includes(r.key)), error: null };
+          };
+          const query = {
+            eq(key, userId) { assert.equal(key, 'user_id'); assert.equal(userId, session.user.id); return query; },
+            in(key, values) { assert.equal(key, 'key'); keys=values; return query; },
+            then(resolve,reject) { return read().then(resolve,reject); },
+          };
+          return query;
+        },
         insert: payload => write(payload, null, true),
         update: payload => {
           let expected;
@@ -803,7 +810,7 @@ test('V2 detects restore before send, never merges old notes or sends stale task
   h.edit({day:'offline note'},'dailyNotes:v1');
   h.edit(['old tasks']);
   generationState.value='1';remote.set(KEY,row(['restored']));remote.set('dailyNotes:v1',row({day:'restored'},'dailyNotes:v1'));
-  await h.runTimeout(8000);
+  await h.runTimeout(1800);
   assert.equal(h.rpcWrites.length,0);assert.equal(h.writes.length,0);
   assert.ok(h.gate.hidden===false);assert.match(h.gateStatus.textContent,/復元/);
   assert.deepEqual(remote.get('dailyNotes:v1').value,{day:'restored'});
@@ -1173,4 +1180,161 @@ test('aggregate accepts four valid counts only and discards an old account respo
   other.auth('SIGNED_IN',ACCOUNT_B);
   pause.resolve({data:good,error:null});
   assert.equal(await request,null);
+});
+
+const NOTE='dailyNotes:v1', SHORT_NOTE='briefingMemo:v1', NOTE_DAY='2026-12-25', NEXT_NOTE_DAY='2026-12-26';
+const noteLocal=(h,key=NOTE)=>JSON.parse(h.localStorage.getItem('todoStopwatch:'+key)||'{}');
+const noteValue=text=>({[NOTE_DAY]:text});
+const cloudNote=(db,key=NOTE)=>db.has(key)?JSON.parse(JSON.stringify(db.get(key).value)):undefined;
+const noteEdit=(h,value,key=NOTE)=>h.edit(value,key);
+function memoFixture(text, key=NOTE) {
+  return new Map([[key,row(noteValue(text),key)]]);
+}
+
+test('ordinary memo corrections and deletions propagate; stale devices never concatenate old text',async()=>{
+  for (const key of [NOTE,SHORT_NOTE]) {
+    const db=memoFixture('【架空名】\n・元の文章',key);
+    const a=harness({sharedRemote:db}),b=harness({sharedRemote:db});
+    await Promise.all([a.ready(),b.ready()]);
+    noteEdit(a,noteValue('【架空名】\n・訂正済み'),key);
+    await a.runTimeout(1800);
+    assert.deepEqual(cloudNote(db,key),noteValue('【架空名】\n・訂正済み'));
+    const reopened=harness({sharedRemote:db,local:b.localEntries()});
+    await reopened.ready();
+    assert.deepEqual(noteLocal(reopened,key),cloudNote(db,key));
+    assert.equal(reopened.writes.length,0);
+    noteEdit(reopened,{},key);
+    await reopened.runTimeout(1800);
+    assert.deepEqual(cloudNote(db,key),{});
+    const stale=harness({sharedRemote:db,local:a.localEntries()});
+    await stale.ready();
+    assert.deepEqual(noteLocal(stale,key),{});
+    assert.equal(stale.writes.length,0);
+  }
+});
+
+test('two independent same-day edits and a third date change merge, with no duplicated base',async()=>{
+  const base='朝：確認\n昼：準備\n夜：終了';
+  const db=memoFixture(base),a=harness({sharedRemote:db}),b=harness({sharedRemote:db});
+  await Promise.all([a.ready(),b.ready()]);
+  noteEdit(a,noteValue('朝：確認済み\n昼：準備\n夜：終了'));
+  noteEdit(b,{[NOTE_DAY]:'朝：確認\n昼：準備\n夜：片付け', [NEXT_NOTE_DAY]:'翌日'});
+  await a.runTimeout(1800);await b.runTimeout(1800);
+  assert.deepEqual(cloudNote(db),{[NOTE_DAY]:'朝：確認済み\n昼：準備\n夜：片付け',[NEXT_NOTE_DAY]:'翌日'});
+  assert.equal(b.window.AppSync.conflictArchive(),null);
+  assert.equal(b.reloads,0);
+});
+
+test('simultaneous inserts at the same position retain both once, including emoji',async()=>{
+  const db=memoFixture('見出し\n'),a=harness({sharedRemote:db}),b=harness({sharedRemote:db});
+  await Promise.all([a.ready(),b.ready()]);
+  noteEdit(a,noteValue('見出し\n甲😀\n'));
+  noteEdit(b,noteValue('見出し\n乙🍀\n'));
+  await a.runTimeout(1800);await b.runTimeout(1800);
+  assert.deepEqual(cloudNote(db),noteValue('見出し\n甲😀\n乙🍀\n'));
+  const reopen=harness({sharedRemote:db,local:a.localEntries()});await reopen.ready();
+  assert.deepEqual(noteLocal(reopen),cloudNote(db));
+  assert.equal(reopen.writes.length,0);
+});
+
+test('overlapping replacements preserve losing original in recovery and apply disjoint changes', async()=>{
+  const db=memoFixture('ABC\nold\nXYZ'),a=harness({sharedRemote:db}),b=harness({sharedRemote:db});
+  await Promise.all([a.ready(),b.ready()]);
+  noteEdit(a,noteValue('ABC\nred\nXYZ')); noteEdit(b,noteValue('ABC\nblue\nXYZ!'));
+  await a.runTimeout(1800);await b.runTimeout(1800);
+  assert.deepEqual(cloudNote(db),noteValue('ABC\nred\nXYZ!'));
+  const backup=JSON.parse(b.window.AppSync.conflictArchive());
+  assert.deepEqual(backup.records[0].value,noteValue('ABC\nblue\nXYZ!'));
+  assert.match(b.status.textContent,/退避/);
+});
+
+test('concurrent clear and edit keep cloud winner and archive the local alternative',async()=>{
+  const db=memoFixture('元のメモ'),a=harness({sharedRemote:db}),b=harness({sharedRemote:db});
+  await Promise.all([a.ready(),b.ready()]);
+  noteEdit(a,{}); noteEdit(b,noteValue('元のメモに追記'));
+  await a.runTimeout(1800); await b.runTimeout(1800);
+  assert.deepEqual(cloudNote(db),{});
+  assert.deepEqual(JSON.parse(b.window.AppSync.conflictArchive()).records[0].value,noteValue('元のメモに追記'));
+});
+
+test('a pre-upgrade dirty memo with unknown ancestor is archived, never appended to cloud',async()=>{
+  const db=memoFixture('クラウドで訂正済み');
+  const h=harness({sharedRemote:db,local:{
+    ['todoStopwatch:'+NOTE]:JSON.stringify(noteValue('端末の未送信')),
+    [META]:JSON.stringify({[NOTE]:{editedAt:1798000000000,syncedAt:1797999999999}})
+  }});
+  await h.ready();
+  assert.deepEqual(noteLocal(h),cloudNote(db));
+  assert.deepEqual(JSON.parse(h.window.AppSync.conflictArchive()).records[0].value,noteValue('端末の未送信'));
+  assert.equal(h.writes.length,0);
+});
+
+test('user can remove legacy duplicate text without it coming back after another device reopens',async()=>{
+  const duplicate='架空の内容\n\n----- 他端末の内容 -----\n\n架空の内容（旧）';
+  const db=memoFixture(duplicate),a=harness({sharedRemote:db}),b=harness({sharedRemote:db});
+  await Promise.all([a.ready(),b.ready()]);
+  noteEdit(a,noteValue('架空の内容'));await a.runTimeout(1800);
+  const reopened=harness({sharedRemote:db,local:b.localEntries()});await reopened.ready();
+  assert.deepEqual(noteLocal(reopened),noteValue('架空の内容'));
+  assert.equal(reopened.writes.length,0);
+});
+
+test('memo merge retries conditional write races using the original base after reload',async()=>{
+  const db=memoFixture('ABC\nXYZ'),a=harness({sharedRemote:db,beforeWrite:(_p,rows)=>{
+    rows.set(NOTE,{key:NOTE,value:noteValue('ABC!\nXYZ'),updated_at:'2020-01-02T00:00:00Z'});
+  }});
+  await a.ready();noteEdit(a,noteValue('ABC\nXYZ?'));await a.runTimeout(1800);
+  assert.deepEqual(noteLocal(a),noteValue('ABC\nXYZ?'));
+  const reopened=harness({sharedRemote:db,local:a.localEntries()});await reopened.ready();
+  assert.deepEqual(cloudNote(db),noteValue('ABC!\nXYZ?'));
+  assert.deepEqual(noteLocal(reopened),cloudNote(db));
+});
+
+test('memo edit arriving during a successful merged write does not erase unseen remote text',async()=>{
+  const db=memoFixture('ABC\nXYZ'),hold=deferred();let entered=false;
+  const a=harness({sharedRemote:db,beforeWrite:async()=>{if(!entered){entered=true;await hold.promise;}}});
+  await a.ready();db.set(NOTE,{key:NOTE,value:noteValue('ABC!\nXYZ'),updated_at:'2020-01-02T00:00:00Z'});
+  noteEdit(a,noteValue('ABC\nXYZ?'));const first=a.runTimeout(1800);await a.drain();assert.ok(entered);
+  noteEdit(a,noteValue('ABC\nXYZ??'));hold.resolve();await first;
+  await a.runTimeout(1800);
+  assert.deepEqual(cloudNote(db),noteValue('ABC!\nXYZ??'));
+  assert.deepEqual(noteLocal(a),cloudNote(db));
+});
+
+test('live memo polling skips active IME conversion, applies remote only after composition, and never reloads',async()=>{
+  const db=memoFixture('元のメモ'),a=harness({sharedRemote:db});
+  await a.ready();assert.equal(a.window.AppDataStorage.openView(),true);
+  let composing=true, applied=[];
+  a.window.AppSync.registerMemoView({visible:()=>true,composing:key=>key===NOTE&&composing,
+    apply:(key,value,patches)=>applied.push({key,value:JSON.parse(JSON.stringify(value)),patches:patches('😀abc','😀aXbc')})});
+  db.set(NOTE,{key:NOTE,value:noteValue('新しいメモ'),updated_at:'2020-01-02T00:00:00Z'});
+  await a.tick(5000);
+  assert.equal(applied.length,0);assert.deepEqual(noteLocal(a),noteValue('元のメモ'));
+  composing=false;await a.tick(5000);
+  assert.deepEqual(noteLocal(a),noteValue('新しいメモ'));
+  assert.equal(applied.length,1);assert.equal(applied[0].patches[0].start,3);
+  assert.equal(a.reloads,0);assert.equal(a.writes.length,0);
+});
+
+test('failed memo conflict archive never discards an unsent conflicting edit',async()=>{
+  const db=memoFixture('ABC'),a=harness({sharedRemote:db,failConflictSave:true});
+  await a.ready();noteEdit(a,noteValue('111'));
+  db.set(NOTE,{key:NOTE,value:noteValue('222'),updated_at:'2020-01-02T00:00:00Z'});
+  await a.runTimeout(1800);
+  assert.deepEqual(cloudNote(db),noteValue('222'));
+  assert.deepEqual(noteLocal(a),noteValue('111'));
+  assert.equal(a.writes.length,0);
+});
+
+test('disjoint changes on the same line merge and an overlapping incremental insertion is not doubled',async()=>{
+  const db=memoFixture('ABC時間XYZ'),a=harness({sharedRemote:db}),b=harness({sharedRemote:db});
+  await Promise.all([a.ready(),b.ready()]);
+  noteEdit(a,noteValue('ABC!時間XYZ'));noteEdit(b,noteValue('ABC時間XYZ?'));
+  await a.runTimeout(1800);await b.runTimeout(1800);
+  assert.deepEqual(cloudNote(db),noteValue('ABC!時間XYZ?'));
+  const c=harness({sharedRemote:db}),d=harness({sharedRemote:db});
+  await Promise.all([c.ready(),d.ready()]);
+  noteEdit(c,noteValue('ABC!時間XYZ?追加'));noteEdit(d,noteValue('ABC!時間XYZ?追加の文章'));
+  await c.runTimeout(1800);await d.runTimeout(1800);
+  assert.deepEqual(cloudNote(db),noteValue('ABC!時間XYZ?追加の文章'));
 });

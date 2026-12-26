@@ -639,7 +639,12 @@ function installReleaseFixtureSdk() {
         }
         if(table!=='app_data')throw Error('Unexpected fixture table '+table);
         return {
-          select(){return {eq:(key,value)=>send('read',{user:value,key})};},
+          select(){
+            let user,key,keys;
+            const q={eq(k,v){key=k;user=v;return q;},in(k,v){if(k!=='key')throw Error('unexpected filter');keys=v;return q;},
+              then(resolve,reject){return send('read',{user,key,keys}).then(resolve,reject);}};
+            return q;
+          },
           insert(payload){return send('write',{payload,expected:null,insert:true});},
           update(payload){
             const filters={};
@@ -672,7 +677,7 @@ function createReleaseCloud(){
     }
     if(op==='read'){
       if(arg.key!=='user_id'||arg.user!==arg.activeUser)return error('fixture account mismatch');
-      return reply([...rows(arg.user).values()]);
+      return reply([...rows(arg.user).values()].filter(r=>!arg.keys||arg.keys.includes(r.key)));
     }
     if(op==='write'){
       const p=arg.payload;
@@ -2001,4 +2006,61 @@ test('weekly smart titles display substantially more characters in short arrows 
       assert.deepEqual(errors,[]);
     } finally {await context.close();}
   }
+});
+
+test('two signed-in mobile browsers edit the same live memos without reload, preserve IME and cursor, and sync deletion', {timeout:90000}, async()=>{
+  const cloud=createReleaseCloud(),ca={user:'fixture-a'},cb={user:'fixture-a'};
+  const a=await openReleaseBrowser(cloud,ca,390,740);
+  let b;
+  try {
+    const p=a.page, day=(await todayInfo(p)).daily;
+    const NOTE='dailyNotes:v1', SHORT='briefingMemo:v1';
+    const seed=(key,text)=>cloud.rows('fixture-a').set(key,{key,value:{[day]:text},updated_at:'2026-01-01T00:00:00.000Z'});
+    const base='朝：確認\n昼：準備\n夜：終了';
+    seed(NOTE,base);seed(SHORT,'ABC時間XYZ');
+    await p.locator('#beginnerGuideSkip').tap();
+    await loginFixture(p,'fixture-a');
+    await switchTab(p,'daily');
+    b=await openReleaseBrowser(cloud,cb,390,740);
+    const q=b.page;
+    await q.locator('#beginnerGuideSkip').tap();
+    await loginFixture(q,'fixture-a');
+    await switchTab(q,'daily');
+    const pn=p.locator('#dailyNotesInput'),qn=q.locator('#dailyNotesInput'),
+      ps=p.locator('#briefingMemoInput'),qs=q.locator('#briefingMemoInput');
+    assert.equal(await pn.inputValue(),base);assert.equal(await qn.inputValue(),base);
+    for(const page of [p,q])await page.evaluate(()=>{window.fixtureMemoDocument='no-reload';});
+    const expected='朝：確認済み\n昼：準備\n夜：片付け';
+    await Promise.all([pn.fill('朝：確認済み\n昼：準備\n夜：終了'),qn.fill('朝：確認\n昼：準備\n夜：片付け')]);
+    await fixtureEventually(()=>cloud.rows('fixture-a').get(NOTE)?.value?.[day]===expected,'concurrent memo edits did not combine');
+    for(const page of [p,q])await page.waitForFunction(text=>document.getElementById('dailyNotesInput').value===text,expected);
+    assert.equal(await p.evaluate(()=>document.activeElement.id),'dailyNotesInput');
+    assert.equal(await q.evaluate(()=>document.activeElement.id),'dailyNotesInput');
+    // Incoming insertion before the live selection must preserve the caret.
+    await qs.focus();await qs.evaluate(e=>e.setSelectionRange(5,5));
+    await ps.fill('先頭ABC時間XYZ');
+    await q.waitForFunction(()=>document.getElementById('briefingMemoInput').value==='先頭ABC時間XYZ');
+    assert.equal(await qs.evaluate(e=>e.selectionStart),7);
+    assert.equal(await q.evaluate(()=>document.activeElement.id),'briefingMemoInput');
+    // Incoming data may never interrupt the IME conversion.
+    await qs.dispatchEvent('compositionstart',{data:'仮'});
+    await ps.fill('先頭ABC時間XYZ追加');
+    await fixtureEventually(()=>cloud.rows('fixture-a').get(SHORT)?.value?.[day]==='先頭ABC時間XYZ追加','short memo change was not sent');
+    await q.waitForTimeout(5500);
+    assert.equal(await qs.inputValue(),'先頭ABC時間XYZ');
+    await qs.dispatchEvent('compositionend',{data:''});
+    await q.waitForFunction(()=>document.getElementById('briefingMemoInput').value==='先頭ABC時間XYZ追加');
+    // A deletion and then a new edit on the other device must not revive old content.
+    await pn.fill('');
+    await q.waitForFunction(()=>document.getElementById('dailyNotesInput').value==='');
+    assert.deepEqual(cloud.rows('fixture-a').get(NOTE).value,{});
+    await qn.fill('新しいメモ');
+    await p.waitForFunction(()=>document.getElementById('dailyNotesInput').value==='新しいメモ');
+    assert.deepEqual(cloud.rows('fixture-a').get(NOTE).value,{[day]:'新しいメモ'});
+    for(const page of [p,q]){
+      assert.equal(await page.evaluate(()=>window.fixtureMemoDocument),'no-reload');
+      assert.equal(await page.evaluate(()=>window.AppSync.conflictArchive()),null);
+    }
+    assert.deepEqual(a.errors,[]);assert.deepEqual(b.errors,[]);
+  }finally{await a.context.close();if(b)await b.context.close();}
 });

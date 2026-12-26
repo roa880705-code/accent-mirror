@@ -1363,6 +1363,43 @@
     saveDailyNotes();
   });
 
+  // Live memo reconciliation: update only these fields, never redraw the
+  // calendar or replace an unfinished Japanese IME conversion.
+  const memoInputs = {
+    "briefingMemo:v1": briefingMemoInput,
+    "dailyNotes:v1": dailyNotesInput,
+  };
+  const composingMemos = new Set();
+  for (const [key, input] of Object.entries(memoInputs)) {
+    input.addEventListener("compositionstart", () => composingMemos.add(key));
+    input.addEventListener("compositionend", () => {
+      composingMemos.delete(key);
+      // Some browsers commit the final conversion before compositionend.
+      input.dispatchEvent(new Event("input"));
+    });
+    input.addEventListener("blur", () => composingMemos.delete(key));
+  }
+  window.AppSync?.registerMemoView({
+    visible: () => !!document.querySelector(".tab-daily.active"),
+    composing: key => composingMemos.has(key),
+    apply(key, value, patchesForText) {
+      // Replace the in-memory map too, so a later edit to another date
+      // cannot accidentally overwrite newly received text.
+      if (key === "briefingMemo:v1") briefingMemos = value;
+      else if (key === "dailyNotes:v1") dailyNotes = value;
+      else return;
+      if (!document.querySelector(".tab-daily.active")) return;
+      const input = memoInputs[key], next = value[weekAnchor] || "";
+      if (input.value === next) return;
+      const scrollTop = input.scrollTop, scrollLeft = input.scrollLeft;
+      for (const patch of patchesForText(input.value, next)) {
+        input.setRangeText(patch.text, patch.start, patch.end, "preserve");
+      }
+      input.scrollTop = scrollTop;
+      input.scrollLeft = scrollLeft;
+    },
+  });
+
   sideworkCircle.addEventListener("click", () => {
     // Runs independently: does not stop whichever regular watch is active.
     if (state.sidework.running) {
