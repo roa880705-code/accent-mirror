@@ -5694,6 +5694,23 @@
     if (dragPreviewEl && dragPreviewEl.parentElement) dragPreviewEl.parentElement.removeChild(dragPreviewEl);
   }
 
+  // Unscheduled task chips keep their existing 15-minute snap. Use the
+  // same preview value for the floating readout and the final drop, so the
+  // time shown to the user is exactly the time that will be saved.
+  function showTaskPlacementPreview(ctx, dayCol, label, clientX, clientY) {
+    const rawMin = pxToDayMin(clientY - dayCol.getBoundingClientRect().top);
+    const startMin = Math.max(calendarHourRange.startMin,
+      Math.min(calendarHourRange.endMin - PLAN_DEFAULT_MIN, Math.round(rawMin / 15) * 15));
+    ctx.previewStartMin = startMin;
+    showDragPreview(dayCol, label, startMin, PLAN_DEFAULT_MIN);
+    showPlanDrawReadout({ dateStr: dayCol.dataset.date, startMin, endMin: startMin + PLAN_DEFAULT_MIN }, clientX, clientY);
+  }
+
+  function clearTaskPlacementPreview() {
+    clearDragPreview();
+    clearPlanDrawReadout();
+  }
+
   // --- a small floating chip that tracks the pointer 1:1 for the whole
   // drag, so the item visibly "sticks" to the finger/cursor even before
   // (or without ever) landing on a valid drop target — showDragPreview
@@ -8309,7 +8326,7 @@
           unscheduledZoneCols().forEach((c) => c.classList.remove("drop-target"));
           calendarUnscheduledRow.classList.remove("drop-target");
           ctx.targetCol = null;
-          clearDragPreview();
+          clearTaskPlacementPreview();
           return;
         }
 
@@ -8344,7 +8361,7 @@
         if (overZone) {
           Array.from(calendarWeekGrid.children).forEach((c) => c.classList.remove("drop-target"));
           ctx.targetCol = zoneTargetCol;
-          clearDragPreview();
+          clearTaskPlacementPreview();
           return;
         }
         if (unschedCols.length) unschedCols.forEach((c) => c.classList.remove("drop-target"));
@@ -8371,14 +8388,9 @@
         ctx.targetCol = weekTargetCol;
         ctx.clientY = e.clientY;
         if (weekTargetCol) {
-          const colRect = weekTargetCol.getBoundingClientRect();
-          const relY = e.clientY - colRect.top;
-          const rawMin = pxToDayMin(relY);
-          let startMin = Math.round(rawMin / 15) * 15;
-          startMin = Math.max(calendarHourRange.startMin, Math.min(calendarHourRange.endMin - PLAN_DEFAULT_MIN, startMin));
-          showDragPreview(weekTargetCol, labelOf(ctx.item, ctx.fallbackLabel), startMin, PLAN_DEFAULT_MIN);
+          showTaskPlacementPreview(ctx, weekTargetCol, labelOf(ctx.item, ctx.fallbackLabel), e.clientX, e.clientY);
         } else {
-          clearDragPreview();
+          clearTaskPlacementPreview();
         }
         return;
       }
@@ -8392,7 +8404,7 @@
         calendarThisWeekBox.classList.remove("drop-target");
         Array.from(calendarWeekGrid.children).forEach((c) => c.classList.remove("drop-target"));
         ctx.targetCol = null;
-        clearDragPreview();
+        clearTaskPlacementPreview();
         return;
       }
 
@@ -8405,7 +8417,7 @@
       if (overThisWeekBox) {
         Array.from(calendarWeekGrid.children).forEach((c) => c.classList.remove("drop-target"));
         ctx.targetCol = null;
-        clearDragPreview();
+        clearTaskPlacementPreview();
         return;
       }
 
@@ -8430,14 +8442,9 @@
       ctx.clientY = e.clientY;
 
       if (targetCol) {
-        const colRect = targetCol.getBoundingClientRect();
-        const relY = e.clientY - colRect.top;
-        const rawMin = pxToDayMin(relY);
-        let startMin = Math.round(rawMin / 15) * 15;
-        startMin = Math.max(calendarHourRange.startMin, Math.min(calendarHourRange.endMin - PLAN_DEFAULT_MIN, startMin));
-        showDragPreview(targetCol, labelOf(ctx.item, ctx.fallbackLabel), startMin, PLAN_DEFAULT_MIN);
+        showTaskPlacementPreview(ctx, targetCol, labelOf(ctx.item, ctx.fallbackLabel), e.clientX, e.clientY);
       } else {
-        clearDragPreview();
+        clearTaskPlacementPreview();
       }
       return;
     }
@@ -8448,7 +8455,7 @@
     }
   }
 
-  function onTrayItemDragEnd() {
+  function onTrayItemDragEnd(e) {
     if (!trayDragCtx) return;
     const ctx = trayDragCtx;
     document.removeEventListener("pointermove", onTrayItemDragMove);
@@ -8462,8 +8469,14 @@
     calendarUnscheduledRow.classList.remove("drop-target");
     calendarUnplannedBox.classList.remove("drop-target");
     calendarThisWeekBox.classList.remove("drop-target");
-    clearDragPreview();
+    clearTaskPlacementPreview();
     clearDragGhost();
+
+    if (e?.type === "pointercancel" && ctx.phase === "schedule") {
+      ctx.chip.classList.remove("dragging");
+      trayDragCtx = null;
+      return;
+    }
 
     // 今週中チップのタップ(子タスクを抱えていれば展開/折りたたみの
     // 切り替え、そうでなければhandleThisWeekLeafTap)は、実機の指の揺れで
@@ -8554,7 +8567,7 @@
 
     if (ctx.phase === "schedule") {
       ctx.chip.classList.remove("dragging");
-      const { item, dateStr, targetCol, clientY, overUnplannedBox, overThisWeekBox, overZone, fallbackLabel, scopeType } = ctx;
+      const { item, dateStr, targetCol, overUnplannedBox, overThisWeekBox, overZone, fallbackLabel, scopeType } = ctx;
       trayDragCtx = null;
 
       if (scopeType === "week") {
@@ -8622,11 +8635,7 @@
         }
         const weekStart = dateStr; // trayDragCtxの4番目の引数はweek scopeでは週の月曜日キー
         const targetDate = targetCol.dataset.date;
-        const rect = targetCol.getBoundingClientRect();
-        const relY = clientY - rect.top;
-        const rawMin = pxToDayMin(relY);
-        let startMin = Math.round(rawMin / 15) * 15;
-        startMin = Math.max(calendarHourRange.startMin, Math.min(calendarHourRange.endMin - PLAN_DEFAULT_MIN, startMin));
+        const startMin = ctx.previewStartMin;
         const endMin = startMin + PLAN_DEFAULT_MIN;
         const planId = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
@@ -8701,11 +8710,7 @@
 
       if (!targetCol) return;
 
-      const rect = targetCol.getBoundingClientRect();
-      const relY = clientY - rect.top;
-      const rawMin = pxToDayMin(relY);
-      let startMin = Math.round(rawMin / 15) * 15;
-      startMin = Math.max(calendarHourRange.startMin, Math.min(calendarHourRange.endMin - PLAN_DEFAULT_MIN, startMin));
+      const startMin = ctx.previewStartMin;
       const endMin = startMin + PLAN_DEFAULT_MIN;
       const id = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
@@ -8929,14 +8934,9 @@
         document.querySelectorAll(".monthly-cell.drop-target").forEach((c) => c.classList.remove("drop-target"));
         ctx.targetMonthlyCell = null;
         if (overZone) {
-          clearDragPreview();
+          clearTaskPlacementPreview();
         } else {
-          const colRect = targetCol.getBoundingClientRect();
-          const relY = e.clientY - colRect.top;
-          const rawMin = pxToDayMin(relY);
-          let startMin = Math.round(rawMin / 15) * 15;
-          startMin = Math.max(calendarHourRange.startMin, Math.min(calendarHourRange.endMin - PLAN_DEFAULT_MIN, startMin));
-          showDragPreview(targetCol, ctx.task.label, startMin, PLAN_DEFAULT_MIN);
+          showTaskPlacementPreview(ctx, targetCol, ctx.task.label, e.clientX, e.clientY);
         }
         return;
       }
@@ -8945,7 +8945,7 @@
       // where a chip has no specific time slot to land on, only a date: it
       // always goes into that date's own "time undetermined" list.
       ctx.overZone = false;
-      clearDragPreview();
+      clearTaskPlacementPreview();
       let targetMonthlyCell = null;
       const monthlyCells = Array.from(document.querySelectorAll(".monthly-cell"));
       for (const cell of monthlyCells) {
@@ -9108,7 +9108,7 @@
     }
   }
 
-  function onSomedayChipDragEnd() {
+  function onSomedayChipDragEnd(e) {
     if (!somedayDragCtx) return;
     const ctx = somedayDragCtx;
     document.removeEventListener("pointermove", onSomedayChipDragMove);
@@ -9126,8 +9126,14 @@
     listWrap.classList.remove("drop-target");
     if (ctx.reparentTargetEl) ctx.reparentTargetEl.classList.remove("reparent-target");
     if (ctx.promoteZoneEl) ctx.promoteZoneEl.classList.remove("drop-target");
-    clearDragPreview();
+    clearTaskPlacementPreview();
     clearDragGhost();
+
+    if (e?.type === "pointercancel" && ctx.phase === "schedule") {
+      ctx.chip.classList.remove("dragging");
+      somedayDragCtx = null;
+      return;
+    }
 
     if (ctx.phase === "scroll") {
       const listEl = ctx.listEl;
@@ -9146,7 +9152,7 @@
     if (ctx.phase === "schedule") {
       ctx.chip.classList.remove("dragging");
       somedayDragCtx = null;
-      const { task, targetCol, targetMonthlyCell, targetTaskList, targetPriorityList, targetThisWeekBox, clientY, overZone } = ctx;
+      const { task, targetCol, targetMonthlyCell, targetTaskList, targetPriorityList, targetThisWeekBox, overZone } = ctx;
 
       if (targetCol || targetMonthlyCell || targetTaskList || targetPriorityList || targetThisWeekBox) {
         captureUndoSnapshot();
@@ -9232,11 +9238,7 @@
         return;
       }
 
-      const rect = targetCol.getBoundingClientRect();
-      const relY = clientY - rect.top;
-      const rawMin = pxToDayMin(relY);
-      let startMin = Math.round(rawMin / 15) * 15;
-      startMin = Math.max(calendarHourRange.startMin, Math.min(calendarHourRange.endMin - PLAN_DEFAULT_MIN, startMin));
+      const startMin = ctx.previewStartMin;
       const endMin = startMin + PLAN_DEFAULT_MIN;
       const id = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 

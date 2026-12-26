@@ -1081,6 +1081,131 @@ test('day and week task toggles reclaim vertical space, keep data local and pres
   }finally{await context.close();}
 });
 
+async function verifyTaskTrayPlacementReadout(engine){
+  const tasks=[{id:'day-someday',label:'日いつか',parentId:null},{id:'week-someday',label:'週いつか',parentId:null}];
+  const {page,context,errors}=await open(390,844,true,'light',tasks,engine);
+  try{
+    const today=await todayInfo(page);
+    const addDays=(date,n)=>{const d=new Date(date+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);};
+    const monday=addDays(today.weekly,7),tuesday=addDays(monday,1);
+    const item=label=>({label,elapsedMs:0,running:false,startedAt:null,planId:null,showOnMonthly:false,priority:false,completed:false});
+    await page.evaluate(({monday,weekTask,dayTask})=>{
+      window.AppDataStorage.setItem('todoStopwatch:thisWeekTasks:v1',JSON.stringify({[monday]:[weekTask]}));
+      window.AppDataStorage.setItem('todoStopwatch:drafts:v1',JSON.stringify({[monday]:[dayTask]}));
+      localStorage.setItem('todoStopwatch:weeklyWeekendVisible:v1','0');
+    },{monday,weekTask:{label:'週今週中'},dayTask:item('週当日中')});
+    await page.reload();
+    const add=async(selector,label)=>{
+      await page.locator(selector).tap();
+      await page.locator('#nameModalInput').fill(label);
+      await page.locator('#nameModalOk').tap();
+    };
+    const readout=page.locator('#planDrawReadout');
+    const dateLabel=date=>{const d=new Date(date+'T12:00:00Z');return (d.getUTCMonth()+1)+'/'+d.getUTCDate()+'('+['日','月','火','水','木','金','土'][d.getUTCDay()]+')';};
+    const hm=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+    const point=async(prefix,date,minute)=>page.evaluate(({prefix,date,minute})=>{
+      const col=document.querySelector('#'+prefix+'WeekGrid .calendar-day-col[data-date="'+date+'"]');
+      const r=col.getBoundingClientRect();
+      return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+minute*2/3)};
+    },{prefix,date,minute});
+    const readPlans=()=>page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1')||'{}'));
+    const assertAt=async(prefix,date,minute,p,label)=>{
+      await readout.waitFor({state:'visible'});
+      assert.equal(await page.locator('#planDrawReadoutDate').textContent(),dateLabel(date));
+      assert.equal(await page.locator('#planDrawReadoutTime').textContent(),hm(minute)+'〜'+hm(minute+30));
+      const preview=page.locator('#'+prefix+'WeekGrid .cal-plan-preview');
+      assert.equal(await preview.textContent(),label);
+      assert.equal(await preview.evaluate(e=>e.parentElement.dataset.date),date);
+      assert.equal(await preview.evaluate(e=>parseFloat(e.style.top)),minute*2/3);
+      assert.equal(await readout.evaluate((e,p)=>{
+        const r=e.getBoundingClientRect(),v=window.visualViewport;
+        return r.left>=v.offsetLeft&&r.right<=v.offsetLeft+v.width+1&&r.top>=v.offsetTop&&r.bottom<=v.offsetTop+v.height+1&&
+          (r.bottom<=p.y-40||r.top>=p.y+40)&&getComputedStyle(e).pointerEvents==='none';
+      },p),true);
+    };
+    const drag=async({prefix,source,label,firstDate,finalDate=firstDate,minute,checkLeave=false,cancel=false})=>{
+      await page.locator('#'+prefix+'WeekBody').evaluate(e=>e.scrollTop=330);
+      await source.waitFor({state:'visible'});
+      const from=await source.boundingBox();
+      const dest=await point(prefix,firstDate,minute);
+      const x=from.x+from.width/2,y=from.y+from.height/2;
+      const old=await readPlans();
+      await page.mouse.move(x,y);
+      await page.mouse.down();
+      // Lift vertically first; horizontal motion in a task tray is scrolling.
+      await page.mouse.move(x,y+Math.sign(dest.y-y)*20,{steps:3});
+      await page.mouse.move(dest.x,dest.y,{steps:6});
+      await assertAt(prefix,firstDate,minute,dest,label);
+      assert.deepEqual(await readPlans(),old);
+      if(checkLeave){
+        await page.mouse.move(8,dest.y,{steps:4});
+        await readout.waitFor({state:'hidden'});
+        assert.equal(await page.locator('#'+prefix+'WeekGrid .cal-plan-preview').count(),0);
+        await page.mouse.move(dest.x,dest.y,{steps:4});
+        await assertAt(prefix,firstDate,minute,dest,label);
+      }
+      const final=await point(prefix,finalDate,minute+15);
+      await page.mouse.move(final.x,final.y,{steps:5});
+      await assertAt(prefix,finalDate,minute+15,final,label);
+      if(cancel)await page.evaluate(()=>document.dispatchEvent(new PointerEvent('pointercancel',{bubbles:true})));
+      await page.mouse.up();
+      await readout.waitFor({state:'hidden'});
+      assert.equal(await page.locator('#'+prefix+'WeekGrid .cal-plan-preview').count(),0);
+      assert.equal(await page.locator('.drag-ghost').count(),0);
+      if(cancel){
+        assert.deepEqual(await readPlans(),old);
+        assert.equal(await source.isVisible(),true);
+      }else{
+        const plans=await readPlans();
+        const saved=plans[finalDate].find(p=>p.label===label);
+        assert.deepEqual([saved.startMin,saved.endMin,saved.plannerKind],[minute+15,minute+45,'task']);
+        assert.equal(await source.count(),0);
+      }
+    };
+    await switchTab(page,'daily');
+    await page.locator('#calendarTaskVisibilityBtn').tap();
+    await add('#calendarUnscheduledRow button[aria-label="今日中のタスクを追加"]','日今日中');
+    await add('#calendarPriorityAddBtn','日最優先');
+    await add('#calendarThisWeekAddBtn','日今週中');
+    const daily=[
+      ['#calendarUnplannedList [data-someday-id="day-someday"]','日いつか'],
+      ['#calendarThisWeekList button.cal-unplanned-chip','日今週中'],
+      ['#calendarUnscheduledRow .cal-unscheduled-row','日今日中'],
+      ['#calendarPriorityList button.cal-unplanned-chip','日最優先']
+    ];
+    // Cancelling from both independently implemented drag paths leaves the task untouched.
+    for(const [selector,label] of daily.slice(0,2)){
+      const source=page.locator(selector).filter({hasText:label});
+      await drag({prefix:'calendar',source,label,firstDate:today.daily,minute:600,checkLeave:true,cancel:true});
+    }
+    for(const [selector,label] of daily){
+      const source=page.locator(selector).filter({hasText:label});
+      await drag({prefix:'calendar',source,label,firstDate:today.daily,minute:600});
+    }
+    await switchTab(page,'weekly');
+    await page.locator('#weeklyNextBtn').tap();
+    await page.locator('#weeklyTaskVisibilityBtn').tap();
+    for(const [selector,label,finalDate] of [
+      ['#weeklyUnplannedList [data-someday-id="week-someday"]','週いつか',tuesday],
+      ['#weeklyThisWeekList button.cal-unplanned-chip','週今週中',tuesday],
+      ['#weeklyUnscheduledRow .cal-unscheduled-row','週当日中',monday]
+    ]){
+      const source=page.locator(selector).filter({hasText:label});
+      await drag({prefix:'weekly',source,label,firstDate:monday,finalDate,minute:600,checkLeave:true});
+    }
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+
+test('task tray placement shows date and matching drop time in daily and five-day weekly views',async()=>{
+  await verifyTaskTrayPlacementReadout(browser);
+});
+
+test('WebKit mobile: task tray placement readout follows time and day and clears on cancel',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();
+  try{await verifyTaskTrayPlacementReadout(engine);}finally{await engine.close();}
+});
+
 test('expand and collapse weekly tree changes only that category, closing earlier individual drilldown',async()=>{
   const {page,context,errors}=await open(390,844,true);
   try{

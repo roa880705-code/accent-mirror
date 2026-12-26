@@ -203,3 +203,25 @@ test('buffer rails reserve the second arrow only where a buffered plan occupies 
   assert.equal(day.get(isolated).labelBufferLaneCount,0);
   assert.equal(JSON.stringify(plans),before);
 });
+
+
+test('task tray placement uses the exact displayed 15-minute slot and clears both overlays',()=>{
+  const code=src.slice(src.indexOf('  function showTaskPlacementPreview('),src.indexOf('  // --- a small floating chip'));
+  const calls=[];
+  const sandbox=vm.createContext({
+    calendarHourRange:{startMin:420,endMin:1200},PLAN_DEFAULT_MIN:30,
+    pxToDayMin:px=>420+px*1.5,
+    showDragPreview:(col,label,start,duration)=>calls.push(['preview',col.dataset.date,label,start,duration]),
+    showPlanDrawReadout:(ctx,x,y)=>calls.push(['readout',ctx.dateStr,ctx.startMin,ctx.endMin,x,y]),
+    clearDragPreview:()=>calls.push(['clear preview']),clearPlanDrawReadout:()=>calls.push(['clear readout'])
+  });
+  vm.runInContext(code+';this.preview=showTaskPlacementPreview;this.clear=clearTaskPlacementPreview;',sandbox);
+  const ctx={},col={dataset:{date:'2026-12-28'},getBoundingClientRect:()=>({top:100})};
+  for(const [y,start] of [[20,420],[200,570],[999,1170]]){
+    sandbox.preview(ctx,col,'task',64,y);
+    assert.equal(ctx.previewStartMin,start);
+    assert.deepEqual(calls.splice(0),[['preview','2026-12-28','task',start,30],['readout','2026-12-28',start,start+30,64,y]]);
+  }
+  sandbox.clear();
+  assert.deepEqual(calls,[['clear preview'],['clear readout']]);
+});
