@@ -1400,6 +1400,20 @@ async function verifyCompactDailyMemo(engine,width,touch=true){
         x:r.left,y:r.top,width:r.width,height:r.height,scale:window.visualViewport.scale,
         sy,outline,scrollTop:e.scrollTop,frameScroll:e.parentElement.scrollTop};
     });
+    // Both switches are overlaid in the top-right corner; neither consumes
+    // layout height. The reserved text padding avoids obscured typing.
+    const reverseGeometry=await page.locator('.memo-reverse-btn').evaluateAll(buttons=>buttons.map(button=>{
+      const section=button.parentElement, frame=section.querySelector('div:not([hidden])');
+      const field=frame.querySelector('textarea');
+      const r=button.getBoundingClientRect(), f=frame.getBoundingClientRect(), b=section.getBoundingClientRect();
+      const input=field.getBoundingClientRect(), padding=parseFloat(getComputedStyle(field).paddingRight)*(input.width/field.offsetWidth);
+      return {height:r.height,width:r.width,inTopRight:Math.abs(r.top-f.top-1)<1&&Math.abs(f.right-r.right-1)<1,
+        sameFrameHeight:Math.abs(b.height-f.height)<1,clear:input.right-padding<=r.left,
+        clickable:button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),pressed:button.getAttribute('aria-pressed')};
+    }));
+    assert.equal(reverseGeometry.length,2);
+    assert(reverseGeometry.every(g=>g.height>=24&&g.width>=24&&g.inTopRight&&g.sameFrameHeight&&g.clear&&g.clickable&&g.pressed==='false'),JSON.stringify(reverseGeometry));
+    assert.equal(await page.locator('.daily-memo-tabs').count(),0);
     const initial=await stats();
     assert(initial.equalBounds&&initial.interactive&&initial.width>70&&initial.height>100,JSON.stringify(initial));
     assert.equal(initial.font,16);
@@ -1447,9 +1461,9 @@ async function verifyCompactDailyMemo(engine,width,touch=true){
     const click=async selector=>touch?page.locator(selector).tap():page.locator(selector).click();
     assert.equal(await memo.evaluate(e=>getComputedStyle(e).backgroundImage),'none');
     assert.equal(await fixed.isVisible(),false);
-    await click('#fixedMemoTab');
+    await click('#dailyMemoReverseBtn');
     assert.equal(await memo.isVisible(),false);
-    assert.equal(await page.locator('#fixedMemoTab').getAttribute('aria-selected'),'true');
+    assert.equal(await page.locator('#dailyMemoReverseBtn').getAttribute('aria-pressed'),'true');
     const fixedInitial=await stats(fixed);
     assert(fixedInitial.equalBounds&&fixedInitial.interactive&&fixedInitial.width>70&&fixedInitial.height>100,JSON.stringify(fixedInitial));
     assert.equal(fixedInitial.font,16);
@@ -1463,12 +1477,12 @@ async function verifyCompactDailyMemo(engine,width,touch=true){
     await click('#calendarNextBtn');
     assert.equal(await fixed.inputValue(),'共通の覚え書き');
     assert.equal(await fixed.isVisible(),true);
-    await click('#dailyNotesTab');
+    await click('#dailyMemoReverseBtn');
     assert.equal(await memo.inputValue(),'');
     await memo.fill('翌日の記録');
     await click('#calendarPrevBtn');
     assert.equal(await memo.inputValue(),content);
-    await click('#fixedMemoTab');
+    await click('#dailyMemoReverseBtn');
     assert.equal(await fixed.inputValue(),'共通の覚え書き');
     await page.reload();
     await page.locator('.tab-daily.active').waitFor();
@@ -1479,13 +1493,14 @@ async function verifyCompactDailyMemo(engine,width,touch=true){
     await fixed.fill('');
     assert.equal(await page.evaluate(day=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:dailyNotes:v1'))[day],daily),content);
     assert.equal(await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:dailyNotes:v1')).__fixedMemo),undefined);
-    // Short memos have independent tabs and retain the original 64px frame,
+    // Short memos have independent reverse controls and retain the original 64px frame,
     // 12px visual font and native 200-character input limit.
     const fixedShort=page.locator('#fixedBriefingMemoInput');
     assert.equal(await fixedShort.isVisible(),false);
-    await click('#fixedBriefingMemoTab');
+    await click('#briefingMemoReverseBtn');
     assert.equal(await short.isVisible(),false);
     assert.equal(await fixed.isVisible(),true);
+    assert.equal(await page.locator('#briefingMemoReverseBtn').getAttribute('aria-pressed'),'true');
     assert.equal(await fixedShort.getAttribute('maxlength'),'200');
     const fixedShortInitial=await stats(fixedShort);
     assert(fixedShortInitial.equalBounds&&fixedShortInitial.interactive&&Math.abs(fixedShortInitial.height-62)<0.5,JSON.stringify(fixedShortInitial));
@@ -1500,18 +1515,20 @@ async function verifyCompactDailyMemo(engine,width,touch=true){
     await click('#calendarNextBtn');
     assert.equal(await fixedShort.inputValue(),'毎日確認すること');
     assert.equal(await fixedShort.isVisible(),true);
-    await click('#briefingMemoTab');
+    await click('#briefingMemoReverseBtn');
     assert.equal(await short.inputValue(),'');
     await short.fill('翌日の短いメモ');
     await click('#calendarPrevBtn');
     assert.equal(await short.inputValue(),shortContent);
-    await click('#fixedBriefingMemoTab');
-    await click('#dailyNotesTab');
+    await click('#briefingMemoReverseBtn');
+    await click('#dailyMemoReverseBtn');
     assert.equal(await fixedShort.isVisible(),true);
     assert.equal(await memo.inputValue(),content);
     await page.reload();
     await page.locator('.tab-daily.active').waitFor();
     assert.equal(await fixedShort.isVisible(),true);
+    assert.equal(await page.locator('#briefingMemoReverseBtn').getAttribute('aria-pressed'),'true');
+    assert.equal(await page.locator('#dailyMemoReverseBtn').getAttribute('aria-pressed'),'false');
     assert.equal(await fixedShort.inputValue(),'毎日確認すること');
     assert.equal(await memo.isVisible(),true);
     assert.equal(await short.inputValue(),shortContent);
@@ -1523,7 +1540,7 @@ async function verifyCompactDailyMemo(engine,width,touch=true){
   }finally{await context.close();}
 }
 
-test('both compact daily memos retain full-size native inputs and 12px visual fonts at mobile and desktop widths',async()=>{
+test('both compact daily memos use corner reverse controls and retain full-size native inputs and 12px visual fonts at mobile and desktop widths',async()=>{
   for(const width of [320,390,430,1280])await verifyCompactDailyMemo(browser,width,width!==1280);
 });
 
@@ -2585,14 +2602,14 @@ test('two signed-in mobile browsers edit the same live memos without reload, pre
     await qn.fill('新しいメモ');
     await p.waitForFunction(()=>document.getElementById('dailyNotesInput').value==='新しいメモ');
     assert.deepEqual(cloud.rows('fixture-a').get(NOTE).value,{[day]:'新しいメモ'});
-    // Editing two different memo tabs on two devices must combine entries,
-    // and an update to a hidden field is ready when its tab is opened.
-    await p.locator('#fixedMemoTab').tap();
+    // Editing two different memo sides on two devices must combine entries,
+    // and an update to a hidden field is ready when its side is opened.
+    await p.locator('#dailyMemoReverseBtn').tap();
     await p.locator('#fixedMemoInput').fill('共通の情報');
     await qn.fill('日別の更新');
     await fixtureEventually(()=>cloud.rows('fixture-a').get(NOTE)?.value?.__fixedMemo==='共通の情報'&&cloud.rows('fixture-a').get(NOTE)?.value?.[day]==='日別の更新','daily and fixed entries did not merge');
     await q.waitForFunction(()=>document.getElementById('fixedMemoInput').value==='共通の情報');
-    await q.locator('#fixedMemoTab').tap();
+    await q.locator('#dailyMemoReverseBtn').tap();
     assert.equal(await q.locator('#fixedMemoInput').inputValue(),'共通の情報');
     await q.locator('#calendarNextBtn').tap();
     assert.equal(await q.locator('#fixedMemoInput').inputValue(),'共通の情報');
@@ -2602,13 +2619,13 @@ test('two signed-in mobile browsers edit the same live memos without reload, pre
     await p.waitForFunction(()=>document.getElementById('fixedMemoInput').value==='');
     assert.deepEqual(cloud.rows('fixture-a').get(NOTE).value,{[day]:'日別の更新'});
     // The short fixed memo is a different document from both long memos.
-    // Remote updates also reach the hidden short tab, with no page reload.
-    await p.locator('#fixedBriefingMemoTab').tap();
+    // Remote updates also reach the hidden short side, with no page reload.
+    await p.locator('#briefingMemoReverseBtn').tap();
     await p.locator('#fixedBriefingMemoInput').fill('共通短文');
     await qs.fill('翌日の確認');
     await fixtureEventually(()=>cloud.rows('fixture-a').get(SHORT)?.value?.__fixedMemo==='共通短文'&&Object.values(cloud.rows('fixture-a').get(SHORT)?.value||{}).includes('翌日の確認'),'short daily and fixed entries did not merge');
     await q.waitForFunction(()=>document.getElementById('fixedBriefingMemoInput').value==='共通短文');
-    await q.locator('#fixedBriefingMemoTab').tap();
+    await q.locator('#briefingMemoReverseBtn').tap();
     assert.equal(await q.locator('#fixedBriefingMemoInput').inputValue(),'共通短文');
     assert.equal(await q.locator('#fixedMemoInput').inputValue(),'');
     await q.locator('#fixedBriefingMemoInput').fill('共通短文・更新');

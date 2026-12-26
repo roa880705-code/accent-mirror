@@ -1060,11 +1060,11 @@
   const dailyThisWeekDrilldownListEl = document.getElementById("calendarThisWeekDrilldownList");
   const briefingMemoInput = document.getElementById("briefingMemoInput");
   const fixedBriefingMemoInput = document.getElementById("fixedBriefingMemoInput");
-  const briefingMemoTabs = [document.getElementById("briefingMemoTab"), document.getElementById("fixedBriefingMemoTab")];
+  const briefingMemoReverseBtn = document.getElementById("briefingMemoReverseBtn");
   const briefingMemoPanels = [document.getElementById("briefingMemoPanel"), document.getElementById("fixedBriefingMemoPanel")];
   const dailyNotesInput = document.getElementById("dailyNotesInput");
   const fixedMemoInput = document.getElementById("fixedMemoInput");
-  const dailyMemoTabs = [document.getElementById("dailyNotesTab"), document.getElementById("fixedMemoTab")];
+  const dailyMemoReverseBtn = document.getElementById("dailyMemoReverseBtn");
   const dailyMemoPanels = [document.getElementById("dailyNotesPanel"), document.getElementById("fixedMemoPanel")];
   const weeklyWeekLabelEl = document.getElementById("weeklyWeekLabel");
   const weeklyWeekHeaderEl = document.getElementById("weeklyWeekHeader");
@@ -1393,34 +1393,26 @@
   });
 
   // Independent device preferences: switching dates or the other memo
-  // never changes a tab selection.
-  function setupMemoTabs(tabs, panels, preferenceKey) {
-    function select(index, remember = true) {
-      tabs.forEach((tab, i) => {
-        tab.setAttribute("aria-selected", String(i === index));
-        tab.tabIndex = i === index ? 0 : -1;
-        panels[i].hidden = i !== index;
-      });
+  // never changes the selected side. Retain the existing preference keys.
+  function setupMemoReverse(button, panels, preferenceKey, modeNames) {
+    let fixed = false;
+    function select(next, remember = true) {
+      fixed = next;
+      panels[0].hidden = fixed;
+      panels[1].hidden = !fixed;
+      button.setAttribute("aria-pressed", String(fixed));
+      button.title = modeNames[fixed ? 0 : 1] + "に切り替え";
       if (remember) {
-        try { localStorage.setItem(preferenceKey, index === 1 ? "fixed" : "daily"); } catch {}
+        try { localStorage.setItem(preferenceKey, fixed ? "fixed" : "daily"); } catch {}
       }
     }
-    let initial = 0;
-    try { initial = localStorage.getItem(preferenceKey) === "fixed" ? 1 : 0; } catch {}
+    let initial = false;
+    try { initial = localStorage.getItem(preferenceKey) === "fixed"; } catch {}
     select(initial, false);
-    tabs.forEach((tab, i) => {
-      tab.addEventListener("click", () => select(i));
-      tab.addEventListener("keydown", event => {
-        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-        event.preventDefault();
-        const next = event.key === "Home" ? 0 : event.key === "End" ? 1 : 1 - i;
-        select(next);
-        tabs[next].focus();
-      });
-    });
+    button.addEventListener("click", () => select(!fixed));
   }
-  setupMemoTabs(briefingMemoTabs, briefingMemoPanels, BRIEFING_MEMO_TAB_KEY);
-  setupMemoTabs(dailyMemoTabs, dailyMemoPanels, DAILY_MEMO_TAB_KEY);
+  setupMemoReverse(briefingMemoReverseBtn, briefingMemoPanels, BRIEFING_MEMO_TAB_KEY, ["日次の短いメモ", "固定の短いメモ"]);
+  setupMemoReverse(dailyMemoReverseBtn, dailyMemoPanels, DAILY_MEMO_TAB_KEY, ["日次メモ", "固定メモ"]);
 
   // Live memo reconciliation: update only these fields, never redraw the
   // calendar or replace an unfinished Japanese IME conversion.
