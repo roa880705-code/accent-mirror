@@ -1684,8 +1684,9 @@ test('weekly arrow mode keeps accurate durations and gives overlapping labels a 
     assert([a,b,c].every(g=>g.timeFont<7 && g.labelWidth>g.colWidth/2 && g.pointer==='none'),JSON.stringify(geom));
     assert(Math.abs(a.arrowHeight-160)<1 && Math.abs(b.arrowHeight-20)<1 && Math.abs(c.arrowHeight-40)<1,JSON.stringify(geom));
     assert.equal(b.arrowTop,c.arrowTop);
-    assert.notEqual(b.arrowLeft,c.arrowLeft);
-    assert(a.labelTop+a.labelHeight<=b.labelTop && b.labelTop+b.labelHeight<=c.labelTop,JSON.stringify(geom));
+    assert(c.arrowLeft<b.arrowLeft,'the longer of the two equal-start plans stays closer to the left');
+    const verticallySorted=[a,b,c].sort((u,v)=>u.labelTop-v.labelTop);
+    assert(verticallySorted.every((g,i)=>i===0||verticallySorted[i-1].labelTop+verticallySorted[i-1].labelHeight<=g.labelTop),JSON.stringify(geom));
     // The two display modes are independent and never edit the plan records.
     await switchTab(page,'settings');
     if(!await toggle.isVisible()) await page.getByText('表示設定',{exact:true}).tap();
@@ -1901,4 +1902,54 @@ test('daily experimental display settings are independent; overlapping labels an
     assert.equal(await page.locator('#weeklyWeekGrid .smart-plan-title').count(),2);
     assert.deepEqual(errors,[]);
   } finally {await context.close();}
+});
+
+test('nested arrows sit near the daily center and farther apart weekly while unrelated labels keep their full reading width', async()=>{
+  for(const width of [320,390,430]){
+    const {page,context,errors}=await open(width,844,true,'light',[]);
+    try{
+      const {daily}=await todayInfo(page);
+      const key='todoStopwatch:plans:v1';
+      const plans=[
+        {id:'outer',label:'長時間の会議',startMin:565,endMin:805},
+        {id:'inner',label:'短時間の確認',startMin:755,endMin:785},
+        {id:'alone',label:'独立した予定',startMin:815,endMin:845}
+      ];
+      await page.evaluate(({key,daily,plans})=>window.AppDataStorage.setItem(key,JSON.stringify({[daily]:plans})),{key,daily,plans});
+      await page.reload();
+      const before=await page.evaluate(k=>window.AppDataStorage.getItem(k),key);
+      await switchTab(page,'settings');
+      const toggle=page.locator('#dailyArrowPlansToggle');
+      if(!await toggle.isVisible()) await page.getByText('表示設定',{exact:true}).tap();
+      await toggle.check();
+      await page.locator('#weeklyArrowPlansToggle').check();
+      await page.locator('#dailySmartPlanTitlesToggle').check();
+      await page.locator('#smartPlanTitlesToggle').check();
+      const geom=async(id)=>page.locator('#'+id+' .arrow-plan-block').evaluateAll(es=>es.map(e=>{
+        const c=e.parentElement.getBoundingClientRect(), b=e.getBoundingClientRect();
+        const a=e.querySelector('.plan-duration-arrow').getBoundingClientRect(), l=e.querySelector('.plan-arrow-label').getBoundingClientRect();
+        return {name:e.title,colWidth:c.width,blockWidth:b.width,arrowX:(a.left+a.right)/2-c.left,arrowHeight:a.height,
+          labelLeft:l.left-c.left,labelRight:l.right-c.left,labelWidth:l.width,time:e.querySelector('.cal-plan-time').textContent};
+      }));
+      const verify=async(id,expectedRatio)=>{
+        const g=await geom(id);
+        assert.equal(g.length,3);
+        const a=g.find(x=>x.name===plans[0].label),b=g.find(x=>x.name===plans[1].label),c=g.find(x=>x.name===plans[2].label);
+        assert(a.arrowX<6&&c.arrowX<6,JSON.stringify(g));
+        assert(Math.abs(b.arrowX/b.colWidth-expectedRatio)<0.04,JSON.stringify(g));
+        assert(b.arrowX-a.arrowX>7,JSON.stringify(g));
+        assert(Math.abs(a.labelLeft-c.labelLeft)<1 && a.labelLeft<10,JSON.stringify(g));
+        assert(a.labelWidth>a.colWidth*0.72 && c.labelWidth>c.colWidth*0.72,JSON.stringify(g));
+        assert(b.labelLeft>b.arrowX && b.labelRight<=b.colWidth+1,JSON.stringify(g));
+        assert.deepEqual([a.time,b.time,c.time],['09:25','12:35','13:35']);
+        assert.deepEqual([a.arrowHeight,b.arrowHeight,c.arrowHeight],[160,20,20]);
+      };
+      await switchTab(page,'daily');
+      await verify('calendarWeekGrid',0.50);
+      await switchTab(page,'weekly');
+      await verify('weeklyWeekGrid',0.38);
+      assert.equal(await page.evaluate(k=>window.AppDataStorage.getItem(k),key),before);
+      assert.deepEqual(errors,[]);
+    } finally {await context.close();}
+  }
 });
