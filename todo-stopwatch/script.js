@@ -2124,6 +2124,17 @@
     const row = block.querySelector(".smart-plan-title");
     const model = row && smartTitleRuns.get(row);
     if (!model || row.clientWidth < 1 || block.clientHeight < 1) return;
+    // Measure against the real space allocated to this label, not the
+    // intrinsic line box. Some Japanese fonts paint a glyph one or two pixels
+    // outside its nominal line height; comparing scrollHeight with the latter
+    // could incorrectly reject every character, even with enough spare room.
+    const host = row.parentElement;
+    row.style.height = "";
+    const hostStyle = getComputedStyle(host);
+    const above = row.getBoundingClientRect().top - host.getBoundingClientRect().top - host.clientTop;
+    const available = Math.max(0, host.clientHeight - above - (parseFloat(hostStyle.paddingBottom) || 0));
+    if (available < 1) return;
+    row.style.height = `${available}px`;
     const { runs, ellipsis } = model;
     const time = row.querySelector(".cal-plan-time");
     const total = runs.reduce((n, run) => n + run.chars.length, 0);
@@ -2140,12 +2151,20 @@
     function fits() {
       return row.scrollHeight <= row.clientHeight && row.scrollWidth <= row.clientWidth;
     }
+    function finishFit() {
+      // Give any optional memo/child-task rows the unused label space back.
+      // Keep the glyphs' actual painted height so they are not clipped.
+      row.style.height = "";
+      if (row.scrollHeight > row.clientHeight) {
+        row.style.height = `${Math.min(available, row.scrollHeight)}px`;
+      }
+    }
     if (time) time.hidden = false;
     showPrefix(total, false);
-    if (fits()) return;
+    if (fits()) { finishFit(); return; }
     // Other text is more important than the optional start-time label.
     if (time) time.hidden = true;
-    if (fits()) return;
+    if (fits()) { finishFit(); return; }
     let low = 0, high = total - 1, best = 0;
     while (low <= high) {
       const mid = Math.floor((low + high) / 2);
@@ -2154,6 +2173,7 @@
       else high = mid - 1;
     }
     showPrefix(best, true);
+    finishFit();
   }
 
   const smartTitleLayoutObserver = typeof ResizeObserver === "function"

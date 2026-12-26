@@ -1757,3 +1757,32 @@ test('arrow mode uses the old rectangle during creation and movement, then resto
     assert.deepEqual(errors,[]);
   } finally { await context.close(); }
 });
+
+test('short smart arrow plans keep a visible Japanese name on narrow and wide screens', async () => {
+  for (const width of [320,1363]) {
+    const {page,context,errors}=await open(width,844,width<500,'light',[]);
+    try {
+      const {daily}=await todayInfo(page);
+      const key='todoStopwatch:plans:v1';
+      const label='一般入試に関する校内打ち合わせ';
+      await page.evaluate(({key,date,label})=>window.AppDataStorage.setItem(key,JSON.stringify({[date]:[{id:'short-jp',label,startMin:600,endMin:630}]})),{key,date:daily,label});
+      await page.reload();
+      await switchTab(page,'settings');
+      const arrow=page.locator('#weeklyArrowPlansToggle');
+      if(!await arrow.isVisible()) await page.getByText('表示設定',{exact:true}).tap();
+      await arrow.check();
+      await page.locator('#smartPlanTitlesToggle').check();
+      await switchTab(page,'weekly');
+      const block=page.locator('#weeklyWeekGrid .cal-plan-block[title='+JSON.stringify(label)+']');
+      assert.equal(await block.count(),1);
+      const result=await block.evaluate(e=>{
+        const main=e.querySelector('.smart-plan-primary'), row=e.querySelector('.smart-plan-title');
+        return {primary:main.textContent,visible:!main.hidden,time:e.querySelector('.cal-plan-time').textContent,
+          arrowHeight:e.querySelector('.plan-duration-arrow').clientHeight, labelHeight:e.querySelector('.plan-arrow-label').clientHeight,
+          fits:row.scrollHeight<=row.clientHeight+1&&row.scrollWidth<=row.clientWidth};
+      });
+      assert(result.primary.length>0&&result.visible&&result.time==='10:00'&&result.arrowHeight===20&&result.labelHeight>=26&&result.fits,JSON.stringify({width,...result}));
+      assert.deepEqual(errors,[]);
+    } finally { await context.close(); }
+  }
+});
