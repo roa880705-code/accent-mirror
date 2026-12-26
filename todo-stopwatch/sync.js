@@ -36,37 +36,146 @@
     "displaySettings:v1": "todoStopwatch:displaySettings:v1",
   };
 
-  // briefingMemo/dailyNotesは{日付: 自由記述テキスト}という形の自由記述
-  // メモなので、他の(配列/構造化オブジェクトの)キーと違い「後から来た方が
-  // 丸ごと勝つ」上書きだと、複数端末でほぼ同時に書き込んだ時に片方の内容が
-  // 跡形もなく消えてしまう(配列のキーのように「要素の追加」ではなく、
-  // テキスト全体の置き換えなので、より起きやすく、かつ気づきにくい)。
-  // この2つだけは、pull/pushの両方で「サーバー側の内容と食い違うのに、
-  // どちらの内容にも相手には無い分がある」と分かったら、黙って一方を
-  // 消さず、区切り線付きで両方その日欄に残す(mergeTextObjects参照)。
+  // Compare memo edits against the last text this document knew about.
+  // Old snapshots are not new edits: never concatenate whole documents.
+  // These baselines are account/generation-local, not cloud data.
   const MERGEABLE_TEXT_KEYS = ["briefingMemo:v1", "dailyNotes:v1"];
-  const MERGE_DIVIDER = "\n\n----- 他端末の内容 -----\n\n";
+  const memoBases = Object.create(null);
+  const memoVersions = Object.create(null);
+  let memoView = null;
+  const memoMap = value => value !== null && typeof value === "object" &&
+    !Array.isArray(value) && Object.values(value).every(text => typeof text === "string");
+  const isMemo = key => MERGEABLE_TEXT_KEYS.includes(key);
+  const bumpMemo = key => { memoVersions[key] = (memoVersions[key] || 0) + 1; };
 
-  // localObj/remoteObjはどちらも{日付文字列: テキスト}。日付ごとに比較し、
-  // 一方が他方を包含していれば(=既にマージ済み、または片方が空)そのまま
-  // 採用、互いに独自の内容を持っていれば区切り線でつないで両方残す。
-  function mergeTextObjects(localObj, remoteObj) {
-    const merged = { ...(remoteObj && typeof remoteObj === "object" ? remoteObj : {}) };
-    const dates = new Set([
-      ...Object.keys(localObj && typeof localObj === "object" ? localObj : {}),
-      ...Object.keys(remoteObj && typeof remoteObj === "object" ? remoteObj : {}),
-    ]);
-    dates.forEach((d) => {
-      const localText = (localObj && localObj[d]) || "";
-      const remoteText = (remoteObj && remoteObj[d]) || "";
-      if (!localText || localText === remoteText || remoteText.includes(localText)) return; // remoteのままでよい
-      if (!remoteText || localText.includes(remoteText)) {
-        merged[d] = localText;
-        return;
+  // Character-level diffs in Unicode code points, with a bounded LCS
+  // for the changed middle. Very large rewrites use one conservative
+  // replacement instead of blocking the main thread.
+  function memoEdits(before, after) {
+    if (before === after) return [];
+    const a = Array.from(before), b = Array.from(after);
+    let start = 0, endA = a.length, endB = b.length;
+    while (start < endA && start < endB && a[start] === b[start]) start++;
+    while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+      endA--; endB--;
+    }
+    const n = endA - start, m = endB - start;
+    if (!n || !m || (n + 1) * (m + 1) > 1000000) {
+      return [{ start, end: endA, text: b.slice(start, endB).join("") }];
+    }
+    const width = m + 1;
+    const dp = new Uint32Array((n + 1) * width);
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        const k = i * width + j;
+        dp[k] = a[start + i] === b[start + j] ? dp[k + width + 1] + 1 :
+          Math.max(dp[k + width], dp[k + 1]);
       }
-      merged[d] = `${localText}${MERGE_DIVIDER}${remoteText}`;
-    });
-    return merged;
+    }
+    const edits = [];
+    let i = 0, j = 0, hunk = null;
+    function flush() {
+      if (hunk) { edits.push(hunk); hunk = null; }
+    }
+    while (i < n || j < m) {
+      if (i < n && j < m && a[start + i] === b[start + j]) {
+        flush(); i++; j++;
+      } else {
+        if (!hunk) hunk = { start: start + i, end: start + i, text: "" };
+        if (j < m && (i === n || dp[i * width + j + 1] > dp[(i + 1) * width + j])) {
+          hunk.text += b[start + j++];
+        } else {
+          i++; hunk.end = start + i;
+        }
+      }
+    }
+    flush();
+    return edits;
+  }
+
+  // Convert positions back to textarea's UTF-16 offsets; applying edits
+  // right-to-left preserves the live selection and avoids splitting emoji.
+  function memoTextareaEdits(before, after) {
+    const offsets = [0];
+    for (const ch of before) offsets.push(offsets[offsets.length - 1] + ch.length);
+    return memoEdits(before, after).map(h => ({
+      start: offsets[h.start], end: offsets[h.end], text: h.text,
+    })).reverse();
+  }
+
+  function mergeMemoText(base, local, remote) {
+    if (local === remote || local === base) return { text: remote, conflict: false };
+    if (remote === base) return { text: local, conflict: false };
+    // Clearing an entire memo is an explicit deletion, not an insertion
+    // alongside a different edit to the old text. Keep the cloud version
+    // and archive the losing local version if both changed.
+    if (base && (!local || !remote)) return { text: remote, conflict: true };
+    const remoteEdits = memoEdits(base, remote);
+    const localEdits = memoEdits(base, local);
+    const accepted = remoteEdits.map(h => ({ ...h, source: 0 }));
+    const chars = Array.from(base);
+    const lineNumbers = [0];
+    for (const ch of chars) lineNumbers.push(lineNumbers[lineNumbers.length - 1] + (ch === "\n" ? 1 : 0));
+    const linesOf = h => [lineNumbers[h.start], lineNumbers[Math.max(h.start, h.end - 1)]];
+    const sameEdit = (h, r) => h.start === r.start && h.end === r.end && h.text === r.text;
+    const overlaps = (h, r) => {
+      if (h.start === h.end) return r.start < h.start && h.start < r.end;
+      if (r.start === r.end) return h.start < r.start && r.start < h.end;
+      return h.start < r.end && r.start < h.end;
+    };
+    // If the two versions replace overlapping characters, reject the
+    // losing edits on that whole base line (archive the complete memo).
+    // Otherwise a diff can turn e.g. "red"/"blue" into a garbled word by
+    // accepting an unrelated-looking suffix of the losing replacement.
+    const conflictLines = [];
+    for (const h of localEdits) {
+      if (!remoteEdits.some(r => sameEdit(h, r))) {
+        for (const r of remoteEdits) {
+          if (overlaps(h, r)) conflictLines.push(linesOf(h), linesOf(r));
+        }
+      }
+    }
+    for (const h of localEdits) {
+      if (remoteEdits.some(r => sameEdit(h, r))) continue;
+      const [first, last] = linesOf(h);
+      if (conflictLines.some(([a, b]) => first <= b && a <= last)) continue;
+      const sameInsert = accepted.find(r => r.source === 0 && h.start === h.end &&
+        r.start === r.end && r.start === h.start);
+      if (sameInsert && (sameInsert.text.startsWith(h.text) || sameInsert.text.endsWith(h.text))) continue;
+      if (sameInsert && (h.text.startsWith(sameInsert.text) || h.text.endsWith(sameInsert.text))) {
+        sameInsert.text = h.text;
+        continue;
+      }
+      accepted.push({ ...h, source: 1 });
+    }
+    // Same-position insertions are both kept in server-then-local order.
+    // Insertions at a replacement boundary precede that replacement.
+    accepted.sort((a, b) => a.start - b.start || a.end - b.end || a.source - b.source);
+    let pos = 0, text = "";
+    for (const h of accepted) {
+      text += chars.slice(pos, h.start).join("") + h.text;
+      pos = h.end;
+    }
+    text += chars.slice(pos).join("");
+    return { text, conflict: conflictLines.length > 0 };
+  }
+
+  function mergeMemoMaps(base, local, remote) {
+    if (!memoMap(local) || !memoMap(remote)) throw new Error("Invalid memo data");
+    if (!memoMap(base)) {
+      // A pre-upgrade unsent edit has no trustworthy ancestor. Preserve
+      // its full copy for recovery rather than resurrecting deleted text.
+      return { value: remote, conflict: canonicalJson(local) !== canonicalJson(remote) };
+    }
+    const value = {};
+    let conflict = false;
+    for (const date of new Set([...Object.keys(base), ...Object.keys(local), ...Object.keys(remote)])) {
+      const read = obj => Object.prototype.hasOwnProperty.call(obj, date) ? obj[date] : "";
+      const result = mergeMemoText(read(base), read(local), read(remote));
+      if (result.text) Object.defineProperty(value, date, {value: result.text, enumerable: true, writable: true, configurable: true});
+      conflict ||= result.conflict;
+    }
+    return { value, conflict };
   }
 
   // A running timer calls its save function once a second regardless of
@@ -76,6 +185,9 @@
   // the tab is hidden/closed so nothing sits unsynced for long.
   const PUSH_THROTTLE_MS = 8000;
   const PUSH_RETRY_MS = 30000;
+  const MEMO_PUSH_MS = 1800;
+  const MEMO_RETRY_MS = 4000;
+  const MEMO_POLL_MS = 5000;
   // script.js renders its local copy after 4s even if sync is still loading.
   // Never replace that copy from a late initial pull; retry via a fresh boot.
   const BOOT_APPLY_DEADLINE = Date.now() + 3500;
@@ -412,7 +524,8 @@
 
   function markEdited(syncKey) {
     const meta = loadMeta();
-    meta[syncKey] = { ...meta[syncKey], editedAt: Date.now() };
+    meta[syncKey] = { ...meta[syncKey], editedAt: isMemo(syncKey) ?
+      Math.max(Date.now(), (meta[syncKey]?.editedAt || 0) + 1, (meta[syncKey]?.syncedAt || 0) + 1) : Date.now() };
     saveMeta(meta);
   }
 
@@ -420,13 +533,18 @@
   // covers (not "now") — otherwise a push that was already in flight when a
   // newer edit landed would, on completing, mark the NEWER edit as synced
   // too, even though only the older value made it to the server.
-  function markSynced(syncKey, atLeast) {
+  function markSynced(syncKey, atLeast, memoBase) {
     const meta = loadMeta();
     const prevSyncedAt = (meta[syncKey] && meta[syncKey].syncedAt) || 0;
     const ts = atLeast != null ? atLeast : Date.now();
     meta[syncKey] = { ...meta[syncKey], syncedAt: Math.max(prevSyncedAt, ts) };
     delete meta[syncKey].conflictPending;
+    if (isMemo(syncKey) && memoMap(memoBase)) meta[syncKey].memoBase = memoBase;
     saveMeta(meta);
+    if (isMemo(syncKey) && memoMap(memoBase)) {
+      memoBases[syncKey] = { ...memoBase };
+      bumpMemo(syncKey);
+    }
   }
 
   function markConflict(syncKey) {
@@ -464,6 +582,31 @@
   // 誤って正としてしまう)のを避けるためのガード(下のawaitPendingPushes
   // 参照)。
   const inFlightPushes = {};
+
+  function knownMemoBase(key) {
+    return Object.prototype.hasOwnProperty.call(memoBases, key) ?
+      memoBases[key] : loadMeta()[key]?.memoBase;
+  }
+
+  function memoComposing(key) {
+    return !!memoView?.composing(key);
+  }
+
+  function applyMemoValue(key, value, editedAt) {
+    if (!memoMap(value)) throw new Error("Invalid memo value");
+    const json = JSON.stringify(value);
+    profileStorage.setItem(LOCAL_KEY_MAP[key], json);
+    markSynced(key, editedAt, value);
+    lastMarkedJson[key] = json;
+    // The live UI receives only the changed memo. No page reload.
+    if (viewActivated) memoView?.apply(key, value, memoTextareaEdits);
+  }
+
+  function memoBusy(key) {
+    return memoComposing(key) || hasUnsyncedLocalEdit(key) ||
+      Object.prototype.hasOwnProperty.call(pending, key) ||
+      Object.prototype.hasOwnProperty.call(inFlightPushes, key);
+  }
 
   function renderSyncStatus() {
     const label = document.getElementById("syncStatus");
@@ -546,6 +689,21 @@
     console.log("[AppSync]", ...args);
   }
 
+  function finishMemoPush(key, localSnapshot, value, editedAtSnapshot) {
+    const newer = Object.prototype.hasOwnProperty.call(pending, key) ||
+      (editedAtSnapshot != null && (loadMeta()[key] || {}).editedAt > editedAtSnapshot);
+    if (newer || memoComposing(key)) {
+      // The editor still knows the submitted local snapshot, not the
+      // reconciled cloud text. Future edits must be compared against that
+      // snapshot, otherwise unseen remote text could look like a deletion.
+      markSynced(key, editedAtSnapshot, localSnapshot);
+      if (!newer) { markConflict(key); return false; }
+      return true;
+    }
+    applyMemoValue(key, value, editedAtSnapshot);
+    return true;
+  }
+
   async function upsertKey(syncKey, value, editedAtSnapshot) {
     if (!client || !accountMatchesScope() || value === undefined || restorePausesWrites()) return false;
     const userId = session.user.id;
@@ -555,43 +713,23 @@
         requestAccountReload("別の画面で復元後のデータを確認しました。以前の端末データは保持します。");
         return false;
       }
-      const isMergeable = MERGEABLE_TEXT_KEYS.includes(syncKey);
-      // pushする前に、サーバー側に既にこのpush(editedAtSnapshot時点の
-      // 編集)より新しい内容が無いか確認する。タブがスリープ/バックグラウ
-      // ンドで長時間止まっていた場合など、起きた時点で(スリープ前の)
-      // 古い編集がそのままpushされてしまうと、その間に他端末が日付
-      // ロールオーバー等で正しく進めていた新しい内容を、この古い内容で
-      // 踏み潰してしまう(結果、いつかタスクの復元がやり直されて重複
-      // したり、その後に他端末が追加した最優先/今日中タスクが消えて
-      // 見えたりする)事故を防ぐため。
-      // メモ系(isMergeable)は下で常にサーバー側の内容とマージしてから
-      // pushするので、この「古いので諦める」判定自体が不要(マージが
-      // 既に安全な統合結果を作る)。
-      const existing = (await fetchAllRows())[syncKey];
+      const isMergeable = isMemo(syncKey);
+      const localSnapshot = value;
+      if (isMergeable && (memoComposing(syncKey) || !memoMap(value))) return false;
+      const existing = (await fetchAllRows(isMergeable ? [syncKey] : null))[syncKey];
       if (!accountMatchesScope() || session.user.id !== userId) return false;
-      // An edit can arrive while the read is in flight. Never overwrite its
-      // local value with a merge or a remote value for an older edit.
+      // A newer edit arrived during the read. Leave it queued.
       if (editedAtSnapshot != null &&
           ((loadMeta()[syncKey] || {}).editedAt > editedAtSnapshot ||
-           Object.prototype.hasOwnProperty.call(pending, syncKey))) {
-        return true; // the queued, newer value will be sent next
-      }
-      if (isMergeable && existing && editedAtSnapshot != null && value && typeof value === "object") {
-        // 複数端末がほぼ同時にメモ欄へ書き込んだ場合、後からpushした方が
-        // サーバー側を丸ごと上書きして先に書いた方の内容が跡形もなく
-        // 消えてしまっていた不具合の対策。サーバー側の最新内容と食い違う
-        // 日付があれば、黙ってどちらかを消さず、区切り線付きで両方その日
-        // 欄に残す(mergeTextObjects参照)。
-        const merged = mergeTextObjects(value, existing.value);
-        if (JSON.stringify(merged) !== JSON.stringify(value)) {
-          value = merged;
-          const localKey = LOCAL_KEY_MAP[syncKey];
-          if (localKey) {
-            const json = JSON.stringify(value);
-            profileStorage.setItem(localKey, json);
-            lastMarkedJson[syncKey] = json;
-          }
-        }
+           Object.prototype.hasOwnProperty.call(pending, syncKey))) return true;
+      if (isMergeable && existing) {
+        if (memoComposing(syncKey)) return false;
+        const merged = mergeMemoMaps(knownMemoBase(syncKey), value, existing.value);
+        if (merged.conflict) preserveConflict(userId, syncKey, localSnapshot, editedAtSnapshot, existing.updated_at);
+        value = merged.value;
+      } else if (isMergeable) {
+        // First write (including a race with another device creating it).
+        if (!memoMap(knownMemoBase(syncKey))) memoBases[syncKey] = {};
       } else if (existing && (editedAtSnapshot == null || (loadMeta()[syncKey] || {}).conflictPending || new Date(existing.updated_at).getTime() > editedAtSnapshot)) {
         // サーバー側の方が新しい — この古い内容では上書きせず、
         // 代わりにサーバー側を取り込んで諦める(次のリロードで反映)。
@@ -614,6 +752,9 @@
         log("push superseded by newer server value for", syncKey, "— adopted server value");
         location.reload();
         return true;
+      }
+      if (isMergeable && existing && canonicalJson(value) === canonicalJson(existing.value)) {
+        return finishMemoPush(syncKey, localSnapshot, value, editedAtSnapshot);
       }
       // supabase-js resolves this even on a server-side rejection (e.g. an
       // RLS policy violation) rather than throwing — the failure only shows
@@ -660,6 +801,7 @@
         }
       }
       if (!accountMatchesScope() || session.user.id !== userId) return false;
+      if (isMergeable) return finishMemoPush(syncKey, localSnapshot, value, editedAtSnapshot);
       markSynced(syncKey, editedAtSnapshot);
       return true;
     } catch (err) {
@@ -698,14 +840,15 @@
     } finally {
       if (inFlightPushes[syncKey] === promise) delete inFlightPushes[syncKey];
       if (Object.prototype.hasOwnProperty.call(pending, syncKey)) {
-        schedulePush(syncKey, ok ? PUSH_THROTTLE_MS : PUSH_RETRY_MS);
+        schedulePush(syncKey, ok ? (isMemo(syncKey) ? MEMO_PUSH_MS : PUSH_THROTTLE_MS) :
+          (isMemo(syncKey) ? MEMO_RETRY_MS : PUSH_RETRY_MS));
       }
       if (ok && !Object.keys(pending).length && !Object.keys(inFlightPushes).length) syncError = false;
       renderSyncStatus();
     }
   }
 
-  function schedulePush(syncKey, delay = PUSH_THROTTLE_MS) {
+  function schedulePush(syncKey, delay = isMemo(syncKey) ? MEMO_PUSH_MS : PUSH_THROTTLE_MS) {
     if (initialSyncNeeded || !accountMatchesScope() || timers[syncKey] || restorePausesWrites()) return;
     timers[syncKey] = setTimeout(() => pushKey(syncKey), delay);
   }
@@ -744,12 +887,15 @@
   // share this single query shape instead of each filtering by key
   // server-side, so both keep working against the same simple
   // select().eq("user_id", …) mock used throughout the test suite.
-  async function fetchAllRows() {
+  async function fetchAllRows(keys = null) {
     if (!client || !accountMatchesScope()) throw new Error("Cloud account has changed");
     const userId = session.user.id;
-    const result = SYNC_GENERATION_PROTOCOL
-      ? await client.rpc("singletask_read_v2")
-      : await client.from("app_data").select("key, value, updated_at").eq("user_id", userId);
+    let result;
+    if (SYNC_GENERATION_PROTOCOL) result = await client.rpc("singletask_read_v2");
+    else {
+      const query = client.from("app_data").select("key, value, updated_at").eq("user_id", userId);
+      result = await (keys ? query.in("key", keys) : query);
+    }
     if (result.error) throw result.error;
     if (!accountMatchesScope() || session.user.id !== userId) throw new Error("Cloud account has changed");
     const data = SYNC_GENERATION_PROTOCOL ? result.data?.rows : result.data;
@@ -822,56 +968,31 @@
           // Incomplete first download is not a user edit and must never
           // be sent to the cloud. A view cannot open before initialization.
           profileStorage.removeItem(localKey);
+          if (isMemo(syncKey)) markSynced(syncKey, Date.now(), {});
           return;
         }
         if (remoteHasKey && (!established || !hasUnsyncedLocalEdit(syncKey))) {
-          let valueToStore = remote[syncKey];
-          // このタブ自身は「未pushの編集」を抱えていない(=最後に自分が
-          // 見た内容は既にサーバーへ届いている)はずなのに、それでも今の
-          // ローカルの内容がサーバー側と食い違うなら、その差はほぼ確実に
-          // 他端末が自分のpushより後に上書きしたことによるもの。メモ系
-          // だけは、ここで黙ってサーバー側の内容で丸ごと上書きせず、双方に
-          // 相手には無い内容があれば区切り線付きで残す(この後さらに
-          // schedulePushで他端末側にも伝える)。
-          if (established && MERGEABLE_TEXT_KEYS.includes(syncKey)) {
-            let localObj = null;
-            try {
-              const raw = profileStorage.getItem(localKey);
-              localObj = raw ? JSON.parse(raw) : null;
-            } catch (err) {
-              localObj = null;
-            }
-            if (localObj && typeof localObj === "object") {
-              const merged = mergeTextObjects(localObj, remote[syncKey]);
-              if (JSON.stringify(merged) !== JSON.stringify(remote[syncKey])) {
-                valueToStore = merged;
-              }
-            }
-          }
-          const json = JSON.stringify(valueToStore);
-          profileStorage.setItem(localKey, json);
-          markSynced(syncKey, Date.now());
-          // この値を「直近でmarkDirtyに渡された値」として覚えておく —
-          // 直後に始まる毎秒の自動保存(script.jsのsetInterval)が同じ値で
-          // markDirtyを呼んでも「編集扱い」にならないようにするため
-          // (下のmarkDirty参照)。
-          lastMarkedJson[syncKey] = json;
-          if (valueToStore !== remote[syncKey]) {
-            // マージした内容を他端末にも伝わるようpushし直す。
-            markEdited(syncKey);
-            pending[syncKey] = valueToStore;
-            schedulePush(syncKey);
+          const valueToStore = remote[syncKey];
+          if (isMemo(syncKey)) {
+            applyMemoValue(syncKey, valueToStore, Date.now());
+          } else {
+            const json = JSON.stringify(valueToStore);
+            profileStorage.setItem(localKey, json);
+            markSynced(syncKey, Date.now());
+            lastMarkedJson[syncKey] = json;
           }
         } else {
           const raw = profileStorage.getItem(localKey);
           if (raw !== null) {
             try {
               const editedAtSnapshot = (loadMeta()[syncKey] || {}).editedAt;
-              pushes.push(upsertKey(syncKey, JSON.parse(raw), editedAtSnapshot));
               lastMarkedJson[syncKey] = raw;
+              pushes.push(upsertKey(syncKey, JSON.parse(raw), editedAtSnapshot));
             } catch (err) {
               log("seed parse failed for", syncKey, err);
             }
+          } else if (isMemo(syncKey)) {
+            markSynced(syncKey, Date.now(), {});
           }
         }
       });
@@ -986,29 +1107,66 @@
   const BACKGROUND_SYNC_CHECK_MS = 45000;
   let backgroundCheckInFlight = false;
 
-  // pull結果とlocalStorageを比較し、(このタブ未pushの編集があるキーを
-  // 除いて)実際に食い違いがあるかどうかを返す。
+  let memoCheckInFlight = false;
+  function memoVersionSnapshot() {
+    return Object.fromEntries(MERGEABLE_TEXT_KEYS.map(key => [key, memoVersions[key] || 0]));
+  }
+
+  function applyRemoteMemos(remote, versions) {
+    if (restorePausesWrites()) return;
+    for (const key of MERGEABLE_TEXT_KEYS) {
+      if (!Object.prototype.hasOwnProperty.call(remote, key) || memoBusy(key) ||
+          (memoVersions[key] || 0) !== versions[key]) continue;
+      const raw = lastMarkedJson[key] ?? profileStorage.getItem(LOCAL_KEY_MAP[key]);
+      if (raw !== null && canonicalJson(JSON.parse(raw)) === canonicalJson(remote[key])) continue;
+      applyMemoValue(key, remote[key], Date.now());
+    }
+  }
+
+  // Lightweight polling on the visible daily page: only the two memo rows,
+  // no extra realtime publication or database permission changes.
+  async function checkForMemoUpdates() {
+    if (!accountMatchesScope() || !viewActivated || !memoView?.visible() ||
+        document.visibilityState !== "visible" || initialSyncNeeded || syncInFlight ||
+        backgroundCheckInFlight || memoCheckInFlight || restorePausesWrites()) return;
+    if (MERGEABLE_TEXT_KEYS.every(memoBusy)) return;
+    memoCheckInFlight = true;
+    const userId = session.user.id, versions = memoVersionSnapshot();
+    try {
+      const rows = await fetchAllRows(MERGEABLE_TEXT_KEYS);
+      if (!accountMatchesScope() || session.user.id !== userId || restorePausesWrites()) return;
+      const remote = Object.fromEntries(Object.entries(rows).filter(([key]) => isMemo(key)).map(([key, row]) => [key, row.value]));
+      applyRemoteMemos(remote, versions);
+    } catch (err) {
+      syncError = true;
+      log("memo sync check failed", err);
+      renderSyncStatus();
+    } finally { memoCheckInFlight = false; }
+  }
+
+  // Non-memo data keeps the existing safe-reload path. Memos are applied
+  // in place, never compared as a reason to reload the page.
   async function remoteDiffersFromLocal() {
+    const versions = memoVersionSnapshot();
     const remote = await pullAll();
+    applyRemoteMemos(remote, versions);
     let changed = false;
     Object.entries(LOCAL_KEY_MAP).forEach(([syncKey, localKey]) => {
-      if (changed) return;
+      if (changed || isMemo(syncKey)) return;
       if (!Object.prototype.hasOwnProperty.call(remote, syncKey)) return;
-      if (hasUnsyncedLocalEdit(syncKey)) return; // このタブでの未push編集を優先
+      if (hasUnsyncedLocalEdit(syncKey)) return;
       const raw = profileStorage.getItem(localKey);
       if (raw === null) { changed = true; return; }
       try {
         if (canonicalJson(remote[syncKey]) !== canonicalJson(JSON.parse(raw))) changed = true;
-      } catch {
-        changed = true;
-      }
+      } catch { changed = true; }
     });
     return changed;
   }
 
   async function checkForRemoteUpdates() {
     if (!configured || !accountMatchesScope()) return;
-    if (syncInFlight || backgroundCheckInFlight || restoreInFlight) return;
+    if (syncInFlight || backgroundCheckInFlight || memoCheckInFlight || restoreInFlight) return;
     backgroundCheckInFlight = true;
     renderSyncStatus();
     try {
@@ -1136,6 +1294,7 @@
       if (session) checkForRemoteUpdates();
       else retrySessionCheck();
     }, BACKGROUND_SYNC_CHECK_MS);
+    setInterval(checkForMemoUpdates, MEMO_POLL_MS);
     try {
       const newSession = await getSessionWithTimeout();
       session = bootAuthEventSeen ? bootAuthEvent : newSession;
@@ -1196,11 +1355,13 @@
         lastMarkedJson[syncKey] = json;
       }
       markEdited(syncKey);
+      if (isMemo(syncKey)) bumpMemo(syncKey);
       // Copy the saved JSON, not a live object that subsequent UI edits can mutate.
       pending[syncKey] = json === undefined ? value : JSON.parse(json);
       schedulePush(syncKey);
       renderSyncStatus();
     },
+    registerMemoView(view) { memoView = view; },
     recordEdit,
     usageAvailable,
     hasUsageConsent,
