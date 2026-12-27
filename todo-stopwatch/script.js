@@ -1397,6 +1397,7 @@
       node.classList.toggle("row-completed", !!item.completed);
       const linkedPlan = item.planId && plansForDate(viewingDate).find((p) => p.id === item.planId);
       node.dataset.plannerInk = linkedPlan ? plannerInkForPlan(linkedPlan) : "green";
+      setElapsedAppointmentElement(node, appointmentEndTimestamp(viewingDate, linkedPlan));
 
       if (live) {
         toggleBtn.addEventListener("click", () => toggleExclusive(item));
@@ -2597,6 +2598,36 @@
   function plannerInkForPlan(plan) {
     if (Object.hasOwn(PLANNER_INKS, plan.plannerInk)) return plan.plannerInk;
     return plan.plannerKind === "task" || Object.hasOwn(plan, "somedayParentId") ? "green" : "pencil";
+  }
+
+  // An elapsed appointment is a visual state only. Do not mark it completed
+  // or touch task history/timers/sync data. Use the event's local end time,
+  // not its trailing travel buffer; green tasks always require completion.
+  function appointmentEndTimestamp(dateStr, plan) {
+    if (!plan || plannerInkForPlan(plan) === "green" ||
+        !Number.isFinite(plan.endMin) || plan.endMin < 0 || plan.endMin > 1440) return null;
+    const end = parseDateStr(dateStr);
+    end.setHours(0, plan.endMin, 0, 0);
+    const timestamp = end.getTime();
+    return Number.isFinite(timestamp) ? timestamp : null;
+  }
+
+  function setElapsedAppointmentElement(el, endTimestamp, now = Date.now()) {
+    if (endTimestamp === null) {
+      delete el.dataset.plannerEndsAt;
+      el.classList.remove("planner-elapsed");
+      return;
+    }
+    el.dataset.plannerEndsAt = String(endTimestamp);
+    el.classList.toggle("planner-elapsed", now >= endTimestamp);
+  }
+
+  function tickElapsedAppointments(now = Date.now()) {
+    // The clock tick updates existing nodes, not the calendar layout. This
+    // preserves edge handles, active drags, scrolling and the memo caret.
+    for (const el of document.querySelectorAll("[data-planner-ends-at]")) {
+      el.classList.toggle("planner-elapsed", now >= Number(el.dataset.plannerEndsAt));
+    }
   }
 
   function toggleDisplaySetting(key) {
@@ -8583,6 +8614,7 @@
         rootChip.dataset.plannerInk = plannerInkForPlan(plan);
         const linkedItem = itemsArrayForDate(dateStr).find(it => it.planId === plan.id);
         rootChip.classList.toggle("planner-completed", !!linkedItem?.completed);
+        setElapsedAppointmentElement(rootChip, appointmentEndTimestamp(dateStr, plan));
         if (rootChip.dataset.plannerInk === "green") {
           attachTasklistStopwatch(rootChip, linkedItem || plan,
             linkedItem ? () => persistItemsForDate(dateStr) : savePlans, !!linkedItem?.completed);
@@ -10983,6 +11015,7 @@
             const ink = plannerInkForPlan(p);
             const linkedItem = itemsArrayForDate(dateStr).find((it) => it.planId === p.id);
             const completed = !!linkedItem?.completed;
+            const appointmentEnd = appointmentEndTimestamp(dateStr, p);
             const hasBuffer = (p.beforeBufferMin || 0) > 0 || (p.afterBufferMin || 0) > 0;
 
             // 前後に移動時間があるものは、Tの字を左に90度倒した形にする:
@@ -11003,6 +11036,7 @@
                 piece.className = `cal-plan-buffer-spine ${cls}`;
                 piece.dataset.plannerInk = ink;
                 piece.classList.toggle("planner-completed", completed);
+                setElapsedAppointmentElement(piece, appointmentEnd);
                 piece.style.top = `${dayMinToPx(topMin)}px`;
                 piece.style.height = `${minToPx(heightMin)}px`;
                 piece.style.left = spineLeft;
@@ -11119,6 +11153,7 @@
               labelHost.appendChild(childBadge);
             }
             block.classList.toggle("cal-plan-completed", completed);
+            setElapsedAppointmentElement(block, appointmentEnd);
             block.addEventListener("pointerdown", (e) => startPlanDrag(e, block, dateStr, p));
 
             dayCol.appendChild(block);
@@ -11276,6 +11311,7 @@
       calendarNowLineEl.style.top = `${dayMinToPx(nowMin)}px`;
     }
     const now = Date.now();
+    tickElapsedAppointments(now);
     calendarLiveBlocks.forEach(({ el, startMs, dayStart }) => {
       const startMinOfDay = Math.max(0, (startMs - dayStart) / 60000);
       const durMin = Math.max(1, (now - startMs) / 60000);
@@ -11451,7 +11487,8 @@
       .filter(it => it.showOnMonthly)
       .map(it => {
         const plan = it.planId && plansForDate(dateStr).find(p => p.id === it.planId);
-        return { label: labelOf(it, ""), ink: plan ? plannerInkForPlan(plan) : "green", completed: !!it.completed };
+        return { label: labelOf(it, ""), ink: plan ? plannerInkForPlan(plan) : "green", completed: !!it.completed,
+          appointmentEnd: appointmentEndTimestamp(dateStr, plan) };
       })
       .filter(event => event.label);
   }
@@ -11558,13 +11595,14 @@
       list.className = "mc-events";
       const maxEvents = maxEventsForCell(titleRowCount);
       const showCount = labels.length > maxEvents ? Math.max(0, maxEvents - 1) : labels.length;
-      labels.slice(0, showCount).forEach(({label, ink, completed}) => {
+      labels.slice(0, showCount).forEach(({label, ink, completed, appointmentEnd}) => {
         const row = document.createElement("span");
         row.className = "mc-event";
         row.textContent = label;
         row.style.color = colorForLabel(label);
         row.dataset.plannerInk = ink;
         row.classList.toggle("planner-completed", completed);
+        setElapsedAppointmentElement(row, appointmentEnd);
         list.appendChild(row);
       });
       if (showCount < labels.length) {
@@ -12654,5 +12692,10 @@
     saveState();
   }, 1000);
 
+  // Refresh immediately on returning to a backgrounded app, without waiting
+  // for a background-throttled interval or reconstructing the schedule.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") tickElapsedAppointments();
+  });
   window.addEventListener("beforeunload", saveState);
 })();
