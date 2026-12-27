@@ -243,13 +243,13 @@ test('Today returns only the active date range; compact headers fit 320px',async
         assert(rows.length>=4&&rows.length<=6&&rows.every(h=>h>=50),JSON.stringify(rows));
       }
     }
-    const before=await page.locator('#calendarPriorityBox').evaluate(e=>e.getBoundingClientRect().height);
-    assert(before<=36,before);
-    await page.locator('#calendarPriorityAddBtn').tap();
-    await page.locator('#nameModalInput').fill('今日の重要タスク');
+    assert.equal(await page.locator('#calendarPriorityBox').isVisible(),false);
+    assert.equal(await page.locator('#calendarPriorityAddBtn').count(),0);
+    await page.locator('#calendarUnscheduledRow button[aria-label="今日中のタスクを追加"]').tap();
+    await page.locator('#nameModalInput').fill('今日のタスク');
     await page.locator('#nameModalOk').tap();
-    await page.locator('#calendarPriorityList').getByText('今日の重要タスク',{exact:true}).waitFor();
-    assert(await page.locator('#calendarPriorityBox').evaluate(e=>e.getBoundingClientRect().height)>before);
+    await page.locator('#calendarUnscheduledRow').getByText('今日のタスク',{exact:true}).waitFor();
+    assert.equal(await page.locator('#calendarPriorityBox').isVisible(),false);
     // Empty rows remain real, usable drop destinations, with working add buttons.
     assert(await page.locator('#calendarUnscheduledRow').evaluate(e=>e.getBoundingClientRect().height)>=32);
     await switchTab(page,'weekly');
@@ -422,7 +422,7 @@ test('established users are not interrupted by an automatic guide',async()=>{
   }finally{await context.close();}
 });
 
-test('empty task list offers confirmed today/priority creation, disappears with entries, and returns when finished',async()=>{
+test('empty task list offers confirmed today creation, disappears with entries, and returns when finished',async()=>{
   const {page,context,errors}=await open(320,650,true,'dark',[]);
   try {
     const panel=page.locator('#tasklistEmptyPanel');
@@ -450,14 +450,15 @@ test('empty task list offers confirmed today/priority creation, disappears with 
     await page.locator('#somedayChoiceCompleteBtn').tap();
     await panel.waitFor({state:'visible'});
     assert.equal((await state()).items[0].completed,true);
-    await page.locator('#emptyAddPriorityBtn').tap();
-    await page.locator('#nameModalInput').fill('最初の最優先タスク');
+    assert.equal(await page.locator('#emptyAddPriorityBtn').count(),0);
+    await page.locator('#emptyAddTodayBtn').tap();
+    await page.locator('#nameModalInput').fill('次の今日中タスク');
     await page.locator('#nameModalOk').tap();
-    await chip(page,'最初の最優先タスク').waitFor();
-    assert.equal((await state()).items.find(t=>t.label==='最初の最優先タスク').priority,true);
+    await chip(page,'次の今日中タスク').waitFor();
+    assert.equal((await state()).items.find(t=>t.label==='次の今日中タスク').priority,false);
     await panel.waitFor({state:'hidden'});
     await page.reload();
-    await chip(page,'最初の最優先タスク').waitFor();
+    await chip(page,'次の今日中タスク').waitFor();
     assert.equal(await panel.isVisible(),false);
     assert.equal(await list(page).getByRole('button',{name:'今週中のタスクを追加'}).isVisible(),true);
     assert.equal(await list(page).getByRole('button',{name:'いつかを追加'}).isVisible(),true);
@@ -1068,6 +1069,9 @@ async function verifyTaskTrayPlacementReadout(engine){
     await page.evaluate(({monday,weekTask,dayTask})=>{
       window.AppDataStorage.setItem('todoStopwatch:thisWeekTasks:v1',JSON.stringify({[monday]:[weekTask]}));
       window.AppDataStorage.setItem('todoStopwatch:drafts:v1',JSON.stringify({[monday]:[dayTask]}));
+      const state=JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6'));
+      state.items.push({...dayTask,label:'日繰越',priority:true,carryoverFrom:state.day});
+      window.AppDataStorage.setItem('todoStopwatch:v6',JSON.stringify(state));
       localStorage.setItem('todoStopwatch:weeklyWeekendVisible:v1','0');
     },{monday,weekTask:{label:'週今週中'},dayTask:item('週当日中')});
     await page.reload();
@@ -1141,13 +1145,12 @@ async function verifyTaskTrayPlacementReadout(engine){
     await switchTab(page,'daily');
     await page.locator('#calendarTaskVisibilityBtn').tap();
     await add('#calendarUnscheduledRow button[aria-label="今日中のタスクを追加"]','日今日中');
-    await add('#calendarPriorityAddBtn','日最優先');
     await add('#calendarThisWeekAddBtn','日今週中');
     const daily=[
       ['#calendarUnplannedList [data-someday-id="day-someday"]','日いつか'],
       ['#calendarThisWeekList button.cal-unplanned-chip','日今週中'],
       ['#calendarUnscheduledRow .cal-unscheduled-row','日今日中'],
-      ['#calendarPriorityList button.cal-unplanned-chip','日最優先']
+      ['#calendarPriorityList button.cal-unplanned-chip','日繰越']
     ];
     // Cancelling from both independently implemented drag paths leaves the task untouched.
     for(const [selector,label] of daily.slice(0,2)){
@@ -1264,7 +1267,7 @@ test('all daily and weekly task trays use green ink, including unscheduled rows'
       await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
       const {daily,weekly}=await todayInfo(page);
       const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
-      const item=(label,priority=false)=>({label,priority,planId:null,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false});
+      const item=(label,priority=false)=>({label,priority,...(priority?{carryoverFrom:daily}:{}),planId:null,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false});
       state.items=[item('今日中の色テスト'),item('最優先の色テスト',true)];
       await context.addInitScript(({state,weekly})=>{
         if(localStorage.getItem('ink-fixture-initialized'))return;
@@ -1490,7 +1493,7 @@ async function verifyTaskCompletionArchive(engine){
     await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
     const {daily,weekly}=await todayInfo(page);
     const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
-    const item=(label,priority=false,planId=null)=>({label,priority,planId,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false});
+    const item=(label,priority=false,planId=null)=>({label,priority,...(priority?{carryoverFrom:daily}:{}),planId,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false});
     const labels=['最優先完了A','最優先完了B','今日中完了','予定内完了','予定の子完了','今週中完了','今週中の子完了','いつか完了','いつかの子完了'];
     state.items=[item('最優先前',true),item(labels[0],true),item(labels[1],true),item('最優先後',true),item(labels[2]),item('今日中未完了'),item(labels[3],false,'green-done-plan'),item('予定の親',false,'green-parent')];
     const plans=[{id:'green-done-plan',label:labels[3],plannerInk:'green',startMin:540,endMin:600},
@@ -1601,7 +1604,7 @@ async function verifyInlineStopwatch(engine){
     await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
     const {daily,weekly}=await todayInfo(page);
     const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
-    const item=(label,priority=false,planId=null)=>({label,priority,planId,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false});
+    const item=(label,priority=false,planId=null)=>({label,priority,...(priority?{carryoverFrom:daily}:{}),planId,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false});
     state.items=[item('優先',true),item('今日'),item('予定内',false,'green'),item('赤予定',false,'red')];
     state.items[1].elapsedMs=3000;
     const plans=[{id:'green',label:'予定内',plannerInk:'green',startMin:540,endMin:600,children:[{id:'pc',label:'予定内の子',parentId:null,done:false}]},
@@ -3288,7 +3291,7 @@ test('compact settings gear and task group headings preserve dates, task order a
     await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
     const tomorrow=await page.evaluate(()=>{const d=new Date();d.setDate(d.getDate()+1);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');});
     const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
-    const item=(label,priority=false,planId=null)=>({label,priority,planId,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false});
+    const item=(label,priority=false,planId=null)=>({label,priority,...(priority?{carryoverFrom:daily}:{}),planId,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false});
     state.items=[item('優先タスク',true),item('予定タスク',false,'p1'),item('今日タスク')];
     await context.addInitScript(({state,daily,weekly,tomorrow})=>{
       if(localStorage.getItem('group-fixture'))return;
@@ -3307,7 +3310,7 @@ test('compact settings gear and task group headings preserve dates, task order a
     assert(nav.at(-1).x>nav[3].x);
     assert.equal(await page.locator('#settingsTabBtn').getAttribute('aria-label'),'設定');
     const groups=await list(page).locator('.tasklist-group').evaluateAll(els=>els.map(el=>({heading:el.querySelector('h2').firstChild.textContent,date:el.querySelector('.tasklist-group-date')?.textContent||'',labels:[...el.querySelectorAll('.cal-unplanned-chip-label')].map(e=>e.textContent)})));
-    assert.deepEqual(groups.slice(0,3).map(g=>g.heading),['最優先','スケジュール内','今日中']);
+    assert.deepEqual(groups.slice(0,3).map(g=>g.heading),['繰越','スケジュール内','今日中']);
     assert(groups.some(g=>g.date&&g.labels.includes('未来の今日中')));
     assert.equal(groups.at(-1).heading,'いつか');
     assert(groups.some(g=>g.heading==='今週中'&&g.labels.includes('週タスク')));
@@ -3409,9 +3412,9 @@ async function verifyTasklistSelectionGuard(engine, useTouch) {
     const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
     state.items=[
       ...['優先の一番','優先の二番','優先の三番','今日中の一番'].map((label,i)=>({
-        label,priority:i<3,planId:null,elapsedMs:0,running:false,startedAt:null,completed:false,showOnMonthly:false
+        label,priority:i<3,...(i<3?{carryoverFrom:state.day}:{}),planId:null,elapsedMs:0,running:false,startedAt:null,completed:false,showOnMonthly:false
       })),
-      {label:'完了した優先',priority:false,wasPriorityBeforeCompleted:true,planId:null,elapsedMs:0,running:false,
+      {label:'完了した優先',priority:false,carryoverFrom:state.day,wasPriorityBeforeCompleted:true,planId:null,elapsedMs:0,running:false,
         startedAt:null,completed:true,tasklistCompletedOn:state.day,tasklistCompletedIndex:3,showOnMonthly:false}
     ];
     await context.addInitScript(s=>{
@@ -3488,14 +3491,14 @@ async function verifyTasklistCrossCategory(engine,useTouch) {
     await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
     const {daily,weekly}=await todayInfo(page);
     const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
-    const item=(label,priority=false,extra={})=>({label,priority,planId:null,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false,...extra});
+    const item=(label,priority=false,extra={})=>({label,priority,...(priority?{carryoverFrom:daily}:{}),planId:null,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false,...extra});
     state.items=[
-      item('優先A',true),item('優先B',true),item('予定のタスク',false,{planId:'fixed-plan'}),
-      item('今日タスク',false,{memo:'移動するメモ',taskTimerId:'moving-timer'}),
-      item('完了済み',false,{completed:true,wasPriorityBeforeCompleted:true,tasklistCompletedIndex:1,tasklistCompletionId:'complete-fixture',tasklistCompletedOn:daily})
+      item('優先A',true,{memo:'移動するメモ',taskTimerId:'moving-timer'}),item('優先B',true),item('予定のタスク',false,{planId:'fixed-plan'}),
+      item('今日タスク'),
+      item('完了済み',false,{completed:true,carryoverFrom:daily,wasPriorityBeforeCompleted:true,tasklistCompletedIndex:1,tasklistCompletionId:'complete-fixture',tasklistCompletedOn:daily})
     ];
     state.completedTaskHistory=[{id:'complete-fixture',date:daily,label:'完了済み'}];
-    state.taskTimers=[item('今日タスク',false,{id:'moving-timer',elapsedMs:12345}),item('いつかの子',false,{id:'child-timer',elapsedMs:6789})];
+    state.taskTimers=[item('優先A',false,{id:'moving-timer',elapsedMs:12345}),item('いつかの子',false,{id:'child-timer',elapsedMs:6789})];
     await context.addInitScript(({state,daily,weekly})=>{
       if(localStorage.getItem('cross-category-fixture'))return;
       localStorage.setItem('cross-category-fixture','1');
@@ -3529,39 +3532,34 @@ async function verifyTasklistCrossCategory(engine,useTouch) {
     await chip(page,'今日タスク').waitFor();
     assert.deepEqual(await displayed(priority),['優先A','完了済み','優先B']);
     const startState=await getState();
+    // Carryover is automatic: today -> carryover must be rejected.
     let p=await start('今日タスク');
     await go(p,priority.locator(':scope > .tasklist-family-block').filter({hasText:'完了済み'}),.2);
-    await slot.waitFor();
-    assert.equal(await priority.locator('.tasklist-cross-slot').count(),1);
-    const next=await slot.evaluate(e=>e.nextElementSibling?.querySelector('button.cal-unplanned-chip')?.getAttribute('aria-label'));
-    assert.equal(next,'完了済み');
-    assert.deepEqual((await getState()).items,startState.items); // preview, not a save
+    await page.locator('.tasklist-group.tasklist-drop-blocked').waitFor();
+    assert.equal(await slot.count(),0);
     await up();await preview.waitFor({state:'hidden'});
-    assert.deepEqual(await displayed(priority),['優先A','今日タスク','完了済み','優先B']);
-    let saved=await getState();
-    assert.equal(saved.items.find(t=>t.label==='今日タスク').priority,true);
-    assert.equal(saved.items.find(t=>t.label==='今日タスク').memo,'移動するメモ');
-    assert.equal(saved.taskTimers.find(t=>t.id==='moving-timer').elapsedMs,12345);
-    assert.equal(await today.isVisible(),false);
-
-    // Scheduled tasks are not a drop area, even though a green task is visible there.
-    p=await start('今日タスク');
+    assert.deepEqual((await getState()).items,startState.items);
+    // Scheduled tasks remain unavailable as drop targets.
+    p=await start('優先A');
     await go(p,chip(page,'予定のタスク'),.5);
     await page.locator('.tasklist-group.tasklist-drop-blocked').waitFor();
     assert.equal(await slot.count(),0);
     await up();await preview.waitFor({state:'hidden'});
-    assert.deepEqual(await displayed(priority),['優先A','今日タスク','完了済み','優先B']);
-    assert.deepEqual((await getState()).items,saved.items);
-
-    // The empty today category appears only during the drag and receives
-    // the task at the indicated slot without losing the linked stopwatch.
-    p=await start('今日タスク');
-    assert.equal(await today.isVisible(),true);
-    await go(p,today,.5);await slot.waitFor();
+    assert.deepEqual((await getState()).items,startState.items);
+    // An actual carried task can return to today's list at the shown slot.
+    p=await start('優先A');
+    await go(p,today.locator(':scope > .tasklist-family-block').first(),.2);
+    await slot.waitFor();
     assert.equal(await today.locator('.tasklist-cross-slot').count(),1);
+    assert.equal(await slot.evaluate(e=>e.nextElementSibling?.querySelector('button.cal-unplanned-chip')?.getAttribute('aria-label')),'今日タスク');
+    assert.deepEqual((await getState()).items,startState.items);
     await up();await preview.waitFor({state:'hidden'});
-    assert.deepEqual(await displayed(today),['今日タスク']);
-    assert.equal((await getState()).items.find(t=>t.label==='今日タスク').priority,false);
+    assert.deepEqual(await displayed(today),['優先A','今日タスク']);
+    const saved=await getState();
+    assert.equal(saved.items.find(t=>t.label==='優先A').priority,false);
+    assert.equal(saved.items.find(t=>t.label==='優先A').carryoverFrom,undefined);
+    assert.equal(saved.items.find(t=>t.label==='優先A').memo,'移動するメモ');
+    assert.equal(saved.taskTimers.find(t=>t.id==='moving-timer').elapsedMs,12345);
 
     // A parent can cross between hierarchical categories with its child,
     // memo and timer. It cannot be sent to a flat daily group.
@@ -3586,7 +3584,7 @@ async function verifyTasklistCrossCategory(engine,useTouch) {
     assert.equal(child.taskTimerId,'child-timer');
     assert.deepEqual((await getWeeks())[weekly].map(t=>t.label),['週タスク']);
     await page.reload();await chip(page,'いつかの親').waitFor();
-    assert.deepEqual(await displayed(today),['今日タスク']);
+    assert.deepEqual(await displayed(today),['優先A','今日タスク']);
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 }
@@ -3597,7 +3595,7 @@ async function verifyCalendarTrayNeighborAnimation(engine,useTouch) {
   try {
     await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
     const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
-    state.items=['甲','乙'].map(label=>({label,priority:true,planId:null,elapsedMs:0,running:false,startedAt:null,completed:false,showOnMonthly:false}));
+    state.items=['甲','乙'].map(label=>({label,priority:true,carryoverFrom:state.day,planId:null,elapsedMs:0,running:false,startedAt:null,completed:false,showOnMonthly:false}));
     await context.addInitScript(data=>{
       if(localStorage.getItem('horizontal-reorder-fixture'))return;
       localStorage.setItem('horizontal-reorder-fixture','1');
@@ -3664,4 +3662,77 @@ test('WebKit task page smooth reorder retains family, cancels and auto-scrolls',
     await verifyTasklistCrossCategory(engine,false);
     await verifyCalendarTrayNeighborAnimation(engine,false);
   }finally{await engine.close();}
+});
+
+test('carryover midnight preserves trees, memo, timer history and future tasks; tray is optional',async()=>{
+  const {page,context,errors}=await open(390,844,true,'light',[]);
+  try {
+    const {daily}=await todayInfo(page);
+    const next=await page.evaluate(()=>{const d=new Date();d.setDate(d.getDate()+1);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');});
+    const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    const item=(label,extra={})=>({label,priority:false,planId:null,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false,...extra});
+    state.items=[item('旧最優先',{priority:true,memo:'旧メモ'}),item('今日中の残り'),item('すでに繰越',{priority:true,carryoverFrom:'2026-01-01'}),
+      item('緑の予定',{planId:'green',taskTimerId:'carry-timer'}),item('赤の予定',{planId:'red'}),item('青の予定',{planId:'blue'}),
+      item('鉛筆の予定',{planId:'pencil'}),item('完了済み緑',{planId:'done',completed:true})];
+    state.taskTimers=[item('緑の予定',{id:'carry-timer',elapsedMs:60000})];
+    const plans=[
+      {id:'green',label:'緑の予定',plannerInk:'green',startMin:600,endMin:630,memo:'予定メモ',
+        children:[{id:'child',label:'残った子',parentId:null,memo:'子メモ',done:false},{id:'completed',label:'完了済み子',parentId:null,done:true}]},
+      ...['red','blue','pencil','done'].map((id,i)=>({id,label:['赤の予定','青の予定','鉛筆の予定','完了済み緑'][i],plannerInk:id==='done'?'green':id,startMin:660+i*30,endMin:690+i*30}))
+    ];
+    await context.addInitScript(({state,plans,daily,next})=>{
+      if(localStorage.getItem('carryover-fixture'))return;
+      localStorage.setItem('carryover-fixture','1');
+      const prefix='todoStopwatch:profile:v1:guest:todoStopwatch:';
+      localStorage.setItem(prefix+'v6',JSON.stringify(state));
+      localStorage.setItem(prefix+'plans:v1',JSON.stringify({[daily]:plans}));
+      localStorage.setItem(prefix+'drafts:v1',JSON.stringify({[next]:[{label:'翌日の既存タスク',priority:true,planId:null,elapsedMs:0,running:false,startedAt:null,completed:false}]}));
+    },{state,plans,daily,next});
+    await page.reload();
+    const read=()=>page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    const group=kind=>list(page).locator('.tasklist-list[data-tasklist-kind="'+kind+'"]');
+    await chip(page,'旧最優先').waitFor();
+    assert.equal((await read()).items.find(t=>t.label==='旧最優先').priority,false);
+    assert.equal(await group('priority').getByRole('button',{name:'旧最優先',exact:true}).count(),0);
+    assert.equal(await group('priority').getByRole('button',{name:'すでに繰越',exact:true}).count(),1);
+    await page.clock.setFixedTime(new Date((await page.evaluate(()=>Date.now()))+86400000));
+    await page.waitForFunction(date=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')).day===date,next);
+    await group('priority').getByRole('button',{name:'残った子',exact:true}).waitFor();
+    const saved=await read();
+    const carried=saved.items.filter(t=>t.priority);
+    assert.deepEqual(carried.map(t=>t.label),['すでに繰越','緑の予定','旧最優先','今日中の残り']);
+    assert(carried.every(t=>!t.planId&&!t.completed));
+    assert.equal(carried.find(t=>t.label==='緑の予定').memo,'予定メモ');
+    assert.equal(carried.find(t=>t.label==='緑の予定').taskTimerId,'carry-timer');
+    assert.deepEqual(carried.find(t=>t.label==='緑の予定').children.map(c=>[c.label,c.memo]),[['残った子','子メモ']]);
+    assert.equal(saved.items.find(t=>t.label==='翌日の既存タスク').priority,false);
+    const history=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:history:v1')));
+    assert(history.some(h=>h.items.some(it=>it.label==='緑の予定'&&it.elapsedMs===60000)));
+    await switchTab(page,'daily');
+    assert.equal(await page.locator('#calendarPriorityBox').isVisible(),false);
+    const before=await page.locator('#calendarWeekBody').evaluate(e=>e.clientHeight);
+    await page.locator('#calendarTaskVisibilityBtn').tap();
+    await page.locator('#calendarPriorityList').getByText('緑の予定',{exact:true}).waitFor();
+    assert.equal(await page.locator('#calendarPriorityAddBtn').count(),0);
+    assert(await page.locator('#calendarWeekBody').evaluate(e=>e.clientHeight)<before);
+    // Reschedule a carried family with the ordinary calendar drag.
+    const source=page.locator('#calendarPriorityList').getByText('緑の予定',{exact:true});
+    const sourceRect=await source.boundingBox(), body=await page.locator('#calendarWeekBody').boundingBox();
+    const target=await page.locator('#calendarWeekGrid .calendar-day-col').boundingBox();
+    await page.mouse.move(sourceRect.x+sourceRect.width/2,sourceRect.y+sourceRect.height/2);
+    await page.mouse.down();
+    await page.mouse.move(sourceRect.x+sourceRect.width/2,body.y+100,{steps:8});
+    await page.mouse.move(target.x+target.width/2,body.y+100,{steps:8});
+    await page.mouse.up();
+    await page.locator('#calendarWeekGrid .cal-plan-block').filter({hasText:'緑の予定'}).waitFor();
+    const scheduled=(await read()).items.find(t=>t.label==='緑の予定');
+    assert(scheduled.planId&&!scheduled.priority&&!scheduled.carryoverFrom);
+    const newPlans=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1')));
+    assert.equal(newPlans[next].find(p=>p.id===scheduled.planId).children[0].memo,'子メモ');
+    assert.equal(newPlans[daily].find(p=>p.id==='green').children.length,2);
+    await page.reload();
+    await switchTab(page,'tasklist');
+    assert.equal((await read()).items.filter(t=>t.label==='緑の予定').length,1);
+    assert.deepEqual(errors,[]);
+  } finally {await context.close();}
 });
