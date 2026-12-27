@@ -6671,29 +6671,44 @@
         somedayChoiceModal.removeEventListener("pointerdown", onBackdrop);
         resolve(result);
       }
-      function onEdit() {
-        cleanup("edit");
+      // A task drag-handle opens this dialog from pointerup. Some mobile
+      // browsers still dispatch the compatibility click at the same screen
+      // position, which can now be over a dialog action (even "完了" or
+      // "削除"). Require a new pointerdown within this dialog before accepting
+      // a pointer click. Keyboard/accessibility-generated clicks remain valid.
+      let dialogPointerPressed = false;
+      function choose(event, result) {
+        if (event.detail !== 0 && !dialogPointerPressed) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        cleanup(result);
       }
-      function onAddChild() {
-        cleanup("addChild");
+      function onEdit(event) {
+        choose(event, "edit");
       }
-      function onMonthlyToggle() {
-        cleanup("toggleMonthly");
+      function onAddChild(event) {
+        choose(event, "addChild");
       }
-      function onComplete() {
-        cleanup("complete");
+      function onMonthlyToggle(event) {
+        choose(event, "toggleMonthly");
       }
-      function onMemo() {
-        cleanup("memo");
+      function onComplete(event) {
+        choose(event, "complete");
       }
-      function onDelete() {
-        cleanup("delete");
+      function onMemo(event) {
+        choose(event, "memo");
       }
-      function onCancel() {
-        cleanup(null);
+      function onDelete(event) {
+        choose(event, "delete");
+      }
+      function onCancel(event) {
+        choose(event, null);
       }
       function onBackdrop(e) {
-        if (e.target === somedayChoiceModal) onCancel();
+        if (e.target === somedayChoiceModal) cleanup(null);
+        else dialogPointerPressed = true;
       }
 
       somedayChoiceEditBtn.addEventListener("click", onEdit);
