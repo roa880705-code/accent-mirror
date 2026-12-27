@@ -1333,16 +1333,20 @@ test('paper completion fades appointments and keeps green task ink under graphit
       plans.push({id:'completion-active',label:'未完了タスク',plannerKind:'task',startMin:930,endMin:990});
       // A fresh guest saves its initial state asynchronously. Wait for it before seeding.
       await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
-      await page.evaluate(({daily,plans})=>{
-        const state=JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6'));
-        state.items=plans.map((p,i)=>({label:p.label,elapsedMs:0,running:false,startedAt:null,planId:p.id,
-          showOnMonthly:i===1||i===4,priority:false,completed:i<5}));
-        state.items.push({label:'完了した時間未定タスク',elapsedMs:0,running:false,startedAt:null,planId:null,
-          showOnMonthly:false,priority:false,completed:true});
-        window.AppDataStorage.setItem('todoStopwatch:v6',JSON.stringify(state));
-        window.AppDataStorage.setItem('todoStopwatch:plans:v1',JSON.stringify({[daily]:plans}));
+      const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+      state.items=plans.map((p,i)=>({label:p.label,elapsedMs:0,running:false,startedAt:null,planId:p.id,
+        showOnMonthly:i===1||i===4,priority:false,completed:i<5}));
+      state.items.push({label:'完了した時間未定タスク',elapsedMs:0,running:false,startedAt:null,planId:null,
+        showOnMonthly:false,priority:false,completed:true});
+      // The app persists its in-memory state on beforeunload. Seed only at the
+      // next document initialization, after that save, and never on later reloads.
+      await context.addInitScript(({daily,plans,state})=>{
+        if(localStorage.getItem('completion-fixture-initialized'))return;
+        localStorage.setItem('completion-fixture-initialized','1');
+        localStorage.setItem('todoStopwatch:profile:v1:guest:todoStopwatch:v6',JSON.stringify(state));
+        localStorage.setItem('todoStopwatch:profile:v1:guest:todoStopwatch:plans:v1',JSON.stringify({[daily]:plans}));
         for(const k of ['dailyArrowPlans','weeklyArrowPlans','dailySmartPlanTitles','smartPlanTitles'])localStorage.setItem('todoStopwatch:'+k+':v1','0');
-      },{daily,plans});
+      },{daily,plans,state});
       await page.reload();
       const graphite=scheme==='light'?'rgb(98, 98, 98)':'rgb(191, 192, 194)';
       const green=scheme==='light'?'rgb(0, 119, 64)':'rgb(91, 220, 150)';
@@ -1354,7 +1358,7 @@ test('paper completion fades appointments and keeps green task ink under graphit
         const grid=page.locator(gridId);
         for(const ink of inks.slice(0,4)){
           const plan=grid.locator('.cal-plan-completed[data-planner-ink="'+ink+'"]');
-          assert.equal(await plan.count(),1);
+          assert.equal(await plan.count(),1,tab+' '+ink);
           assert.equal((await decoration(plan)).opacity,'0.5');
           await noLine(plan);
           await noLine(plan.locator('.cal-plan-block-title'));
