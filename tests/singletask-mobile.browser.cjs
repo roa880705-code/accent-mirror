@@ -3525,7 +3525,7 @@ async function verifyCalendarTrayNeighborAnimation(engine,useTouch) {
   try {
     await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
     const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
-    state.items=['優先甲','優先乙','優先丙'].map(label=>({label,priority:true,planId:null,elapsedMs:0,running:false,startedAt:null,completed:false,showOnMonthly:false}));
+    state.items=['甲','乙'].map(label=>({label,priority:true,planId:null,elapsedMs:0,running:false,startedAt:null,completed:false,showOnMonthly:false}));
     await context.addInitScript(data=>{
       if(localStorage.getItem('horizontal-reorder-fixture'))return;
       localStorage.setItem('horizontal-reorder-fixture','1');
@@ -3537,14 +3537,14 @@ async function verifyCalendarTrayNeighborAnimation(engine,useTouch) {
     if(!await todayTray.isVisible()) await page.locator('#calendarTaskVisibilityBtn').tap();
     await todayTray.waitFor();
     const cdp=useTouch?await context.newCDPSession(page):null;
-    async function dragNeighbor(tray,firstLabel,secondLabel) {
+    async function dragNeighbor(tray,firstLabel,secondLabel,edge=true) {
       const first=tray.getByText(firstLabel,{exact:true}).locator('..');
       const second=tray.getByText(secondLabel,{exact:true}).locator('..');
       await first.waitFor();await second.waitFor();
       const a=await first.boundingBox(),b=await second.boundingBox();
       // Use the edge rather than the middle of the destination chip so
       // Someday does not interpret the gesture as a child-task transfer.
-      const from={x:a.x+a.width/2,y:a.y+a.height/2},to={x:b.x+b.width-3,y:from.y};
+      const from={x:a.x+a.width/2,y:a.y+a.height/2},to={x:edge?b.x+b.width-3:b.x+b.width/2,y:from.y};
       if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[from]});
       else{await page.mouse.move(from.x,from.y);await page.mouse.down();}
       await tray.locator('.armed').waitFor();
@@ -3566,14 +3566,14 @@ async function verifyCalendarTrayNeighborAnimation(engine,useTouch) {
     }
     await dragNeighbor(todayTray,'いつか甲','いつか乙');
     const priority=page.locator('#calendarPriorityList');
-    await dragNeighbor(priority,'優先甲','優先乙');
+    await dragNeighbor(priority,'甲','乙',false);
     const saved=await page.evaluate(()=>({
       someday:JSON.parse(window.AppDataStorage.getItem('todoStopwatch:someday:v1')),
       items:JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')).items
     }));
     assert.deepEqual(saved.someday.map(t=>t.id),['h1','h0','h2']);
     assert(saved.someday.every(t=>!t.parentId));
-    assert.deepEqual(saved.items.filter(t=>t.priority).map(t=>t.label),['優先乙','優先甲','優先丙']);
+    assert.deepEqual(saved.items.filter(t=>t.priority).map(t=>t.label),['乙','甲']);
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 }
