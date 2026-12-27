@@ -1406,7 +1406,7 @@ test('legacy priority migration keeps its empty marker and never imports tasks t
   await h.ready();
   runPriorityMigration(h,items);
   runPriorityMigration(h,items);
-  assert.deepEqual(items,[{label:'架空の優先タスク',priority:true}]);
+  assert.deepEqual(items,[{label:'架空の優先タスク',priority:false}]);
   assert.equal(h.localStorage.getItem(local),'{}');
   await h.runTimeout(8000);
   assert.equal(h.writes.length,1);
