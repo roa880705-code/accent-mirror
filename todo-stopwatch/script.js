@@ -4029,6 +4029,53 @@
     return `${pad2(h)}:${pad2(m)}`;
   }
 
+  // Accept HH:mm or compact HMM/HHMM (including 24:00 for an end time).
+  // The mobile numeric keyboard need not offer a colon.
+  function parseManualPlanTime(value) {
+    const match = String(value).trim().match(/^(\d{1,2}):?(\d{2})$/);
+    if (!match) return null;
+    const hour = Number(match[1]), minute = Number(match[2]);
+    if (hour > 24 || minute > 59 || (hour === 24 && minute !== 0)) return null;
+    return hour * 60 + minute;
+  }
+
+  function validPlanTimeRange(startMin, endMin) {
+    return Number.isInteger(startMin) && Number.isInteger(endMin)
+      && startMin >= 0 && endMin <= 1440 && endMin - startMin >= PLAN_MIN_DURATION;
+  }
+
+  function formatPlanDuration(minutes) {
+    const h = Math.floor(minutes / 60), m = minutes % 60;
+    return (h ? h + "時間" : "") + (m ? m + "分" : "");
+  }
+
+  // All time edits share the same persistence, undo, timetable and buffer
+  // behavior, whether performed by dragging or in the detail panel.
+  function applyPlanTimeRange(dateStr, plan, startMin, endMin) {
+    if (!validPlanTimeRange(startMin, endMin)) return false;
+    if (startMin === plan.startMin && endMin === plan.endMin) return true;
+    captureUndoSnapshot();
+    const startChanged = startMin !== plan.startMin;
+    plan.startMin = startMin;
+    plan.endMin = endMin;
+    delete plan.fromTimetable;
+    if (plan.beforeBufferMin > startMin) {
+      if (startMin) plan.beforeBufferMin = startMin;
+      else delete plan.beforeBufferMin;
+    }
+    if (plan.afterBufferMin > 1440 - endMin) {
+      if (endMin < 1440) plan.afterBufferMin = 1440 - endMin;
+      else delete plan.afterBufferMin;
+    }
+    savePlans();
+    if (startChanged && itemsArrayForDate(dateStr).some(it => it.planId === plan.id)) {
+      sortItemsByPlan(dateStr);
+      persistItemsForDate(dateStr);
+      refreshTimerIfShowing(dateStr);
+    }
+    return true;
+  }
+
   function plansForDate(dateStr) {
     return plans[dateStr] || [];
   }
@@ -4625,6 +4672,104 @@
   let planDetailTargetOverride = null;
   let planDetailCloseOverride = null;
 
+  function buildPlanTimeEditor(dateStr, plan) {
+    const form = document.createElement("form");
+    form.className = "cal-plan-time-editor";
+    form.setAttribute("aria-label", "時間帯の編集");
+
+    function timeField(caption, minute) {
+      const label = document.createElement("label");
+      label.className = "cal-plan-time-field";
+      const text = document.createElement("span");
+      text.textContent = caption;
+      const input = document.createElement("input");
+      input.type = "text";
+      input.inputMode = "numeric";
+      input.autocomplete = "off";
+      input.maxLength = 5;
+      input.placeholder = "HH:MM";
+      input.value = formatMinHM(minute);
+      input.setAttribute("aria-label", caption);
+      input.setAttribute("enterkeyhint", "done");
+      input.addEventListener("focus", () => input.select());
+      label.append(text, input);
+      return { label, input };
+    }
+
+    const start = timeField("開始時刻", plan.startMin);
+    const end = timeField("終了時刻", plan.endMin);
+    const durationLabel = document.createElement("label");
+    durationLabel.className = "cal-plan-time-field";
+    const durationCaption = document.createElement("span");
+    durationCaption.textContent = "所要時間";
+    const duration = document.createElement("select");
+    duration.setAttribute("aria-label", "所要時間");
+    durationLabel.append(durationCaption, duration);
+
+    const apply = document.createElement("button");
+    apply.type = "submit";
+    apply.className = "btn btn-modal-cancel cal-plan-time-apply";
+    apply.textContent = "時刻を反映";
+    const error = document.createElement("div");
+    error.className = "cal-plan-time-error";
+    error.setAttribute("role", "alert");
+    error.hidden = true;
+
+    function populateDurations() {
+      const first = parseManualPlanTime(start.input.value);
+      const last = parseManualPlanTime(end.input.value);
+      const current = validPlanTimeRange(first, last) ? last - first : null;
+      duration.replaceChildren();
+      duration.disabled = first === null || first > 1440 - PLAN_MIN_DURATION;
+      const placeholder = new Option("選択", "");
+      placeholder.disabled = true;
+      duration.append(placeholder);
+      if (!duration.disabled) {
+        const lengths = [];
+        for (let min = PLAN_MIN_DURATION; min <= 1440 - first; min += 5) lengths.push(min);
+        // A directly entered non-multiple of five remains exact; never round it
+        // away merely by opening the editor.
+        if (current !== null && !lengths.includes(current)) lengths.push(current);
+        lengths.sort((a, b) => a - b);
+        for (const min of lengths) duration.append(new Option(formatPlanDuration(min), String(min)));
+      }
+      duration.value = current === null ? "" : String(current);
+    }
+
+    function commit(startMin, endMin) {
+      if (!applyPlanTimeRange(dateStr, plan, startMin, endMin)) {
+        error.textContent = "終了は開始の5分以上後、24:00までにしてください。";
+        error.hidden = false;
+        return;
+      }
+      renderCalendar();
+      showPlanDetail(dateStr, plan);
+    }
+
+    for (const field of [start.input, end.input]) {
+      field.addEventListener("input", () => {
+        error.hidden = true;
+        populateDurations();
+      });
+      field.addEventListener("change", () => {
+        const minute = parseManualPlanTime(field.value);
+        if (minute !== null) field.value = formatMinHM(minute);
+      });
+    }
+    form.addEventListener("submit", e => {
+      e.preventDefault();
+      commit(parseManualPlanTime(start.input.value), parseManualPlanTime(end.input.value));
+    });
+    duration.addEventListener("change", () => {
+      const first = parseManualPlanTime(start.input.value);
+      const length = Number(duration.value);
+      if (first !== null && length >= PLAN_MIN_DURATION) commit(first, first + length);
+    });
+    populateDurations();
+    form.append(start.label, end.label, durationLabel, apply, error);
+    return form;
+  }
+
   function showPlanDetail(dateStr, plan) {
     const targetEl = planDetailTargetOverride || calendarDetail;
     // タスクページのモーダルへ描画する時は、ここで実際に中身ができた
@@ -4852,8 +4997,8 @@
     resizeHandle.addEventListener("pointerdown", startCalendarDetailResize);
 
     // 右側の内容欄: ブロック表示(OFF/メモ/子タスク)の選択に応じて、
-    // 同じ場所にメモ欄か子タスク編集欄のどちらかだけを出す(常に両方
-    // 出していた以前と違い、OFFなら何も出さずパネルを詰める)。バーを
+    // 同じ場所にメモ欄か子タスク編集欄を出す。OFFのときだけ、空いて
+    // いた右側に時刻の直接入力と所要時間の選択欄を出す。バーを
     // 引き上げて高さを広げなくても、子タスクを押せばその場で子タスクの
     // 追加欄が見えるようにするのが狙い。
     const blockDisplay = plan.blockDisplay || "off";
@@ -4878,6 +5023,8 @@
       contentBox = memoTextarea;
     } else if (blockDisplay === "children") {
       contentBox = buildPlanChildrenSection(dateStr, plan);
+    } else {
+      contentBox = buildPlanTimeEditor(dateStr, plan);
     }
 
     // 左側: 縦一列にまとめる。まず大元の予定そのものに関わる項目
@@ -6010,28 +6157,8 @@
     if (!block.isConnected || grid !== calendarWeekGrid) return;
 
     if (e.type !== "pointercancel" && (previewStartMin !== plan.startMin || previewEndMin !== plan.endMin)) {
-      captureUndoSnapshot();
       vibrate(20);
-      const startChanged = previewStartMin !== plan.startMin;
-      plan.startMin = previewStartMin;
-      plan.endMin = previewEndMin;
-      // Edited timetable entries become ordinary independent plans.
-      delete plan.fromTimetable;
-      // Keep before/after buffers inside the same date at midnight.
-      if (plan.beforeBufferMin > plan.startMin) {
-        if (plan.startMin) plan.beforeBufferMin = plan.startMin;
-        else delete plan.beforeBufferMin;
-      }
-      if (plan.afterBufferMin > 1440 - plan.endMin) {
-        if (plan.endMin < 1440) plan.afterBufferMin = 1440 - plan.endMin;
-        else delete plan.afterBufferMin;
-      }
-      savePlans();
-      if (startChanged && itemsArrayForDate(dateStr).some(it => it.planId === plan.id)) {
-        sortItemsByPlan(dateStr);
-        persistItemsForDate(dateStr);
-        refreshTimerIfShowing(dateStr);
-      }
+      applyPlanTimeRange(dateStr, plan, previewStartMin, previewEndMin);
     }
     if (typeof pendingTitle === "string") applyPlanRename(dateStr, plan, pendingTitle);
     renderCalendar();
