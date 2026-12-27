@@ -3519,10 +3519,70 @@ async function verifyTasklistCrossCategory(engine,useTouch) {
   }finally{await context.close();}
 }
 
+async function verifyCalendarTrayNeighborAnimation(engine,useTouch) {
+  const tasks=['いつか甲','いつか乙','いつか丙'].map((label,i)=>({id:'h'+i,label,parentId:null}));
+  const {page,context,errors}=await open(390,844,true,'light',tasks,engine);
+  try {
+    await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
+    const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    state.items=['優先甲','優先乙','優先丙'].map(label=>({label,priority:true,planId:null,elapsedMs:0,running:false,startedAt:null,completed:false,showOnMonthly:false}));
+    await context.addInitScript(data=>{
+      if(localStorage.getItem('horizontal-reorder-fixture'))return;
+      localStorage.setItem('horizontal-reorder-fixture','1');
+      localStorage.setItem('todoStopwatch:profile:v1:guest:todoStopwatch:v6',JSON.stringify(data));
+    },state);
+    await page.reload();
+    await switchTab(page,'daily');
+    const todayTray=page.locator('#calendarUnplannedList');
+    if(!await todayTray.isVisible()) await page.locator('#calendarTaskVisibilityBtn').tap();
+    await todayTray.waitFor();
+    const cdp=useTouch?await context.newCDPSession(page):null;
+    async function dragNeighbor(tray,firstLabel,secondLabel) {
+      const first=tray.getByText(firstLabel,{exact:true}).locator('..');
+      const second=tray.getByText(secondLabel,{exact:true}).locator('..');
+      await first.waitFor();await second.waitFor();
+      const a=await first.boundingBox(),b=await second.boundingBox();
+      // Use the edge rather than the middle of the destination chip so
+      // Someday does not interpret the gesture as a child-task transfer.
+      const from={x:a.x+a.width/2,y:a.y+a.height/2},to={x:b.x+b.width-3,y:from.y};
+      if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[from]});
+      else{await page.mouse.move(from.x,from.y);await page.mouse.down();}
+      await tray.locator('.armed').waitFor();
+      if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[to]});
+      else await page.mouse.move(to.x,to.y);
+      const animated=await second.evaluate(el=>{
+        const animation=el.getAnimations().find(a=>a.effect?.getTiming().duration===340);
+        return {duration:animation?.effect.getTiming().duration, moving:animation?.playState==='running'};
+      });
+      assert.deepEqual(animated,{duration:340,moving:true});
+      const grabbed=await first.boundingBox();
+      assert(Math.abs(grabbed.x+grabbed.width/2-to.x)<3,JSON.stringify({grabbed,to}));
+      await page.waitForFunction(()=>!document.querySelector('#calendarUnplannedList .reordering, #calendarPriorityList .reordering') ||
+        [...document.querySelectorAll('#calendarUnplannedList .cal-unplanned-chip,#calendarPriorityList .cal-unplanned-chip')].every(el=>el.getAnimations().every(a=>a.effect?.getTiming().duration!==340)));
+      if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+      else await page.mouse.up();
+      assert.equal(await tray.locator('.reordering').count(),0);
+      assert.deepEqual((await tray.locator('.cal-unplanned-chip-label').allTextContents()).slice(0,2),[secondLabel,firstLabel]);
+    }
+    await dragNeighbor(todayTray,'いつか甲','いつか乙');
+    const priority=page.locator('#calendarPriorityList');
+    await dragNeighbor(priority,'優先甲','優先乙');
+    const saved=await page.evaluate(()=>({
+      someday:JSON.parse(window.AppDataStorage.getItem('todoStopwatch:someday:v1')),
+      items:JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')).items
+    }));
+    assert.deepEqual(saved.someday.map(t=>t.id),['h1','h0','h2']);
+    assert(saved.someday.every(t=>!t.parentId));
+    assert.deepEqual(saved.items.filter(t=>t.priority).map(t=>t.label),['優先乙','優先甲','優先丙']);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+
 test('task page smooth reorder tracks touch, animates family slots and auto-scrolls',async()=>{
   await verifySmoothTaskReordering(browser,true);
   await verifyTasklistSelectionGuard(browser,true);
   await verifyTasklistCrossCategory(browser,true);
+  await verifyCalendarTrayNeighborAnimation(browser,true);
 });
 test('WebKit task page smooth reorder retains family, cancels and auto-scrolls',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();
@@ -3530,5 +3590,6 @@ test('WebKit task page smooth reorder retains family, cancels and auto-scrolls',
     await verifySmoothTaskReordering(engine,false);
     await verifyTasklistSelectionGuard(engine,false);
     await verifyTasklistCrossCategory(engine,false);
+    await verifyCalendarTrayNeighborAnimation(engine,false);
   }finally{await engine.close();}
 });
