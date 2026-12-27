@@ -34,7 +34,7 @@ jobs:
         run: |
           export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
           export SINGLETASK_TEST_WEBKIT=1
-          node --test --test-name-pattern='task page completion archive|paper completion fades appointments|mobile tap/edit/add/complete|empty task list offers' tests/singletask-mobile.browser.cjs
+          node --test --test-name-pattern='task page completion archive|paper completion fades appointments|mobile tap/edit/add/complete|empty task list offers|all daily and weekly task trays use green ink' tests/singletask-mobile.browser.cjs
       - name: Test synthetic mobile and desktop layouts
         run: |
           export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"

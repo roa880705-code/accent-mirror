@@ -1278,9 +1278,23 @@ test('all daily and weekly task trays use green ink, including unscheduled rows'
     try{
       const green=scheme==='light'?'rgb(0, 119, 64)':'rgb(91, 220, 150)';
       const add=async(selector,label)=>{
+        // This test measures ink, not the touch-keyboard's moving OK button.
+        // Mobile touch creation itself is covered by the tray placement tests.
+        const nameDialog=page.locator('#nameModal');
+        await nameDialog.waitFor({state:'hidden'});
         await page.locator(selector).tap();
-        await page.locator('#nameModalInput').fill(label);
-        await page.locator('#nameModalOk').tap();
+        await nameDialog.waitFor({state:'visible'});
+        const input=page.locator('#nameModalInput');
+        await input.fill(label);
+        assert.equal(await input.inputValue(),label);
+        await input.press('Enter');
+        await nameDialog.waitFor({state:'hidden'});
+        const saved=await page.evaluate(label=>{
+          const read=key=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:'+key)||'{}');
+          const day=read('v6'),weeks=read('thisWeekTasks:v1'),drafts=read('drafts:v1');
+          return [...(day.items||[]),...Object.values(weeks).flat(),...Object.values(drafts).flat()].some(task=>task.label===label);
+        },label);
+        assert(saved,'Task creation did not persist: '+label);
       };
       const ink=async(locator)=>{
         await locator.waitFor({state:'visible'});
