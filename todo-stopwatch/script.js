@@ -11082,7 +11082,9 @@
     }
     const caption = document.createElement("span");
     caption.className = "cdh-work-caption";
-    caption.textContent = "空き";
+    // Weekly columns are narrow on phones; preserve the full accessible
+    // description while using one visible character.
+    caption.textContent = daily ? "空き" : "空";
     const amount = document.createElement("span");
     amount.className = "cdh-work-minutes";
     amount.textContent = `${minutes}分`;
