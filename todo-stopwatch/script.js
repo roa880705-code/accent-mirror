@@ -368,7 +368,6 @@
         list.forEach((task) => {
           if (!task || typeof task.label !== "string") return;
           const item = freshItem(task.label);
-          item.priority = true;
           ensureItemsArrayForDate(dateStr).push(item);
           changed = true;
         });
@@ -903,7 +902,10 @@
     };
     for (const [date, items] of [[state.day, state.items], ...Object.entries(drafts)]) {
       if (date < state.day) continue;
-      for (const item of items) add(item, !!item.completed, greenTaskItem(date, item));
+      for (const item of items) {
+        add(item, !!item.completed, greenTaskItem(date, item));
+        for (const child of item.children || []) add(child);
+      }
     }
     for (const [date, datedPlans] of Object.entries(plans)) {
       if (date < state.day) continue;
@@ -1043,6 +1045,7 @@
   function archiveRolloverCompletions() {
     state.items.forEach(item => {
       if (item.completed && greenTaskItem(state.day, item)) recordTasklistCompletion(item, state.day);
+      for (const child of item.children || []) if (child.done) recordTasklistCompletion(child, state.day, item.label);
     });
     let plansChanged = false;
     plansForDate(state.day).forEach(plan => (plan.children || []).forEach(child => {
@@ -1062,9 +1065,90 @@
     if (weekChanged) saveThisWeekTasks();
   }
 
+  // The old priority flag is retained as a storage-compatible ordering bit.
+  // Only a dated carryover marker authorizes membership in the new group.
+  function migrateLegacyPriorityToToday() {
+    let stateChanged = false, draftsChanged = false;
+    function migrate(items) {
+      let changed = false;
+      for (const item of items) {
+        if (item.carryoverFrom && !item.planId) continue;
+        if (item.priority) { item.priority = false; changed = true; }
+        if (item.wasPriorityBeforeCompleted) {
+          item.wasPriorityBeforeCompleted = false;
+          changed = true;
+        }
+      }
+      return changed;
+    }
+    stateChanged = migrate(state.items);
+    for (const items of Object.values(drafts)) {
+      if (Array.isArray(items) && migrate(items)) draftsChanged = true;
+    }
+    if (stateChanged) saveState();
+    if (draftsChanged) saveDrafts();
+  }
+
+  // Keep incomplete descendants and their metadata, not a second reference
+  // to yesterday's calendar objects. A completed branch never revives.
+  function unfinishedCarryoverChildren(root) {
+    const result = [];
+    function walk(parentId) {
+      for (const child of planChildrenOf(root, parentId)) {
+        if (child.done) continue;
+        result.push({...child});
+        walk(child.id);
+      }
+    }
+    walk(null);
+    return result;
+  }
+
+  function carryoverTasksForDay(date, items, dayPlans) {
+    const result = [];
+    const linked = new Set(items.map(item => item.planId).filter(Boolean));
+    for (const item of [...items, ...dayPlans.filter(p => !linked.has(p.id) && plannerInkForPlan(p) === "green")
+      .map(plan => ({...freshItem(plan.label), ...taskTimerLink(plan), planId: plan.id}))]) {
+      if (item.completed) continue;
+      const plan = item.planId && dayPlans.find(p => p.id === item.planId);
+      if (plan && plannerInkForPlan(plan) !== "green") continue;
+      const next = {...item, planId: null, priority: true,
+        carryoverFrom: item.carryoverFrom || date,
+        elapsedMs: 0, running: false, startedAt: null};
+      if (plan?.memo !== undefined) next.memo = plan.memo;
+      if (plan?.somedayParentId !== undefined) next.somedayParentId = plan.somedayParentId;
+      const children = unfinishedCarryoverChildren(plan || item);
+      if (children.length) next.children = children;
+      else delete next.children;
+      delete next.wasPriorityBeforeCompleted;
+      result.push(next);
+    }
+    // A red/blue/pencil appointment itself never rolls over. Its green
+    // child tasks remain real unfinished tasks, with their own hierarchy.
+    for (const plan of dayPlans) {
+      if (plannerInkForPlan(plan) === "green" || items.some(it => it.planId === plan.id && it.completed)) continue;
+      const children = unfinishedCarryoverChildren(plan);
+      for (const child of children.filter(c => !c.parentId)) {
+        const next = {...freshItem(child.label), ...taskTimerLink(child), priority: true, carryoverFrom: date};
+        if (child.memo !== undefined) next.memo = child.memo;
+        const descendants = [];
+        function walk(parent, newParent) {
+          for (const node of children.filter(c => c.parentId === parent)) {
+            descendants.push({...node, parentId: newParent});
+            walk(node.id, node.id);
+          }
+        }
+        walk(child.id, null);
+        if (descendants.length) next.children = descendants;
+        result.push(next);
+      }
+    }
+    return result;
+  }
+
   function rolloverIfNeeded() {
     const today = todayStr();
-    if (state.day === today) return false;
+    if (state.day >= today) return false;
     // 今週中の引き継ぎ(下記)用に、state.dayを上書きする前の「直前に
     // 開いていた週」を覚えておく。
     const oldDayWeekStart = mondayOfWeek(state.day);
@@ -1092,49 +1176,36 @@
       redoStacks[page].length = 0;
     }
 
-    // 子タスクを抱えた予定が、完了しないまま日付をまたいだ場合は、その日の
-    // 記録として手放す前に、いつかタスクへ戻す(階層構造ごと、完了済みの
-    // 子タスクは除く — ドラッグで手動で戻す時と同じrestorePlanToSomeday)。
-    // 複数日にまたがる作業を、翌日以降また改めてスケジュールへ組み直せる
-    // ようにするための救済。予定自体を完了扱いにしていた場合や、子タスクを
-    // 持たない普通の予定はこれまで通り(手放すだけ)。
-    let restoredAnyToSomeday = false;
-    state.items.forEach((it) => {
-      if (it.completed || !it.planId) return;
-      const plan = (plans[state.day] || []).find((p) => p.id === it.planId);
-      if (!plan || !plan.children || !plan.children.length) return;
-      restorePlanToSomeday(plan, somedayRestoreParentId(plan.somedayParentId), it);
-      restoredAnyToSomeday = true;
-    });
-    if (restoredAnyToSomeday) saveSomeday();
-
-    // 最優先/今日中(=スケジュールに載っていない未完了タスク)だけ、元の
-    // カテゴリ(priorityフラグの有無)のまま翌日へそれぞれ引き継ぐ。
-    // スケジュールにはめ込まれていたタスク(item.planIdあり)は引き継がない
-    // — planは日付ごとに保存されるため翌日にはもう存在しない相手だし、
-    // 記録はarchiveDay側で既に履歴へ保存済みなので、ここで手放してよい
-    // (子タスクを抱えていた分は、上でいつかへ既に救い出し済み)。
-    // 完了済みも同様に「その日のうちだけログに残る」実績なので手放す。
-    const carryOver = state.items.filter((it) => !it.completed && !it.planId);
-    carryOver.forEach((it) => {
-      if (it.running) it.startedAt = now;
-      it.elapsedMs = 0;
-    });
-
-    const draftForToday = drafts[today];
-    if (draftForToday && draftForToday.length) {
-      // Already full item objects with their planId links intact, so a plan
-      // made for this date while it was still "tomorrow" stays linked.
-      // 完了済みは同じ理由でここでも手放す。
-      draftForToday.forEach(item => {
-        if (item.completed && greenTaskItem(today, item)) recordTasklistCompletion(item, state.day);
-      });
-      state.items = [...draftForToday.filter((it) => !it.completed), ...carryOver];
-      delete drafts[today];
-      saveDrafts();
-    } else {
-      state.items = carryOver;
+    // The active day's unfinished tasks and any intervening drafts (when
+    // the app was closed for several days) become a single ordered list.
+    // Do not sweep arbitrary older drafts: those are historical records.
+    const carryOver = carryoverTasksForDay(state.day, state.items, plansForDate(state.day));
+    const skipped = new Set([...Object.keys(drafts), ...Object.keys(plans)]
+      .filter(date => date > state.day && date < today));
+    for (const date of [...skipped].sort()) {
+      const items = drafts[date] || [];
+      for (const item of items) {
+        if (item.completed && greenTaskItem(date, item)) recordTasklistCompletion(item, date);
+        for (const child of item.children || []) if (child.done) recordTasklistCompletion(child, date, item.label);
+      }
+      for (const plan of plansForDate(date)) {
+        for (const child of plan.children || []) if (child.done) recordTasklistCompletion(child, date, plan.label);
+      }
+      carryOver.push(...carryoverTasksForDay(date, items, plansForDate(date)));
+      // Keep completed scheduled items for their original calendar display.
+      const historic = items.filter(it => it.planId && it.completed);
+      if (historic.length) drafts[date] = historic;
+      else delete drafts[date];
     }
+    const historic = state.items.filter(it => it.planId && it.completed);
+    if (historic.length) drafts[state.day] = historic.map(it => ({...it, running: false, startedAt: null}));
+    const draftForToday = drafts[today] || [];
+    for (const item of draftForToday) {
+      if (item.completed && greenTaskItem(today, item)) recordTasklistCompletion(item, item.tasklistCompletedOn || today);
+    }
+    state.items = [...draftForToday, ...carryOver];
+    delete drafts[today];
+    saveDrafts();
     if (state.sidework.running) state.sidework.startedAt = now;
     state.sidework.elapsedMs = 0;
     if (state.chore.running) state.chore.startedAt = now;
@@ -1289,10 +1360,9 @@
   const calendarUnplannedList = document.getElementById("calendarUnplannedList");
   const calendarSomedayAddBtn = document.getElementById("calendarSomedayAddBtn");
   const calendarSomedayTree = document.getElementById("calendarSomedayTree");
-  // 最優先タスク欄(デイリーページ限定、階層を持たないフラットなトレイ)
+  // デイリーの繰越トレイ。旧IDは既存のドラッグ・レイアウト処理と互換。
   const calendarPriorityBox = document.getElementById("calendarPriorityBox");
   const calendarPriorityList = document.getElementById("calendarPriorityList");
-  const calendarPriorityAddBtn = document.getElementById("calendarPriorityAddBtn");
   const calendarSubtaskBox = document.getElementById("calendarSubtaskBox");
   const calendarSubtaskList = document.getElementById("calendarSubtaskList");
   const calendarGrandchildBox = document.getElementById("calendarGrandchildBox");
@@ -2882,7 +2952,7 @@
 
   // --- 設定ページ: よくある質問 ---
   const FAQ_ITEMS = [
-    { q: "最優先・今日中・今週中・いつか・スケジュールは何が違いますか?", a: "「最優先」「今日中」は時間を決めずに今日やることを置いておく場所、「今週中」は同じく時間を決めずに今週やることを置いておく場所です。「スケジュール」(ウィークリー/デイリー)は時間を決めて配置した予定です。「いつか」はまだ日程が決まっていないタスクの置き場で、これらの欄同士はドラッグで移し替えられ、スケジュールへドラッグすると時間付きの予定になります。" },
+    { q: "繰越・今日中・今週中・いつか・スケジュールは何が違いますか?", a: "「繰越」は日付をまたいだ未完了タスクの置き場です。時間付きの緑のタスクも時間指定を解除して繰り越します。「今日中」「今週中」「いつか」は期限ごとのタスクの置き場です。「週」「日」のタスク表示をONにすると、タスクを時間軸にドラッグして取り組む時間を決められます。" },
     { q: "子タスクはどうやって追加しますか?", a: "いつか欄や予定詳細のタスクを長押しせずに軽くタップすると、変更・削除に加えて「子タスクを追加」の選択肢が出ます。子タスク・孫タスク・ひ孫タスクまで階層を持たせられます。" },
     { q: "タスクの並び順はどうやって変えますか?", a: "チップを長押しして保持してから、横方向にドラッグすると並べ替えられます。保持後は指が多少上下にぶれても並べ替えのまま続けられ、トレイの端まで持っていくと自動でスクロールして見えていなかった項目も並べ替え対象にできます。" },
     { q: "バッファ(移動時間)とは何ですか?どう設定しますか?", a: "予定の前後に確保しておきたい移動時間などの余白です。予定をタップして詳細を開くと「バッファ」欄があり、前後それぞれ何分か入力できます。不要になったら「クリア」で一括で外せます。" },
@@ -3595,7 +3665,13 @@
     scheduleSection.appendChild(buildPrintScheduleList(dateStr));
     page.appendChild(scheduleSection);
 
-    page.appendChild(makePrintListSection("最優先", priorityItems.map((it) => labelOf(it, "最優先タスク"))));
+    if (priorityItems.length) {
+      const section = makePrintSectionShell("繰越");
+      const printNode = (root, parentId = null) => planChildrenOf(root, parentId)
+        .filter(c => !c.done).map(c => ({label: c.label, children: printNode(root, c.id)}));
+      appendPrintTreeList(section, priorityItems.map(item => ({label: item.label, children: printNode(item)})), n => n.children);
+      page.appendChild(section);
+    }
     page.appendChild(makePrintListSection("今日中", todayItems.map((it) => labelOf(it, "今日中タスク"))));
     page.appendChild(makePrintTreeSection("今週中", weekItems, (n) => n.children || []));
     page.appendChild(makePrintTreeSection("いつか", topLevelSomeday(), (n) => childrenOf(n.id)));
@@ -3637,7 +3713,7 @@
 
       const { priorityItems, todayItems } = priorityAndTodayItems(dateStr);
       [
-        ["最優先", priorityItems],
+        ["繰越", priorityItems],
         ["今日中", todayItems],
       ].forEach(([label, list]) => {
         if (!list.length) return;
@@ -4261,7 +4337,8 @@
       planChildrenOf(plan, planParentId).forEach((child) => {
         if (child.done) return; // スケジュール中に完了した子タスクは戻さない
         const newId = `someday_${stamp}_${counter++}_${Math.random().toString(36).slice(2, 7)}`;
-        someday.push({ id: newId, label: child.label, parentId: somedayParentId, ...taskTimerLink(child) });
+        someday.push({ id: newId, label: child.label, parentId: somedayParentId, ...taskTimerLink(child),
+          ...(child.memo !== undefined ? {memo: child.memo} : {}) });
         walk(child.id, newId);
       });
     }
@@ -5480,22 +5557,9 @@
       return;
     }
 
-    // デイリー限定の「最優先」トレイへドロップした場合は、スケジュールを
-    // 外してフラットな最優先タスクへ変える(過去の日はこの箱自体が非表示
-    // なので、rectが取れずここには来ない)。最優先・今日中はどちらも階層を
-    // 持たないフラットな置き場なので、子タスクを抱えた予定はそもそも
-    // 対象にしない(子タスクが消えてしまうため)。
+    // 繰越は自動処理のみ。予定からの手動ドロップ先にはしない。
     const planHasChildren = !!(planDragCtx.plan.children && planDragCtx.plan.children.length);
-    const overPriorityBox = !planHasChildren && rectContains(calendarPriorityBox.getBoundingClientRect(), e.clientX, e.clientY);
-    calendarPriorityBox.classList.toggle("drop-target", overPriorityBox);
-    planDragCtx.overPriorityBox = overPriorityBox;
-    if (overPriorityBox) {
-      planDragCtx.overDayUnscheduled = false;
-      clearPlanPlacementFeedback(planDragCtx.grid);
-      Array.from(calendarUnscheduledRow.children).forEach((c) => c.classList.remove("drop-target"));
-      calendarUnscheduledRow.classList.remove("drop-target");
-      return;
-    }
+    planDragCtx.overPriorityBox = false;
 
     // 「時間未定」への割り当て判定: 時間軸グリッドとは別の、常時表示の
     // 専用行(calendarUnscheduledRow)の、この予定と同じ日付の列だけを見る。
@@ -5603,30 +5667,6 @@
     }
 
     captureUndoSnapshot();
-
-    if (overPriorityBox) {
-      // 最優先は常にplanIdなしのフラットなitemという前提(最優先チップ側の
-      // スケジュール変換と対称)なので、外した予定は削除してitemを最優先
-      // フラグ付きに戻す。
-      vibrate(20);
-      removePlan(dateStr, plan.id);
-      const items = itemsArrayForDate(dateStr);
-      const idx = items.findIndex((it) => it.planId === plan.id);
-      if (idx >= 0) {
-        items[idx].planId = null;
-        items[idx].priority = true;
-      } else {
-        // a plan with no linked item becomes a fresh 最優先 item
-        const item = Object.assign(freshItem(plan.label), taskTimerLink(plan));
-        item.priority = true;
-        items.push(item);
-      }
-      sortItemsByPlan(dateStr);
-      persistItemsForDate(dateStr);
-      refreshTimerIfShowing(dateStr);
-      renderCalendar();
-      return;
-    }
 
     if (overDayUnscheduled) {
       // send it back to this same day's own "time undetermined" list — the
@@ -6784,6 +6824,7 @@
     // 「当日中」はウィークリーだけの表示切替設定(デイリーの今日中トレイ
     // はこの設定と無関係に常設のまま)。
     calendarUnscheduledRow.hidden = editing || (isWeekly && !displaySettings.showUnscheduledBoxWeekly);
+    if (!isWeekly) calendarPriorityBox.hidden = editing || !calendarPriorityList.children.length;
     const showSomeday = isWeekly ? displaySettings.showSomedayBoxWeekly : displaySettings.showSomedayBoxDaily;
     const showThisWeek = isWeekly ? displaySettings.showThisWeekBoxWeekly : displaySettings.showThisWeekBoxDaily;
     calendarUnplannedBox.hidden = editing || !showSomeday;
@@ -7103,7 +7144,7 @@
   // addChild, no keep-vs-delete-all follow-up.
   function promptRegularTaskEdit(dateStr, item) {
     openTaskChoiceModal(item, {
-      showAddChild: false,
+      showAddChild: !!item.children?.length && !item.completed,
       showMonthlyToggle: true,
       monthlyVisible: !!item.showOnMonthly,
       showComplete: true,
@@ -7137,6 +7178,14 @@
           const trimmed = text.trim();
           if (trimmed) item.memo = trimmed;
           else delete item.memo;
+          persistItemsForDate(dateStr);
+          renderCalendar();
+        });
+      } else if (choice === "addChild") {
+        openNameModal("", PLAN_CHILD_LABELS[0]).then(name => {
+          if (!name?.trim()) return;
+          captureUndoSnapshot();
+          addPlanChildToTree(item, null, name.trim());
           persistItemsForDate(dateStr);
           renderCalendar();
         });
@@ -7247,64 +7296,23 @@
 
   function renderPriorityBox() {
     const dateStr = weekAnchor;
-    calendarPriorityBox.hidden = false;
-
+    const tasks = itemsArrayForDate(dateStr).filter(it => it.priority && !it.completed);
+    calendarPriorityBox.hidden = !tasks.length || !!selectedPlanId;
     calendarPriorityList.innerHTML = "";
-    const tasks = itemsArrayForDate(dateStr).filter((it) => it.priority && !it.completed);
-    if (!tasks.length) {
-      const empty = document.createElement("span");
-      empty.className = "calendar-unplanned-empty";
-      empty.textContent = "なし";
-      calendarPriorityList.appendChild(empty);
-      return;
-    }
-    tasks.forEach((item) => {
+    tasks.forEach(item => {
       const chip = document.createElement("button");
       chip.type = "button";
       chip.className = "cal-unplanned-chip";
       chip.trayItem = item;
       const label = document.createElement("span");
       label.className = "cal-unplanned-chip-label";
-      label.textContent = labelOf(item, "最優先タスク");
+      label.textContent = labelOf(item, "繰越タスク");
       chip.appendChild(label);
-      chip.addEventListener("pointerdown", (e) => startTrayItemDrag(e, chip, item, dateStr, "cal-unplanned-chip", "最優先タスク"));
+      const children = planChildrenOf(item, null).filter(child => !child.done);
+      if (children.length) appendTasklistChildCountBadge(chip, children.length);
+      chip.addEventListener("pointerdown", e => startTrayItemDrag(e, chip, item, dateStr, "cal-unplanned-chip", "繰越タスク"));
       calendarPriorityList.appendChild(chip);
     });
-  }
-
-  async function addPriorityTask() {
-    const name = await openNameModal("");
-    if (name === null) return;
-    const label = name.trim();
-    if (!label) return;
-    captureUndoSnapshot();
-    const item = freshItem(label);
-    item.priority = true;
-    ensureItemsArrayForDate(weekAnchor).push(item);
-    sortItemsByPlan(weekAnchor);
-    persistItemsForDate(weekAnchor);
-    refreshTimerIfShowing(weekAnchor);
-    renderCalendar();
-  }
-
-  calendarPriorityAddBtn.addEventListener("click", addPriorityTask);
-
-  // 最優先タスクを指定日に追加する。addPriorityTask()はweekAnchor固定
-  // (ウィークリー/デイリーの最優先欄用)なので、タスクページの明日以降
-  // セクション(日付ごとに動的生成)用にdateStrを任意に取れる版を別途持つ。
-  async function addPriorityTaskForDate(dateStr) {
-    const name = await openNameModal("");
-    if (name === null) return;
-    const label = name.trim();
-    if (!label) return;
-    captureUndoSnapshot();
-    const item = freshItem(label);
-    item.priority = true;
-    ensureItemsArrayForDate(dateStr).push(item);
-    sortItemsByPlan(dateStr);
-    persistItemsForDate(dateStr);
-    refreshTimerIfShowing(dateStr);
-    renderCalendar();
   }
 
   // デイリーの「今日中」トレイに直接タスクを追加する — これまでは他の
@@ -8092,7 +8100,9 @@
   function canMoveTasklistCategory(task, source, target) {
     if (!task || task.completed || !source || !target || task.planId || task.tasklistSource ||
         !["priority", "today", "weekly", "someday"].includes(target.kind)) return false;
+    if (target.kind === "priority" && (source.kind !== "priority" || source.key !== target.key)) return false;
     if (source.kind === target.kind) return true;
+    if (tasklistDateCategory(source) && target.kind === "someday" && task.children?.some(child => child.done)) return false;
     if (source.kind === "weekly") {
       if (tasklistDateCategory(target) && task.children?.length) return false;
       // Completed nested rows have a different representation in "someday".
@@ -8168,10 +8178,12 @@
       if (!tasklistDateCategory(source)) moved = { ...freshItem(task.label), ...tasklistTransferFields(task) };
       else adoptLegacyTaskTimer(task);
       moved.priority = target.kind === "priority";
+      if (!moved.priority) delete moved.carryoverFrom;
       movedNodes = [moved];
     } else if (target.kind === "weekly") {
       if (source.kind !== "weekly") {
         moved = tasklistTransferFields(task);
+        if (tasklistDateCategory(source) && task.children?.length) moved.children = task.children.map(child => ({...child}));
         if (source.kind === "someday" && family.length > 1) {
           const ids = new Map(family.slice(1).map(t => [t.id, tasklistNewNodeId("planchild")]));
           moved.children = family.slice(1).map(t => ({
@@ -8184,7 +8196,7 @@
     } else if (target.kind === "someday") {
       moved = { ...tasklistTransferFields(task), id: tasklistNewNodeId("someday"), parentId: null };
       movedNodes = [moved];
-      if (source.kind === "weekly" && task.children?.length) {
+      if ((source.kind === "weekly" || tasklistDateCategory(source)) && task.children?.length) {
         const ids = new Map(task.children.map(t => [t.id, tasklistNewNodeId("someday")]));
         movedNodes.push(...task.children.map(t => ({
           id: ids.get(t.id), parentId: t.parentId ? ids.get(t.parentId) : moved.id,
@@ -8440,27 +8452,34 @@
     return attachTasklistStopwatch(chip, item, saveState, true);
   }
 
-  // 最優先/今日中(その日限定・子を持たないフラットなタスク)1欄分。
+  // 繰越/今日中(繰越された子タスクの階層も維持する)。
   function appendTasklistFlatCluster(container, dateStr, items, { fallbackLabel, heading, kind, allowEmpty }) {
     if (!items.length && !allowEmpty) return;
     container = appendTasklistGroup(container, heading, dateStr === state.day ? "" : formatDateLabel(dateStr));
-    if (!items.length) container.classList.add("tasklist-empty-drop-group");
+    if (!items.length && kind !== "today") container.classList.add("tasklist-empty-drop-group");
     const list = createTasklistList(kind, dateStr);
     items.forEach((item) => {
-      // 最優先/今日中は子タスクを持ち得ないが、常に子を持たない「親
-      // タスク」として扱い、他の家族(今週中/いつか/予定)と同じ親/子/孫/
-      // ひ孫の4列樹形図(の「親」列だけ埋まった形)で表示する — ページ
-      // 全体でどの行も同じ列構成に揃えるため。
+      // 繰越で時間指定を解除した予定の子孫も、元の階層のまま表示する。
       const wrapper = createTasklistFamilyWrapper();
       wrapper.trayItem = item;
       if (item.completed) wrapper.classList.remove("cal-unplanned-chip");
       const grid = buildTasklistTreeGrid(
         item,
-        () => [],
+        task => planChildrenOf(item, task === item ? null : task.id).filter(child => !child.done || !completionArchived(child)),
         PLAN_CHILD_MAX_DEPTH,
-        () => {
-          const chip = attachTasklistStopwatch(createTasklistRowChip(labelOf(item, fallbackLabel), 0),
+        (task, depth) => {
+          if (depth > 0) {
+            const chip = createThisWeekChildChip(task, item);
+            chip.addEventListener("click", e => {
+              e.stopPropagation();
+              promptUnscheduledChildEdit(item, task, depth, () => persistItemsForDate(dateStr));
+            });
+            return attachTasklistStopwatch(chip, task, () => persistItemsForDate(dateStr), !!task.done);
+          }
+          const childCount = planChildrenOf(item, null).filter(child => !child.done || !completionArchived(child)).length;
+          const chip = attachTasklistStopwatch(createTasklistRowChip(labelOf(item, fallbackLabel), 0, {hasChildren: childCount > 0}),
             item, () => persistItemsForDate(dateStr), !!item.completed);
+          if (childCount) appendTasklistChildCountBadge(chip, childCount);
           if (item.completed) {
             markTasklistCompleted(chip);
             chip.addEventListener("click", () => promptRegularTaskEdit(dateStr, item));
@@ -8477,11 +8496,12 @@
           });
           return chip;
         },
-        () => TASKLIST_TREE_ROOT_ID
+        task => task === item ? TASKLIST_TREE_ROOT_ID : task.id
       );
       wrapper.appendChild(grid);
       list.appendChild(wrapper);
     });
+    if (kind === "today") appendTasklistAddBtn(list, "今日中のタスクを追加", () => addUnscheduledTask(dateStr));
     container.appendChild(list);
   }
 
@@ -8646,7 +8666,7 @@
       .sort((a, b) => a.startMin - b.startMin);
     const allowEmpty = dateStr === state.day || !!(priorityTasks.length || scheduled.length || todayTasks.length);
     appendTasklistFlatCluster(container, dateStr, priorityTasks, {
-      fallbackLabel: "最優先タスク", heading: "最優先", kind: "priority", allowEmpty
+      fallbackLabel: "繰越タスク", heading: "繰越", kind: "priority", allowEmpty: false
     });
     if (scheduled.length) {
       const group = appendTasklistGroup(container, "スケジュール内", dateStr === state.day ? "" : formatDateLabel(dateStr));
@@ -8994,7 +9014,6 @@
   // Empty-list shortcuts use the same confirmed name-entry paths as the
   // daily trays. No sample records or automatic task creation.
   document.getElementById("emptyAddTodayBtn").addEventListener("click", () => addUnscheduledTask(state.day));
-  document.getElementById("emptyAddPriorityBtn").addEventListener("click", () => addPriorityTaskForDate(state.day));
 
   // 右端に常時重ねる縦スクロールバーのつまみの高さ・位置を、実際の
   // スクロール量(#tasklistScrollAreaのscrollTop/scrollHeight)に合わせて
@@ -9188,6 +9207,10 @@
   // ほぼ同じ選択肢・処理を、保存先だけ今週中用(persistItemsForWeek)に
   // 差し替えて提供する。
   function promptTasklistThisWeekChildEdit(weekStart, item, child, depth) {
+    return promptUnscheduledChildEdit(item, child, depth, () => persistItemsForWeek(weekStart));
+  }
+
+  function promptUnscheduledChildEdit(item, child, depth, persist) {
     const showComplete = !planChildrenOf(item, child.id).length;
     openTaskChoiceModal(child, {
       showAddChild: depth < PLAN_CHILD_MAX_DEPTH,
@@ -9204,7 +9227,7 @@
           child.label = label;
           updateTasklistCompletionLabel(child);
           if (child.tasklistCompletionId) saveState();
-          persistItemsForWeek(weekStart);
+          persist();
           renderCalendar();
         });
       } else if (choice === "memo") {
@@ -9214,7 +9237,7 @@
           const trimmed = text.trim();
           if (trimmed) child.memo = trimmed;
           else delete child.memo;
-          persistItemsForWeek(weekStart);
+          persist();
           renderCalendar();
         });
       } else if (choice === "addChild") {
@@ -9222,7 +9245,7 @@
           if (name === null || !name.trim()) return;
           captureUndoSnapshot();
           addPlanChildToTree(item, child.id, name.trim());
-          persistItemsForWeek(weekStart);
+          persist();
           renderCalendar();
         });
       } else if (choice === "complete") {
@@ -9231,12 +9254,12 @@
         if (child.done) recordTasklistCompletion(child, todayStr(), item.label);
         else forgetTasklistCompletion(child);
         saveState();
-        persistItemsForWeek(weekStart);
+        persist();
         renderCalendar();
       } else if (choice === "delete") {
         captureUndoSnapshot();
         removePlanChildAndDescendants(item, child.id);
-        persistItemsForWeek(weekStart);
+        persist();
         renderCalendar();
       }
     });
@@ -9751,7 +9774,11 @@
         const items = itemsArrayForDate(dateStr);
         const idx = items.indexOf(item);
         if (idx >= 0) items.splice(idx, 1);
-        someday.push({ id: `someday_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, label: labelOf(item, fallbackLabel), parentId: somedayRestoreParentId(item.somedayParentId), ...taskTimerLink(item) });
+        const rootId = `someday_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const parentId = item.children?.length ? null : somedayRestoreParentId(item.somedayParentId);
+        someday.push({ id: rootId, label: labelOf(item, fallbackLabel), parentId, ...taskTimerLink(item),
+          ...(item.memo !== undefined ? {memo: item.memo} : {}) });
+        if (item.children?.length) restorePlanChildrenToSomeday(item, rootId);
         saveSomeday();
         persistItemsForDate(dateStr);
         refreshTimerIfShowing(dateStr);
@@ -9769,6 +9796,7 @@
         const weekStart = currentWeekStartKey();
         const weekItem = { label: labelOf(item, fallbackLabel), ...taskTimerLink(item) };
         if (item.memo) weekItem.memo = item.memo;
+        if (item.children?.length) weekItem.children = item.children.map(child => ({...child}));
         ensureItemsArrayForWeek(weekStart).push(weekItem);
         persistItemsForWeek(weekStart);
         persistItemsForDate(dateStr);
@@ -9785,7 +9813,11 @@
       const id = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
       captureUndoSnapshot();
-      addPlan(dateStr, { id, label: labelOf(item, fallbackLabel), startMin, endMin, plannerKind: "task" });
+      addPlan(dateStr, { id, label: labelOf(item, fallbackLabel), startMin, endMin, plannerKind: "task",
+        ...(item.memo !== undefined ? {memo: item.memo} : {}),
+        ...(item.children?.length ? {children: item.children.map(child => ({...child}))} : {}) });
+      delete item.children;
+      delete item.carryoverFrom;
       item.planId = id;
       // 最優先とスケジュール済みは互いに排他(最優先は常にplanIdなしで
       // 保存される前提)なので、スケジュールに乗せた時点でフラグを外す
@@ -10034,17 +10066,6 @@
       ctx.targetMonthlyCell = targetMonthlyCell;
       if (targetMonthlyCell) return;
 
-      // Still nothing — we may be over デイリー専用の「最優先」トレイ(階層
-      // を持たないフラットな置き場)。
-      let targetPriorityList = false;
-      if (!isParentTask(ctx.task.id)) {
-        const priorityRect = calendarPriorityBox.getBoundingClientRect();
-        targetPriorityList = rectContains(priorityRect, e.clientX, e.clientY);
-      }
-      calendarPriorityBox.classList.toggle("drop-target", targetPriorityList);
-      ctx.targetPriorityList = targetPriorityList;
-      if (targetPriorityList) return;
-
       // Still nothing — 今週中トレイの上かもしれない。最優先と違い、ここは
       // いつか同様に階層を許容するので、子タスクを抱えたタスク(親)も
       // そのまま対象にする。ウィークリー/デイリーどちらのページにも常に
@@ -10243,25 +10264,6 @@
         // タスクとして追加する
         const dateStr = viewingDate;
         const item = Object.assign(freshItem(task.label), taskTimerLink(task));
-        item.somedayParentId = task.parentId || null;
-        ensureItemsArrayForDate(dateStr).push(item);
-        sortItemsByPlan(dateStr);
-        persistItemsForDate(dateStr);
-        refreshTimerIfShowing(dateStr);
-        removeSomedayTaskPromotingChildren(task.id);
-        saveSomeday();
-        vibrate(20);
-        renderCalendar();
-        return;
-      }
-
-      if (targetPriorityList) {
-        // 最優先トレイへ落とした場合は、階層から完全に外れて通常のitem
-        // (priority:trueのフラグ付き)として移る(子タスクがあれば通常の
-        // 昇格処理で救う)。
-        const dateStr = weekAnchor;
-        const item = Object.assign(freshItem(task.label), taskTimerLink(task));
-        item.priority = true;
         item.somedayParentId = task.parentId || null;
         ensureItemsArrayForDate(dateStr).push(item);
         sortItemsByPlan(dateStr);
@@ -10878,7 +10880,7 @@
     calendarHours.classList.toggle("show-period-labels", dayDates.some(isTimetableVisibleForDate));
     const dayUnscheduled = {};
     dayDates.forEach((dateStr) => {
-      dayUnscheduled[dateStr] = itemsArrayForDate(dateStr).filter((it) => !it.planId && !it.priority && !it.completed);
+      dayUnscheduled[dateStr] = itemsArrayForDate(dateStr).filter((it) => !it.planId && (CAL_DAYS !== 1 || !it.priority) && !it.completed);
     });
     // 「時間未定」タスクはスクロール不要な常時表示の専用行(下記)にすべて
     // 表示するので、時間軸グリッド自体は設定された表示時間帯ぶんの高さで
@@ -11257,6 +11259,7 @@
           const row = document.createElement("div");
           row.className = "cal-unscheduled-row";
           row.trayItem = item;
+          if (item.priority) row.title = "繰越";
           row.textContent = labelOf(item, `タスク${idx + 1}`);
           row.addEventListener("pointerdown", (e) => startTrayItemDrag(e, row, item, dateStr, "cal-unscheduled-row", "予定"));
           col.appendChild(row);
@@ -12642,6 +12645,7 @@
   }
 
   migratePriorityTasksToItems();
+  migrateLegacyPriorityToToday();
   unlinkOrphanedPlanIds();
   rolloverIfNeeded();
   reconcileTaskTimers();
@@ -12695,7 +12699,15 @@
   // Refresh immediately on returning to a backgrounded app, without waiting
   // for a background-throttled interval or reconstructing the schedule.
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") tickElapsedAppointments();
+    if (document.visibilityState === "visible") {
+      if (rolloverIfNeeded()) {
+        dayPicker.value = viewingDate;
+        applyModeUI();
+        buildRows();
+        renderHistory();
+        render();
+      } else tickElapsedAppointments();
+    }
   });
   window.addEventListener("beforeunload", saveState);
 })();
