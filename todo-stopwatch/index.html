@@ -192,7 +192,6 @@
               <p>まず今日やることを登録してみましょう。</p>
               <div class="empty-start-actions">
                 <button type="button" class="empty-start-primary" id="emptyAddTodayBtn" aria-label="今日中のタスクを追加">＋ 今日中</button>
-                <button type="button" class="empty-start-secondary" id="emptyAddPriorityBtn" aria-label="最優先タスクを追加">＋ 最優先</button>
               </div>
               <p class="empty-start-note">今週中・いつかのタスクは、下の追加ボタンから。</p>
             </section>
@@ -386,10 +385,9 @@
           <p class="calendar-empty-hint daily-empty-hint" id="dailyEmptyHint" hidden><span>長押しして30分枠を移動・指を離して予定を作成</span><button type="button" class="calendar-hint-close" aria-label="予定作成のヒントを閉じる">×</button></p>
           <div class="daily-two-col-row">
             <div class="daily-left-col">
-              <div class="calendar-unplanned" id="calendarPriorityBox">
-                <span class="calendar-unplanned-title">最優先</span>
+              <div class="calendar-unplanned" id="calendarPriorityBox" hidden>
+                <span class="calendar-unplanned-title">繰越</span>
                 <div class="calendar-unplanned-list" id="calendarPriorityList"></div>
-                <button type="button" class="calendar-someday-add" id="calendarPriorityAddBtn" aria-label="最優先タスクを追加">＋</button>
               </div>
               <div class="calendar-week-body-wrap">
                 <div class="calendar-week-body" id="calendarWeekBody">
@@ -494,9 +492,9 @@
         <p>月の画面で日付をタップすると、その日の画面へ。「今日」で現在の日付・週・月に戻れます。</p>
       </section>
       <section data-guide-step="やることを整理する" hidden>
-        <p>まず「日」の最優先・今日中にある「＋」から、今日やりたいことを1つ登録しましょう。「タスク」では期限ごとのやることをまとめて見られます。</p>
+        <p>まず「タスク」の今日中にある「＋」から、今日やりたいことを1つ登録しましょう。「タスク」では期限ごとのやることをまとめて見られます。</p>
         <dl class="beginner-guide-categories">
-          <dt>最優先</dt><dd>今日の最重要タスク</dd>
+          <dt>繰越</dt><dd>昨日以前の未完了タスク（自動）</dd>
           <dt>今日中</dt><dd>今日やること</dd>
           <dt>今週中</dt><dd>今週やること</dd>
           <dt>いつか</dt><dd>日程が未定のこと</dd>
@@ -518,8 +516,8 @@
           <div><span>10:00</span><strong>打ち合わせ</strong></div>
           <div><span>11:00</span><span>空き時間</span></div>
         </div>
-        <p>時間未定のタスクを長押しし、時間軸にドラッグして予定にすることもできます。予定を軽くタップすると詳細が開きます。</p>
-        <p class="beginner-guide-tip">まずは、最優先のタスクに30分など、取り組む時間を1つだけ確保してみましょう。</p>
+        <p>タスク表示をONにして、時間未定のタスクを長押しし、時間軸にドラッグして予定にすることもできます。予定を軽くタップすると詳細が開きます。</p>
+        <p class="beginner-guide-tip">まずは、今日やるタスクに30分など、取り組む時間を1つだけ確保してみましょう。</p>
       </section>
       <section data-guide-step="取り組んだ時間を記録する" hidden>
         <p>「タスク」の各緑色のタスクの右端にある▶で開始、■で停止し、実際に取り組んだ時間を記録できます。</p>
