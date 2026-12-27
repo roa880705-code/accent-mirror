@@ -5832,6 +5832,14 @@ body.account-gated #printArea {
 }
 .cdh-work-caption, .cdh-work-minutes, .cdh-work-range { white-space: nowrap; }
 .cdh-work-minutes { font-weight: 700; }
+/* Seven weekday columns on a narrow phone still fit 空1440分 on one line.
+   The full wording stays in the accessible label and the daily view. */
+#weeklyWeekHeader .cdh-work-free {
+  flex-wrap: nowrap;
+  column-gap: 0;
+  white-space: nowrap;
+  font-size: clamp(8px, 2.3vw, 12px);
+}
 .daily-work-free {
   font-size: clamp(10px, 2.6vw, 13px);
   column-gap: 4px;
