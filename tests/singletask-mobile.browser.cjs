@@ -3667,6 +3667,7 @@ test('WebKit task page smooth reorder retains family, cancels and auto-scrolls',
 test('carryover midnight preserves trees, memo, timer history and future tasks; tray is optional',async()=>{
   const {page,context,errors}=await open(390,844,true,'light',[]);
   try {
+    await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
     const {daily}=await todayInfo(page);
     const next=await page.evaluate(()=>{const d=new Date();d.setDate(d.getDate()+1);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');});
     const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
@@ -3717,6 +3718,7 @@ test('carryover midnight preserves trees, memo, timer history and future tasks; 
     assert(await page.locator('#calendarWeekBody').evaluate(e=>e.clientHeight)<before);
     // Reschedule a carried family with the ordinary calendar drag.
     const source=page.locator('#calendarPriorityList').getByText('緑の予定',{exact:true});
+    await source.scrollIntoViewIfNeeded();
     const sourceRect=await source.boundingBox(), body=await page.locator('#calendarWeekBody').boundingBox();
     const target=await page.locator('#calendarWeekGrid .calendar-day-col').boundingBox();
     await page.mouse.move(sourceRect.x+sourceRect.width/2,sourceRect.y+sourceRect.height/2);
