@@ -3738,3 +3738,110 @@ test('carryover midnight preserves trees, memo, timer history and future tasks; 
     assert.deepEqual(errors,[]);
   } finally {await context.close();}
 });
+
+async function verifyManualPlanTimes(engine, width) {
+  const {page,context,errors}=await open(width,844,true,'light',[],engine);
+  try {
+    const {daily}=await todayInfo(page);
+    await page.clock.setFixedTime(new Date(daily+'T08:00:00+09:00'));
+    await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
+    const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    const plans=[
+      {id:'manual-appointment',label:'時刻を変更する予定',plannerInk:'red',startMin:540,endMin:570,beforeBufferMin:15,afterBufferMin:10,memo:'元のメモ'},
+      {id:'manual-task',label:'時刻を変更する緑タスク',plannerKind:'task',startMin:660,endMin:690,children:[{id:'manual-child',parentId:null,label:'元の子タスク',done:false}]}
+    ];
+    state.items=plans.map(p=>({label:p.label,elapsedMs:1234,running:false,startedAt:null,planId:p.id,completed:false,showOnMonthly:false,priority:false}));
+    await context.addInitScript(({daily,plans,state})=>{
+      if(localStorage.getItem('manual-plan-time-fixture'))return;
+      localStorage.setItem('manual-plan-time-fixture','1');
+      localStorage.setItem('todoStopwatch:profile:v1:guest:todoStopwatch:v6',JSON.stringify(state));
+      localStorage.setItem('todoStopwatch:profile:v1:guest:todoStopwatch:plans:v1',JSON.stringify({[daily]:plans}));
+      for(const k of ['dailyArrowPlans','weeklyArrowPlans'])localStorage.setItem('todoStopwatch:'+k+':v1','1');
+      localStorage.setItem('todoStopwatch:weeklyWeekendVisible:v1','1');
+    },{daily,plans,state});
+    await page.reload();
+    const read=()=>page.evaluate(d=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1'))[d],daily);
+    const appointment=()=>read().then(ps=>ps.find(p=>p.id==='manual-appointment'));
+    const task=()=>read().then(ps=>ps.find(p=>p.id==='manual-task'));
+    const show=async(prefix,label)=>{
+      const block=page.locator('#'+prefix+'WeekGrid .cal-plan-block[title='+JSON.stringify(label)+']');
+      await block.locator('.plan-arrow-label').click();
+      const detail=page.locator('#'+prefix+'Detail');
+      await detail.locator('.cal-plan-time-editor').waitFor();
+      return detail;
+    };
+    await switchTab(page,'daily');
+    const detail=await show('calendar',plans[0].label);
+    const editor=detail.locator('.cal-plan-time-editor');
+    const start=editor.getByRole('textbox',{name:'開始時刻'});
+    const end=editor.getByRole('textbox',{name:'終了時刻'});
+    const duration=editor.getByRole('combobox',{name:'所要時間'});
+    const apply=editor.getByRole('button',{name:'時刻を反映'});
+    assert.equal(await start.inputValue(),'09:00');
+    assert.equal(await end.inputValue(),'09:30');
+    assert.equal(await duration.inputValue(),'30');
+    const bounds=await editor.evaluate(e=>{
+      const r=e.getBoundingClientRect(),left=e.parentElement.firstElementChild.getBoundingClientRect();
+      return {left:r.left,right:r.right,leftRight:left.right,fields:[...e.querySelectorAll('input,select')].map(x=>({width:x.getBoundingClientRect().width,height:x.getBoundingClientRect().height,font:getComputedStyle(x).fontSize}))};
+    });
+    assert(bounds.left>=bounds.leftRight&&bounds.right<=width&&bounds.fields.every(f=>f.width>75&&f.height>=44&&parseFloat(f.font)>=16),JSON.stringify(bounds));
+    const choices=await duration.locator('option').evaluateAll(os=>os.map(o=>o.value).filter(Boolean).map(Number));
+    assert(choices.every((m,i)=>m===5*(i+1))&&choices.includes(65)&&choices.at(-1)===900);
+    await duration.selectOption('65');
+    assert.deepEqual([(await appointment()).startMin,(await appointment()).endMin],[540,605]);
+    assert.equal(await detail.locator('.cal-plan-time-label').textContent(),'09:00〜10:05');
+    await start.fill('0937');
+    await end.fill('11:02');
+    await apply.click();
+    assert.deepEqual([(await appointment()).startMin,(await appointment()).endMin],[577,662]);
+    assert.equal(await start.inputValue(),'09:37');
+    assert.equal(await duration.inputValue(),'85');
+    await end.fill('0938');
+    await apply.click();
+    assert.equal(await editor.getByRole('alert').isVisible(),true);
+    assert.equal((await appointment()).endMin,662);
+    await end.fill('2460');
+    await apply.click();
+    assert.equal((await appointment()).endMin,662);
+    await start.fill('2350');
+    await end.fill('2400');
+    await apply.click();
+    const midnight=await appointment();
+    assert.deepEqual([midnight.startMin,midnight.endMin,midnight.memo,midnight.beforeBufferMin,midnight.afterBufferMin],[1430,1440,'元のメモ',15,undefined]);
+    assert.equal(await end.inputValue(),'24:00');
+    assert.deepEqual(await duration.locator('option').evaluateAll(os=>os.map(o=>o.value).filter(Boolean)),['5','10']);
+    await detail.getByRole('button',{name:'メモ',exact:true}).click();
+    assert.equal(await editor.count(),0);
+    assert.equal(await detail.locator('.cal-plan-memo-textarea').inputValue(),'元のメモ');
+    await detail.getByRole('button',{name:'子タスク',exact:true}).click();
+    assert.equal(await editor.count(),0);
+    assert.equal(await detail.locator('.cal-plan-children').isVisible(),true);
+    await detail.getByRole('button',{name:'OFF',exact:true}).click();
+    assert.equal(await editor.isVisible(),true);
+
+    // Weekly uses the same controls; a green task keeps its child and timer.
+    await switchTab(page,'weekly');
+    const weekly=await show('weekly',plans[1].label);
+    await weekly.getByRole('combobox',{name:'所要時間'}).selectOption('75');
+    assert.deepEqual([(await task()).startMin,(await task()).endMin],[660,735]);
+    await switchTab(page,'tasklist');
+    await chip(page,plans[1].label).click();
+    const modal=page.locator('#tasklistPlanDetailContent');
+    await modal.locator('.cal-plan-time-editor').waitFor();
+    await modal.getByRole('combobox',{name:'所要時間'}).selectOption('35');
+    assert.deepEqual([(await task()).startMin,(await task()).endMin],[660,695]);
+    assert.equal((await task()).children[0].label,'元の子タスク');
+    assert.equal((await task()).plannerKind,'task');
+    await page.locator('#tasklistPlanDetailCloseBtn').click();
+    await page.reload();
+    assert.deepEqual([(await appointment()).startMin,(await appointment()).endMin,(await task()).endMin],[1430,1440,695]);
+    const saved=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    assert(saved.items.filter(i=>i.planId==='manual-task'||i.planId==='manual-appointment').every(i=>i.elapsedMs===1234&&!i.completed));
+    assert.deepEqual(errors,[]);
+  } finally {await context.close();}
+}
+test('manual plan time and native five-minute duration on mobile, weekly and task detail',async()=>{await verifyManualPlanTimes(browser,320);});
+test('WebKit manual plan time and native five-minute duration',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();
+  try{await verifyManualPlanTimes(engine,390);}finally{await engine.close();}
+});
