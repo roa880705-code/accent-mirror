@@ -58,6 +58,7 @@
   // 範囲外の時間はグリッド自体の高さから切り詰めて完全に表示しない
   // (スクロールしても出てこない)。
   const CALENDAR_HOUR_RANGE_KEY = "todoStopwatch:calendarHourRange:v1";
+  const WORK_HOURS_KEY = "todoStopwatch:workHours:v1";
   // 「今週中」欄: 週(月曜日の日付文字列)ごとに持つ、階層を持たないフラット
   // なタスク一覧。いつか(無期限)と今日中(その日限定)の中間の置き場。
   const THIS_WEEK_TASKS_KEY = "todoStopwatch:thisWeekTasks:v1";
@@ -443,6 +444,59 @@
     return { startMin: 0, endMin: 1440 };
   }
 
+  // Work hours are separate from the visible grid range. Opt in so existing
+  // users are not assigned a working day or shown additional UI unexpectedly.
+  function validWorkHours(value) {
+    return !!value && typeof value.enabled === "boolean"
+      && Number.isInteger(value.startMin) && Number.isInteger(value.endMin)
+      && value.startMin % 5 === 0 && value.endMin % 5 === 0
+      && value.startMin >= 0 && value.endMin <= 1440 && value.startMin < value.endMin;
+  }
+
+  function loadWorkHours() {
+    try {
+      const value = JSON.parse(dataStorage.getItem(WORK_HOURS_KEY));
+      if (validWorkHours(value)) return { enabled: value.enabled, startMin: value.startMin, endMin: value.endMin };
+    } catch (e) {
+      // Corrupt local or cloud data falls back to an opt-in default.
+    }
+    return { enabled: false, startMin: 540, endMin: 1080 };
+  }
+
+  // Union every reserved interval, clipped to the working day. Completed
+  // plans still occupied their scheduled time; actual stopwatch logs,
+  // unscheduled tasks and date-only titles are not planned reservations.
+  function workFreeMinutes(range, dayPlans) {
+    if (!validWorkHours(range) || !range.enabled) return null;
+    const { startMin, endMin } = range;
+    const intervals = [];
+    for (const plan of dayPlans || []) {
+      if (!plan || !Number.isFinite(plan.startMin) || !Number.isFinite(plan.endMin)
+          || plan.endMin <= plan.startMin) continue;
+      const before = Number.isFinite(plan.beforeBufferMin) ? Math.max(0, plan.beforeBufferMin) : 0;
+      const after = Number.isFinite(plan.afterBufferMin) ? Math.max(0, plan.afterBufferMin) : 0;
+      const start = Math.max(startMin, plan.startMin - before);
+      const end = Math.min(endMin, plan.endMin + after);
+      if (end > start) intervals.push([start, end]);
+    }
+    intervals.sort((a, b) => a[0] - b[0]);
+    let occupied = 0, cursor = startMin;
+    for (const [start, end] of intervals) {
+      if (end <= cursor) continue;
+      occupied += end - Math.max(start, cursor);
+      cursor = end;
+    }
+    return Math.max(0, Math.round(endMin - startMin - occupied));
+  }
+
+  function clippedWorkHours(range, visible) {
+    if (!validWorkHours(range) || !range.enabled) return null;
+    const start = Math.max(range.startMin, visible.startMin);
+    const end = Math.min(range.endMin, visible.endMin);
+    if (end <= start) return null;
+    return { start, end, showStart: start === range.startMin, showEnd: end === range.endMin };
+  }
+
   function loadPeriodSettings() {
     try {
       const raw = dataStorage.getItem(PERIOD_SETTINGS_KEY);
@@ -550,6 +604,7 @@
 
   let displaySettings = loadDisplaySettings();
   let calendarHourRange = loadCalendarHourRange();
+  let workHours = loadWorkHours();
 
   function saveState() {
     dataStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -623,6 +678,11 @@
   function saveCalendarHourRange() {
     dataStorage.setItem(CALENDAR_HOUR_RANGE_KEY, JSON.stringify(calendarHourRange));
     window.AppSync?.markDirty("calendarHourRange:v1", calendarHourRange);
+  }
+
+  function saveWorkHours() {
+    dataStorage.setItem(WORK_HOURS_KEY, JSON.stringify(workHours));
+    window.AppSync?.markDirty("workHours:v1", workHours);
   }
 
   function saveTimetable() {
@@ -2841,6 +2901,62 @@
 
   renderCalendarHourRangeUI();
 
+  // --- 設定ページ: 勤務時間（表示時間帯とは別設定・端末間同期） ---
+  const workHoursEnabled = document.getElementById("workHoursEnabled");
+  const workHoursFields = document.getElementById("workHoursFields");
+  const workHoursStartHour = document.getElementById("workHoursStartHour");
+  const workHoursStartMinute = document.getElementById("workHoursStartMinute");
+  const workHoursEndHour = document.getElementById("workHoursEndHour");
+  const workHoursEndMinute = document.getElementById("workHoursEndMinute");
+  const workHoursError = document.getElementById("workHoursError");
+  for (let h = 0; h <= 24; h++) {
+    if (h < 24) workHoursStartHour.add(new Option(String(h).padStart(2, "0"), String(h)));
+    workHoursEndHour.add(new Option(String(h).padStart(2, "0"), String(h)));
+  }
+  for (let m = 0; m < 60; m += 5) {
+    workHoursStartMinute.add(new Option(String(m).padStart(2, "0"), String(m)));
+    workHoursEndMinute.add(new Option(String(m).padStart(2, "0"), String(m)));
+  }
+  function renderWorkHoursSettings() {
+    workHoursEnabled.checked = workHours.enabled;
+    workHoursFields.hidden = !workHours.enabled;
+    workHoursStartHour.value = String(Math.floor(workHours.startMin / 60));
+    workHoursStartMinute.value = String(workHours.startMin % 60);
+    workHoursEndHour.value = String(Math.floor(workHours.endMin / 60));
+    workHoursEndMinute.value = String(workHours.endMin % 60);
+    workHoursEndMinute.disabled = workHours.endMin === 1440;
+    workHoursError.hidden = true;
+  }
+  function updateWorkHoursSettings() {
+    if (!workHoursEnabled.checked) {
+      workHours = { ...workHours, enabled: false };
+    } else {
+      const endHour = Number(workHoursEndHour.value);
+      workHoursEndMinute.disabled = endHour === 24;
+      if (endHour === 24) workHoursEndMinute.value = "0";
+      const next = {
+        enabled: true,
+        startMin: Number(workHoursStartHour.value) * 60 + Number(workHoursStartMinute.value),
+        endMin: endHour * 60 + Number(workHoursEndMinute.value),
+      };
+      if (!validWorkHours(next)) {
+        // Retain the draft controls so the opposite endpoint can be fixed.
+        // The stored, synchronized range remains valid throughout.
+        workHoursError.hidden = false;
+        return;
+      }
+      workHours = next;
+    }
+    saveWorkHours();
+    renderWorkHoursSettings();
+    renderCalendar();
+  }
+  workHoursEnabled.addEventListener("change", updateWorkHoursSettings);
+  for (const select of [workHoursStartHour, workHoursStartMinute, workHoursEndHour, workHoursEndMinute]) {
+    select.addEventListener("change", updateWorkHoursSettings);
+  }
+  renderWorkHoursSettings();
+
   // --- 設定ページ: 表示設定 ---
   updateBoxDisplayToggleUI();
 
@@ -3035,6 +3151,7 @@
     "timetable:v1": "時間割",
     "periodSettings:v1": "時限設定",
     "calendarHourRange:v1": "表示時間帯設定",
+    "workHours:v1": "勤務時間設定",
     "thisWeekTasks:v1": "今週中",
     "displaySettings:v1": "表示設定",
   };
@@ -10931,6 +11048,48 @@
   const updateDailyCalScrollbar = makeCalScrollbarController(dailyWeekBodyEl, dailyCalScrollbarEl, dailyCalScrollbarThumbEl);
   const updateWeeklyCalScrollbar = makeCalScrollbarController(weeklyWeekBodyEl, weeklyCalScrollbarEl, weeklyCalScrollbarThumbEl);
 
+  // Layer the work interval behind the plans without adding children to
+  // calendarWeekGrid (drag handlers treat every child as a date column).
+  function renderWorkHoursBand() {
+    const band = clippedWorkHours(workHours, calendarHourRange);
+    for (const el of [calendarWeekGrid, calendarHours]) {
+      el.classList.toggle("work-hours-visible", !!band);
+      el.classList.toggle("work-hours-start-visible", !!band?.showStart);
+      el.classList.toggle("work-hours-end-visible", !!band?.showEnd);
+      if (band) {
+        el.style.setProperty("--work-band-top", `${dayMinToPx(band.start)}px`);
+        el.style.setProperty("--work-band-height", `${minToPx(band.end - band.start)}px`);
+      } else {
+        el.style.removeProperty("--work-band-top");
+        el.style.removeProperty("--work-band-height");
+      }
+    }
+  }
+
+  function buildWorkFreeLabel(dateStr, daily) {
+    const minutes = workFreeMinutes(workHours, plansForDate(dateStr));
+    if (minutes === null) return null;
+    const range = `${formatMinHM(workHours.startMin)}〜${formatMinHM(workHours.endMin)}`;
+    const label = document.createElement("span");
+    label.className = daily ? "cdh-work-free daily-work-free" : "cdh-work-free";
+    label.title = `勤務時間 ${range}・空き ${minutes}分（予定・タスク・バッファを除く）`;
+    label.setAttribute("aria-label", label.title);
+    if (daily) {
+      const hours = document.createElement("span");
+      hours.className = "cdh-work-range";
+      hours.textContent = range;
+      label.appendChild(hours);
+    }
+    const caption = document.createElement("span");
+    caption.className = "cdh-work-caption";
+    caption.textContent = "空き";
+    const amount = document.createElement("span");
+    amount.className = "cdh-work-minutes";
+    amount.textContent = `${minutes}分`;
+    label.append(caption, amount);
+    return label;
+  }
+
   function renderCalendar() {
     reconcileTaskTimers();
     clearLongPress(); // the grid is about to be torn down and rebuilt
@@ -11020,6 +11179,7 @@
     // Anchor both the paper rules and the classic colors to real clock time,
     // even if the visible range begins at e.g. 7:15 rather than a whole hour.
     calendarWeekGrid.style.setProperty("--calendar-time-offset", `${dayMinToPx(0)}px`);
+    renderWorkHoursBand();
 
     for (let i = 0; i < dayDates.length; i++) {
       const dateStr = dayDates[i];
@@ -11038,6 +11198,8 @@
         // デイリーはすでに表示中の日付なので、この列はもう「タップして
         // どこかへ飛ぶ」ナビゲーションを持たない — 曜日/日付circle/
         // 下書きドットは表示しない。
+        const workFree = buildWorkFreeLabel(dateStr, true);
+        if (workFree) header.appendChild(workFree);
         appendDayTitleStack(header, dateStr);
       } else {
         const weekdayEl = document.createElement("span");
@@ -11047,6 +11209,8 @@
         dateEl.className = "cdh-date";
         dateEl.textContent = String(d.getDate());
         header.append(weekdayEl, dateEl);
+        const workFree = buildWorkFreeLabel(dateStr, false);
+        if (workFree) header.appendChild(workFree);
 
         // day title: デイリーと同じ縦積みのmc-day-title表示に統一 —
         // タップで各タイトルを編集、末尾の"+"で新規追加。ウィークリーの
@@ -11469,6 +11633,7 @@
       label.title = fullTime;
       label.setAttribute("aria-label", `${h}時`);
       if (h * 60 === calendarHourRange.startMin) label.classList.add("cal-hour-start");
+      if (h % 6 === 0) label.classList.add("cal-hour-major");
       const classic = document.createElement("span");
       classic.className = "cal-hour-classic";
       classic.textContent = `${h}:00`;
