@@ -1625,7 +1625,13 @@ async function verifyUnifiedTaskLog(engine){
     await page.locator('#tasklistTimerDetails:not([open])').waitFor();
     await page.locator('#tasklistLogJumpBtn').tap();
     await page.locator('#tasklistTimerDetails[open]').waitFor();
-    await page.locator('#list .row-input').first().waitFor();
+    const edit=page.locator('#list .row-input').first();
+    await edit.waitFor();
+    await edit.fill('今日の作業・変更');
+    await chip(page,'今日の作業・変更').waitFor();
+    assert.equal(await edit.evaluate(e=>e===document.activeElement),true);
+    await edit.fill('今日の作業');
+    await chip(page,'今日の作業').waitFor();
     // A day rollover merges newly archived timer time with the exact completed task.
     await page.clock.setFixedTime(new Date((await page.evaluate(()=>Date.now()))+86400000));
     const newDay=archive.locator('details[data-completed-date="'+daily+'"]');

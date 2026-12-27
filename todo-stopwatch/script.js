@@ -1254,6 +1254,7 @@
       const resetBtn = node.querySelector(".row-reset");
 
       input.value = item.label;
+      let tasklistRefreshQueued = false;
       input.addEventListener("input", () => {
         item.label = input.value;
         updateTasklistCompletionLabel(item);
@@ -1265,6 +1266,15 @@
           }
         }
         persistItemsChange();
+        // Both representations now share one page. Refresh its task label
+        // without rebuilding the timer input or interrupting text entry.
+        if (activePage === TASKLIST_PAGE && !tasklistRefreshQueued) {
+          tasklistRefreshQueued = true;
+          requestAnimationFrame(() => {
+            tasklistRefreshQueued = false;
+            if (activePage === TASKLIST_PAGE) renderTasklistUnifiedList();
+          });
+        }
       });
 
       node.classList.toggle("row-completed", !!item.completed);
@@ -8155,6 +8165,7 @@
   const tasklistLogSection = document.getElementById("tasklistLogSection");
   const tasklistTimerLabel = document.getElementById("tasklistTimerLabel");
   const tasklistTimerTotal = document.getElementById("tasklistTimerTotal");
+  let tasklistArchiveSignature = null;
 
   function tasklistHistoryGroups(completions, workHistory, today) {
     const byDate = new Map();
@@ -8180,11 +8191,14 @@
   }
 
   function appendTasklistCompletedArchive(container) {
+    const groups = tasklistHistoryGroups(state.completedTaskHistory, history, state.day);
+    const signature = JSON.stringify([state.day, groups]);
+    if (signature === tasklistArchiveSignature) return;
+    tasklistArchiveSignature = signature;
     // Preserve the actual disclosure state even if a toggle event has not yet fired.
     container.querySelectorAll("details[data-completed-date]").forEach(group => {
       tasklistArchiveOpenDates.set(group.dataset.completedDate, group.open);
     });
-    const groups = tasklistHistoryGroups(state.completedTaskHistory, history, state.day);
     container.replaceChildren();
     if (!groups.length) return;
     const archive = document.createElement("section");
@@ -11829,8 +11843,10 @@
     choreInput.title = state.chore.running ? "実行中は変更できません" : "";
 
     totalTimeEl.textContent = formatTime(total);
-    tasklistTimerLabel.textContent = isLive() ? "今日の計測" : "時間計測・タスク編集";
-    tasklistTimerTotal.textContent = formatTime(total + choreElapsed);
+    const timerLabel = isLive() ? "今日の計測" : "今日の計測・日付変更中";
+    const timerTotal = formatTime(total + choreElapsed);
+    if (tasklistTimerLabel.textContent !== timerLabel) tasklistTimerLabel.textContent = timerLabel;
+    if (tasklistTimerTotal.textContent !== timerTotal) tasklistTimerTotal.textContent = timerTotal;
     renderBreakdown();
     if (tickOnly) {
       tickCalendarLive();
