@@ -1022,7 +1022,8 @@ test('day and week task toggles reclaim vertical space, keep data local and pres
       await root.tap();
       await page.locator('#'+prefix+'SubtaskBox').waitFor();
       assert.equal(await page.locator('#'+prefix+'SomedayExpandAllBtn').count(),0);
-      await root.tap();
+      await page.locator('#'+prefix+'SubtaskBox .drilldown-close-btn').tap();
+      await page.locator('#'+prefix+'SubtaskBox').waitFor({state:'hidden'});
       assert.equal(await page.locator('#'+prefix+'SubtaskBox').isVisible(),false);
       assert.equal(await page.locator('#'+prefix+'SomedayTree').isVisible(),false);
       await button.tap();
@@ -1211,7 +1212,7 @@ test('weekly task parents expand and collapse individually without global contro
     assert.equal(await page.locator('#weeklyThisWeekExpandAllBtn').count(),0);
     assert.equal(await page.locator('#weeklyUnplannedBox').isVisible(),true);
     await page.locator('#weeklyThisWeekDrilldown').getByText('今週の孫',{exact:true}).waitFor();
-    await page.locator('#weeklyThisWeekList').getByText('今週の親',{exact:true}).tap();
+    await page.locator('#weeklyThisWeekDrilldown .drilldown-close-btn').tap();
     await page.locator('#weeklyThisWeekDrilldown').waitFor({state:'hidden'});
     assert.equal(await page.locator('#weeklyThisWeekList').getByText('今週の孫',{exact:true}).count(),0);
     assert.deepEqual(errors,[]);
