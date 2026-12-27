@@ -6050,6 +6050,62 @@
 
   const CHIP_REORDER_LONGPRESS_MS = 400;
 
+  // Let displaced neighbours glide into their new positions independently
+  // of the grabbed chip, which must always track the finger immediately.
+  const CHIP_REORDER_NEIGHBOR_MS = 340;
+  const CHIP_REORDER_NEIGHBOR_EASING = "cubic-bezier(.25,.45,.35,1)";
+  const trayReorderAnimations = new WeakMap();
+
+  function chipReorderLayoutRect(chip) {
+    const rect = chip.getBoundingClientRect();
+    if (!trayReorderAnimations.has(chip)) return rect;
+    // Hit-test the committed slot, not a neighbour still sliding across it.
+    const transform = getComputedStyle(chip).transform;
+    if (transform === "none") return rect;
+    const dx = new DOMMatrixReadOnly(transform).m41;
+    return {left: rect.left - dx, right: rect.right - dx, top: rect.top,
+      bottom: rect.bottom, width: rect.width, height: rect.height};
+  }
+
+  function positionTrayReorderChip(ctx, desiredLeft) {
+    ctx.chip.style.transform = `translateX(${desiredLeft - ctx.chip.offsetLeft}px)`;
+  }
+
+  function moveTrayReorderSlot(ctx, itemClass, desiredLeft) {
+    const siblings = Array.from(ctx.listEl.children).filter(n => n.classList.contains(itemClass));
+    const draggedIndex = siblings.indexOf(ctx.chip);
+    const chipCenter = desiredLeft + ctx.chip.offsetWidth / 2;
+    const targetIndex = siblings.findIndex((sib, i) => i !== draggedIndex &&
+      chipCenter > sib.offsetLeft && chipCenter < sib.offsetLeft + sib.offsetWidth);
+    if (targetIndex < 0) return;
+    const target = siblings[targetIndex];
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const before = reducedMotion ? [] : siblings.filter(n => n !== ctx.chip)
+      .map(node => [node, node.getBoundingClientRect().left]);
+
+    ctx.listEl.insertBefore(ctx.chip, targetIndex < draggedIndex ? target : target.nextSibling);
+    // Re-anchor in the same frame as the DOM swap; no one-frame jump.
+    positionTrayReorderChip(ctx, desiredLeft);
+
+    for (const [node, oldLeft] of before) {
+      if (typeof node.animate !== "function") continue;
+      trayReorderAnimations.get(node)?.cancel();
+      trayReorderAnimations.delete(node);
+      const dx = oldLeft - node.getBoundingClientRect().left;
+      if (Math.abs(dx) < 1) continue;
+      const animation = node.animate([{ transform: `translateX(${dx}px)` }, { transform: "translateX(0)" }],
+        { duration: CHIP_REORDER_NEIGHBOR_MS, easing: CHIP_REORDER_NEIGHBOR_EASING });
+      trayReorderAnimations.set(node, animation);
+      animation.onfinish = () => {
+        if (trayReorderAnimations.get(node) !== animation) return;
+        trayReorderAnimations.delete(node);
+        // A visible parent/child connector should end at the final position.
+        if (node.isConnected && node.dataset.somedayId && !somedayDragCtx) repositionSomedayConnectors();
+      };
+    }
+  }
+
+
   // 長押しで保持済み(heldLongEnough)の状態から動き出した際、縦方向の
   // 動きがこの倍率を超えて横方向より大きい場合だけ「スケジュールへの
   // 持ち上げ」とみなす。それ以下(=保持した指のちょっとしたぶれの範囲)
@@ -7747,7 +7803,7 @@
       const dy = oldTop - inner.getBoundingClientRect().top;
       if (Math.abs(dy) < 1) continue;
       const animation = inner.animate([{ transform: "translateY(" + dy + "px)" }, { transform: "translateY(0)" }],
-        { duration: 165, easing: "cubic-bezier(.2,.75,.25,1)" });
+        { duration: CHIP_REORDER_NEIGHBOR_MS, easing: CHIP_REORDER_NEIGHBOR_EASING });
       ctx.animations.set(inner, animation);
       animation.onfinish = () => {
         if (ctx.animations.get(inner) === animation) ctx.animations.delete(inner);
@@ -9226,26 +9282,8 @@
 
   function runTrayReorderStep(ctx) {
     const desiredLeft = ctx.startLeft + (ctx.lastClientX - ctx.startClientX) + (ctx.listEl.scrollLeft - ctx.startScrollLeft);
-    const currentLeft = ctx.chip.offsetLeft;
-    ctx.chip.style.transform = `translateX(${desiredLeft - currentLeft}px)`;
-
-    const chipRect = ctx.chip.getBoundingClientRect();
-    const chipCenter = chipRect.left + chipRect.width / 2;
-    const siblings = Array.from(ctx.listEl.children).filter((n) => n.classList.contains(ctx.itemClass));
-    const draggedIndex = siblings.indexOf(ctx.chip);
-    for (let j = 0; j < siblings.length; j++) {
-      const sib = siblings[j];
-      if (sib === ctx.chip) continue;
-      const sibRect = sib.getBoundingClientRect();
-      if (chipCenter > sibRect.left && chipCenter < sibRect.right) {
-        if (j < draggedIndex) {
-          ctx.listEl.insertBefore(ctx.chip, sib);
-        } else {
-          ctx.listEl.insertBefore(ctx.chip, sib.nextSibling);
-        }
-        break;
-      }
-    }
+    positionTrayReorderChip(ctx, desiredLeft);
+    moveTrayReorderSlot(ctx, ctx.itemClass, desiredLeft);
   }
 
   function onTrayItemDragMove(e) {
@@ -10012,8 +10050,7 @@
 
   function runSomedayReorderStep(ctx) {
     const desiredLeft = ctx.startLeft + (ctx.lastClientX - ctx.startClientX) + (ctx.listEl.scrollLeft - ctx.startScrollLeft);
-    const currentLeft = ctx.chip.offsetLeft;
-    ctx.chip.style.transform = `translateX(${desiredLeft - currentLeft}px)`;
+    positionTrayReorderChip(ctx, desiredLeft);
 
     // 別のチップの「真ん中(左右端から25%ずつを除いた中央帯)」に指
     // (ポインタ)が乗っていれば、それは「同じ列内での並べ替え」ではなく
@@ -10035,7 +10072,7 @@
         if (cand === ctx.chip) continue;
         const candId = cand.dataset.somedayId;
         if (!candId) continue;
-        const rect = cand.getBoundingClientRect();
+        const rect = chipReorderLayoutRect(cand);
         const bandMargin = rect.width * 0.25;
         const inMiddleBand =
           ctx.lastClientX >= rect.left + bandMargin &&
@@ -10090,23 +10127,7 @@
     // セル」に自然にスコープされている(renderSomedayTreeInto参照)ので、
     // 通常モードと同じ位置ベースの並べ替えロジックがそのまま安全に使える。
 
-    const chipRect = ctx.chip.getBoundingClientRect();
-    const chipCenter = chipRect.left + chipRect.width / 2;
-    const siblings = Array.from(ctx.listEl.children).filter((n) => n.classList.contains("cal-unplanned-chip"));
-    const draggedIndex = siblings.indexOf(ctx.chip);
-    for (let j = 0; j < siblings.length; j++) {
-      const sib = siblings[j];
-      if (sib === ctx.chip) continue;
-      const sibRect = sib.getBoundingClientRect();
-      if (chipCenter > sibRect.left && chipCenter < sibRect.right) {
-        if (j < draggedIndex) {
-          ctx.listEl.insertBefore(ctx.chip, sib);
-        } else {
-          ctx.listEl.insertBefore(ctx.chip, sib.nextSibling);
-        }
-        break;
-      }
-    }
+    moveTrayReorderSlot(ctx, "cal-unplanned-chip", desiredLeft);
   }
 
   function onSomedayChipDragEnd(e) {
