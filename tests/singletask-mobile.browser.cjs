@@ -1456,9 +1456,31 @@ async function verifyTaskCompletionArchive(engine){
       assert.equal(await c.locator('.cal-unplanned-chip-label').evaluate(e=>getComputedStyle(e).textDecorationStyle),'double',label);
       assert.equal(await c.locator('.cal-unplanned-chip-label').evaluate(e=>getComputedStyle(e).textDecorationLine),'line-through',label);
     };
+    // Scroll a long task page to a stable location before starting a touch.
+    // The browser's automatic scrolling and mobile gesture can otherwise
+    // overlap; retain an event trace so a true missed press is diagnosable.
+    await page.evaluate(()=>{
+      window.archiveTapTrace=[];
+      for(const name of ['pointerdown','pointerup','pointercancel','click'])document.addEventListener(name,e=>{
+        const button=e.target.closest('button');
+        window.archiveTapTrace.push([e.type,button?.getAttribute('aria-label')||button?.textContent||e.target.id||e.target.className,e.pointerType||'',document.getElementById('somedayChoiceModal').hidden]);
+      },true);
+    });
+    const openChoice=async(label)=>{
+      const c=chip(page,label);
+      await c.scrollIntoViewIfNeeded();
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      await page.evaluate(()=>{window.archiveTapTrace=[];});
+      await c.tap();
+      try{await modal(page).waitFor();}
+      catch(error){
+        console.log('Archive tap failed:',label,JSON.stringify(await page.evaluate(()=>window.archiveTapTrace)));
+        throw error;
+      }
+      assert.equal(await page.locator('#somedayChoiceTitle').textContent(),`「${label}」を編集`);
+    };
     const complete=async(label)=>{
-      await chip(page,label).tap();
-      await modal(page).waitFor();
+      await openChoice(label);
       await page.locator('#somedayChoiceCompleteBtn').tap();
       await checkDouble(label);
     };
@@ -1468,7 +1490,7 @@ async function verifyTaskCompletionArchive(engine){
     assert.deepEqual(await activeList.locator('button.cal-unplanned-chip').evaluateAll(es=>es.slice(0,4).map(e=>e.getAttribute('aria-label'))),beforePriority);
     for(const label of [labels[2],labels[5],labels[6],labels[7],labels[8]])await complete(label);
     // Undo the original-category completion, then complete it again; no duplicates.
-    await chip(page,labels[8]).tap(); await modal(page).waitFor();
+    await openChoice(labels[8]);
     assert.equal(await page.locator('#somedayChoiceCompleteBtn').textContent(),'完了を取り消す');
     await page.locator('#somedayChoiceCompleteBtn').tap();
     assert.equal(await chip(page,labels[8]).evaluate(e=>e.classList.contains('planner-completed')),false);
@@ -1479,8 +1501,7 @@ async function verifyTaskCompletionArchive(engine){
     await page.locator('#calendarDetail .cal-plan-complete').tap();
     await switchTab(page,'tasklist');
     await checkDouble(labels[3]);
-    await chip(page,labels[4]).tap();
-    await modal(page).waitFor();
+    await openChoice(labels[4]);
     await page.locator('#somedayChoiceCompleteBtn').tap();
     await checkDouble(labels[4]);
     assert.equal(await archived.count(),0);
