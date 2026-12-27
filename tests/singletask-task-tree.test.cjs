@@ -27,7 +27,7 @@ function harness(mobile=true){
   const code=[
     section('  function bindTasklistReorderChip(', '  function createTasklistFamilyWrapper('),
     section('  function wrapTasklistStopwatch(', '  function tickTasklistStopwatches('),
-    section('  function appendTasklistAddBtn(', '  // 最優先/今日中'),
+    section('  function appendTasklistAddBtn(', '  function insertCompletedAtOriginalSlots('),
     section('  const TASKLIST_TREE_DEPTH_LABELS =', '  // 今週中タスク・予定はどちらも')
   ].join('\n');
   vm.runInNewContext(code,sandbox);
