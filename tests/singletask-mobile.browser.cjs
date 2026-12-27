@@ -1331,6 +1331,8 @@ test('paper completion fades appointments and keeps green task ink under graphit
         ...(ink==='red'?{beforeBufferMin:10,afterBufferMin:10}:{}),
         ...(ink==='green'?{children:[{id:'done-child',parentId:null,label:'完了した子タスク',done:true}]}:{})}));
       plans.push({id:'completion-active',label:'未完了タスク',plannerKind:'task',startMin:930,endMin:990});
+      // A fresh guest saves its initial state asynchronously. Wait for it before seeding.
+      await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
       await page.evaluate(({daily,plans})=>{
         const state=JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6'));
         state.items=plans.map((p,i)=>({label:p.label,elapsedMs:0,running:false,startedAt:null,planId:p.id,
