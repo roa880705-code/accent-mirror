@@ -7754,6 +7754,11 @@
     const items = itemsArrayForDate(dateStr).filter(it => !it.planId && !it.tasklistSource);
     const active = items.filter(it => !it.completed && !!it.priority === priority);
     const completed = items.filter(it => it.completed && !completionArchived(it) && !!it.wasPriorityBeforeCompleted === priority);
+    // sortItemsByPlan moves a newly completed daily task ahead of older
+    // completed rows in the log. Reconstruct removal order from the durable
+    // completion ledger, not that unrelated log order.
+    const sequence = new Map(state.completedTaskHistory.map((entry, index) => [entry.id, index]));
+    completed.sort((a, b) => (sequence.get(a.tasklistCompletionId) ?? -1) - (sequence.get(b.tasklistCompletionId) ?? -1));
     return insertCompletedAtOriginalSlots(active, completed, it => it.tasklistCompletedIndex);
   }
 
