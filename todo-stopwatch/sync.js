@@ -32,6 +32,7 @@
     "timetable:v1": "todoStopwatch:timetable:v1",
     "periodSettings:v1": "todoStopwatch:periodSettings:v1",
     "calendarHourRange:v1": "todoStopwatch:calendarHourRange:v1",
+    "workHours:v1": "todoStopwatch:workHours:v1",
     "thisWeekTasks:v1": "todoStopwatch:thisWeekTasks:v1",
     "displaySettings:v1": "todoStopwatch:displaySettings:v1",
   };
@@ -465,6 +466,10 @@
     if (key === "periodSettings:v1") return objectValue(value) && Array.isArray(value.periods);
     if (key === "calendarHourRange:v1") return objectValue(value) &&
       Number.isFinite(value.startMin) && Number.isFinite(value.endMin) && value.endMin - value.startMin >= 60;
+    if (key === "workHours:v1") return objectValue(value) && typeof value.enabled === "boolean" &&
+      Number.isInteger(value.startMin) && Number.isInteger(value.endMin) &&
+      value.startMin % 5 === 0 && value.endMin % 5 === 0 &&
+      value.startMin >= 0 && value.endMin <= 1440 && value.endMin > value.startMin;
     return objectValue(value);
   }
 
