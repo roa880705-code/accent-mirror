@@ -10046,59 +10046,93 @@
   // the available width, but reserve reading space only where a rail really
   // crosses the label's vertical range.
   function layoutArrowLabelSlots(laidOut, pixelForMinute, pixelsForDuration, daily = false, compactWeeklyTitles = false) {
-    // Daily has enough horizontal space to keep every label aligned with
-    // its exact start. Give adjacent/overlapping *labels* their own rails,
-    // not just overlapping time intervals. The weekly layout below keeps
-    // its existing vertically packed strategy for the narrow day columns.
+    // The daily arrow lanes follow the actual occupied time (including
+    // buffers), not the minimum height of their text. Consecutive plans
+    // therefore stay in one vertical column even with zero gap.
     if (daily) {
-      const minHeight = 26, gap = 2;
-      const input = laidOut.map(({ seg }) => {
-        const start = pixelForMinute(seg.ref.startMin);
-        return {
-          ref: seg.ref,
-          startMs: pixelForMinute(seg.startMs ?? seg.ref.startMin),
-          endMs: Math.max(pixelForMinute(seg.endMs ?? seg.ref.endMin), start + minHeight) + gap,
-          realEnd: pixelForMinute(seg.endMs ?? seg.ref.endMin),
-        };
-      }).sort((a, b) => a.startMs - b.startMs || b.realEnd - a.realEnd);
-      const lanes = layoutSegments(input, true).sort((a, b) =>
-        a.seg.ref.startMin - b.seg.ref.startMin || a.col - b.col);
-      const slots = lanes.map((entry, i) => {
+      const comfortableHeight = 26, minLabelHeight = 10;
+      const EPS = 0.01;
+      const slots = laidOut.map(entry => {
         const plan = entry.seg.ref;
         const top = pixelForMinute(plan.startMin);
-        const next = lanes[i + 1];
-        const nextStart = next ? pixelForMinute(next.seg.ref.startMin) : Infinity;
-        const desired = Math.max(minHeight, Math.min(88, pixelsForDuration(plan.endMin - plan.startMin)));
-        const height = Math.max(minHeight, Math.min(desired, nextStart - top - 1));
+        const occupiedTop = pixelForMinute(entry.seg.startMs ?? plan.startMin);
+        const occupiedEnd = pixelForMinute(entry.seg.endMs ?? plan.endMin);
         const reach = entry.colCount > 1 ? Math.min(entry.colCount === 3 ? 66 : 84,
           100 * (entry.colCount - 1) / entry.colCount) : 0;
         const position = entry.colCount > 1 ? reach * entry.col / (entry.colCount - 1) : 0;
-        return { entry, plan, top, height, position };
-      });
-      // A dense patch early in a long meeting must not pull otherwise
-      // isolated inner arrows away from the center for the rest of the day.
-      // Re-center only when the entire occupied interval meets exactly one
-      // other rail, and that rail is the outer one at the left edge.
+        return { entry, plan, top, occupiedTop, occupiedEnd, position };
+      }).sort((a, b) => a.top - b.top || a.entry.col - b.entry.col);
+      // Keep the existing centered inner rail whenever only the outer
+      // arrow actually overlaps, even in a cluster that contains three
+      // or more simultaneous arrows elsewhere.
       for (const slot of slots) {
         if (slot.entry.col === 0 || slot.entry.colCount <= 2) continue;
         const neighbors = slots.filter(other => other !== slot &&
-          other.entry.seg.startMs < slot.entry.seg.endMs && other.entry.seg.endMs > slot.entry.seg.startMs);
+          other.occupiedTop < slot.occupiedEnd && other.occupiedEnd > slot.occupiedTop);
         if (neighbors.length === 1 && neighbors[0].entry.col === 0) slot.position = 50;
       }
-      const result = new Map();
+      const groups = new Map();
       for (const slot of slots) {
-        // Reserve only the right-hand rails whose arrow OR text occupies
-        // this label's vertical interval. Earlier/later labels can use the
-        // freed width without jumping down the page.
-        const others = slots.filter(other => other !== slot &&
-          other.position > slot.position &&
-          other.entry.seg.startMs < slot.top + slot.height &&
-          other.entry.seg.endMs > slot.top);
-        const labelEnd = others.length ? Math.min(...others.map(other => other.position)) : 100;
-        result.set(slot.plan, { top: slot.top, height: slot.height, offset: 0,
-          lane: slot.entry.col, laneCount: slot.entry.colCount,
-          position: slot.position, labelStart: slot.position, labelEnd,
-          labelBufferLaneCount: hasPlanBuffer(slot.plan) ? slot.entry.colCount : 0 });
+        if (!groups.has(slot.position)) groups.set(slot.position, []);
+        groups.get(slot.position).push(slot);
+      }
+      // Allocate vertical label room using only the next start on the
+      // same rail. Never shift an arrow simply to give a title more space.
+      // Short adjacent plans use a one-line label instead of overlapping.
+      for (const group of groups.values()) {
+        for (let i = 0; i < group.length; i++) {
+          const slot = group[i];
+          const next = group[i + 1];
+          const desired = Math.max(comfortableHeight, Math.min(88,
+            pixelsForDuration(slot.plan.endMin - slot.plan.startMin)));
+          const available = next ? next.top - slot.top - 1 : Infinity;
+          slot.height = Math.max(minLabelHeight, Math.min(desired, available));
+          slot.inline = slot.height < 22;
+        }
+      }
+      // Reserve a rail only while its arrow/buffer or its title occupies
+      // the same vertical interval. A later label can use the full width
+      // after the neighboring rail has ended.
+      for (const slot of slots) {
+        const others = slots.filter(other => other !== slot && other.position > slot.position &&
+          ((other.occupiedTop < slot.top + slot.height && other.occupiedEnd > slot.top) ||
+            (other.top < slot.top + slot.height && other.top + other.height > slot.top)));
+        slot.labelEnd = others.length ? Math.min(...others.map(other => other.position)) : 100;
+      }
+      const result = new Map();
+      for (const group of groups.values()) {
+        // Five-minute plans may have just 3.3 pixels of vertical room.
+        // In those extreme cases, share the reading area horizontally
+        // ONLY for the text: the arrows still occupy the true time rail.
+        let cluster = [], end = -Infinity;
+        function flushLabels() {
+          if (!cluster.length) return;
+          const endX = Math.min(...cluster.map(slot => slot.labelEnd));
+          const labels = layoutSegments(cluster.map(slot => ({
+            ref: slot, startMs: slot.top, endMs: slot.top + slot.height - EPS,
+          })), true);
+          for (const {seg, col, colCount} of labels) {
+            const slot = seg.ref;
+            const labelStart = slot.position + (endX - slot.position) * col / colCount;
+            const labelEnd = colCount === 1 ? slot.labelEnd :
+              slot.position + (endX - slot.position) * (col + 1) / colCount;
+            result.set(slot.plan, {
+              top: slot.top, height: slot.height, offset: 0,
+              lane: slot.entry.col, laneCount: slot.entry.colCount,
+              position: slot.position, labelStart, labelEnd,
+              inline: slot.inline,
+              labelBufferLaneCount: labelStart === slot.position && hasPlanBuffer(slot.plan) ? slot.entry.colCount : 0,
+            });
+          }
+          cluster = [];
+          end = -Infinity;
+        }
+        for (const slot of group) {
+          if (slot.top >= end - EPS) flushLabels();
+          cluster.push(slot);
+          end = Math.max(end, slot.top + slot.height);
+        }
+        flushLabels();
       }
       return result;
     }
@@ -10170,6 +10204,11 @@
 
   function decorateArrowPlan(block, plan, slot) {
     block.classList.add("arrow-plan-block");
+    if (slot.inline) {
+      block.dataset.arrowLabelMode = "inline";
+      block.style.setProperty("--arrow-inline-primary", slot.height < 13 ? "0.50rem" : "0.70rem");
+      block.style.setProperty("--arrow-inline-context", slot.height < 13 ? "0.36rem" : "0.44rem");
+    }
     block.style.setProperty("--arrow-position", `${slot.position}%`);
     block.style.setProperty("--arrow-buffer-shift", arrowBufferShift(hasPlanBuffer(plan) ? slot.laneCount : 0));
     block.style.setProperty("--arrow-label-buffer-shift", arrowBufferShift(slot.labelBufferLaneCount));

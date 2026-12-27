@@ -3087,7 +3087,7 @@ test('daily adjacent and nested arrows anchor the labels; child previews and scr
       assert.deepEqual([a.time,b.time],['09:50','10:05']);
       if(width>=390)assert.deepEqual([a.title,b.title],['ST','全校集会']);
       assert(Math.abs(a.arrowHeight-10)<0.5&&Math.abs(b.arrowHeight-20)<0.5,JSON.stringify(geom));
-      assert(Math.abs(a.arrowX-b.arrowX)>12,JSON.stringify(geom));
+      assert(Math.abs(a.arrowX-b.arrowX)<0.5,JSON.stringify(geom));
       assert(geom.every(g=>Math.abs(g.arrowTop-g.top)<0.5&&Math.abs(g.top-g.timeTop)<0.5&&g.timeVisible&&g.title.replace(/…/g,'').length>0),JSON.stringify(geom));
       for(let i=0;i<geom.length;i++)for(let j=i+1;j<geom.length;j++){
         const x=geom[i],y=geom[j];
@@ -3125,4 +3125,61 @@ test('daily adjacent and nested arrows anchor the labels; child previews and scr
       assert.deepEqual(errors,[]);
     }finally{await context.close();}
   }
+});
+
+async function verifyDailyConsecutivePlans(engine, widths) {
+  for (const width of widths) {
+    const {page,context,errors}=await open(width,844,true,'light',[],engine);
+    try {
+      const {daily}=await todayInfo(page),key='todoStopwatch:plans:v1';
+      const plans=[
+        {id:'one',label:'資料確認',startMin:660,endMin:690},
+        {id:'two',label:'電話連絡',startMin:690,endMin:720},
+        {id:'three',label:'書類提出',startMin:720,endMin:750},
+        {id:'buffer',label:'打ち合わせ',startMin:780,endMin:810,afterBufferMin:15},
+        {id:'buffer-overlap',label:'次の作業',startMin:810,endMin:840},
+        {id:'standalone',label:'別の予定',startMin:870,endMin:900},
+      ];
+      await page.evaluate(({key,daily,plans})=>{
+        window.AppDataStorage.setItem(key,JSON.stringify({[daily]:plans}));
+        localStorage.setItem('todoStopwatch:dailyArrowPlans:v1','1');
+        localStorage.setItem('todoStopwatch:dailySmartPlanTitles:v1','1');
+      },{key,daily,plans});
+      await page.reload();
+      const before=await page.evaluate(k=>window.AppDataStorage.getItem(k),key);
+      for (const smart of [true,false]) {
+        if(!smart){
+          await switchTab(page,'settings');
+          const toggle=page.locator('#dailySmartPlanTitlesToggle');
+          if(!await toggle.isVisible())await page.getByText('表示設定',{exact:true}).tap();
+          await toggle.uncheck();
+        }
+        await switchTab(page,'daily');
+        const geom=await page.locator('#calendarWeekGrid .arrow-plan-block').evaluateAll(es=>es.map(e=>{
+          const a=e.querySelector('.plan-duration-arrow').getBoundingClientRect();
+          const l=e.querySelector('.plan-arrow-label').getBoundingClientRect();
+          const row=e.querySelector('.cal-plan-block-title'),t=e.querySelector('.cal-plan-time');
+          const tr=row.getBoundingClientRect(),ti=t.getBoundingClientRect();
+          return {name:e.title,x:a.left,y:a.top,h:a.height,labelX:l.left,labelTop:l.top,labelBottom:l.bottom,
+            time:t.textContent,mode:e.dataset.arrowLabelMode||'stacked',text:row.innerText.trim(),
+            titleWidth:tr.width,titleHeight:tr.height,timeWidth:ti.width,titleTop:tr.top,timeTop:ti.top,
+            fits:row.scrollHeight<=row.clientHeight+1&&row.scrollWidth<=row.clientWidth+1};
+        }));
+        const chain=plans.slice(0,3).map(p=>geom.find(x=>x.name===p.label));
+        assert(chain.every(p=>p&&Math.abs(p.x-chain[0].x)<0.5&&Math.abs(p.labelX-chain[0].labelX)<0.5&&Math.abs(p.h-20)<0.5));
+        assert.deepEqual(chain.map(p=>p.time),['11:00','11:30','12:00']);
+        assert.deepEqual(chain.map(p=>p.text),plans.slice(0,3).map(p=>p.label));
+        assert(chain.every(p=>p.titleWidth>0&&p.titleHeight>0&&p.timeWidth>0&&p.fits),JSON.stringify({width,smart,chain}));
+        assert(chain.slice(0,2).every((p,i)=>p.mode==='inline'&&p.labelBottom<=chain[i+1].labelTop+0.5&&Math.abs(p.y-chain[i+1].y+20)<0.5));
+        assert(Math.abs(geom.find(p=>p.name===plans[3].label).x-geom.find(p=>p.name===plans[4].label).x)>8);
+        assert(Math.abs(geom.find(p=>p.name===plans[5].label).x-chain[0].x)<0.5);
+      }
+      assert.equal(await page.evaluate(k=>window.AppDataStorage.getItem(k),key),before);
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  }
+}
+test('daily consecutive 30-minute plans align while actual buffered overlaps separate',async()=>{await verifyDailyConsecutivePlans(browser,[320,390,430]);});
+test('WebKit daily consecutive 30-minute plans align in both title modes',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();try{await verifyDailyConsecutivePlans(engine,[320,390]);}finally{await engine.close();}
 });

@@ -5497,3 +5497,51 @@ body.account-gated #printArea {
   color: var(--muted);
   font-size: .82rem;
 }
+
+/* Daily plans keep their real arrow rail even when 30- or 15-minute
+   appointments touch. Use a single line only where the next label
+   leaves too little room for the usual stacked time and title. */
+#calendarWeekGrid .arrow-plan-block[data-arrow-label-mode="inline"]:not(.armed):not(.dragging) .plan-arrow-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 3px;
+  white-space: nowrap;
+}
+#calendarWeekGrid .arrow-plan-block[data-arrow-label-mode="inline"]:not(.armed):not(.dragging) .plan-arrow-label > .cal-plan-time {
+  flex: none;
+  line-height: 1.25;
+}
+#calendarWeekGrid .arrow-plan-block[data-arrow-label-mode="inline"]:not(.armed):not(.dragging) .plan-arrow-label > .cal-plan-block-title {
+  flex: 1 1 0;
+  min-width: 0;
+  max-height: 100%;
+  white-space: nowrap;
+  word-break: normal;
+  overflow: hidden;
+  overflow-wrap: normal;
+  font-size: var(--arrow-inline-primary);
+  line-height: 1;
+}
+#calendarWeekGrid .arrow-plan-block[data-arrow-label-mode="inline"]:not(.armed):not(.dragging) .smart-plan-title .smart-plan-primary {
+  font-size: var(--arrow-inline-primary);
+  line-height: 1;
+}
+#calendarWeekGrid .arrow-plan-block[data-arrow-label-mode="inline"]:not(.armed):not(.dragging) .smart-plan-title .smart-plan-context {
+  font-size: var(--arrow-inline-context);
+  line-height: 1;
+}
+#calendarWeekGrid .arrow-plan-block[data-arrow-label-mode="inline"]:not(.armed):not(.dragging) .smart-plan-title[data-smart-density="compact"] .smart-plan-primary {
+  font-size: min(var(--arrow-inline-primary), 0.60rem);
+}
+#calendarWeekGrid .arrow-plan-block[data-arrow-label-mode="inline"]:not(.armed):not(.dragging) .smart-plan-title[data-smart-density="dense"] .smart-plan-primary {
+  font-size: min(var(--arrow-inline-primary), 0.50rem);
+}
+#calendarWeekGrid .arrow-plan-block[data-arrow-label-mode="inline"]:not(.armed):not(.dragging) .cal-plan-block-title[data-arrow-density="compact"] {
+  font-size: min(var(--arrow-inline-primary), 0.60rem);
+}
+#calendarWeekGrid .arrow-plan-block[data-arrow-label-mode="inline"]:not(.armed):not(.dragging) .cal-plan-block-title[data-arrow-density="dense"] {
+  font-size: min(var(--arrow-inline-primary), 0.50rem);
+}
+#calendarWeekGrid .arrow-plan-block[data-arrow-label-mode="inline"]:not(.armed):not(.dragging) .cal-plan-block-extra {
+  display: none !important;
+}

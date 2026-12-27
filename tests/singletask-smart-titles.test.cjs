@@ -128,7 +128,7 @@ test('weekly smart arrow labels can use spare vertical space without displacing 
   assert.equal(dense.get(close).top,regular.get(close).top);
 });
 
-test('daily adjacent short nested plans keep start labels anchored with separated arrow rails',()=>{
+test('daily adjacent short nested plans share an inner rail while actual overlaps stay separate',()=>{
   const code=src.slice(src.indexOf('  function layoutSegments('),src.indexOf('  function decorateArrowPlan('));
   const sandbox=vm.createContext({});
   vm.runInContext(code+'; this.segments=layoutSegments; this.slots=layoutArrowLabelSlots;',sandbox);
@@ -145,28 +145,59 @@ test('daily adjacent short nested plans keep start labels anchored with separate
   const slots=plans.map(p=>result.get(p));
   assert(slots.every((s,i)=>s.offset===0&&s.top===px(plans[i].startMin)));
   assert.equal(slots[0].position,0);
-  assert(slots[2].position-slots[1].position>=30,'touching arrows need different lanes');
+  assert.equal(slots[1].position,50);
+  assert.equal(slots[2].position,slots[1].position,'touching arrows share the same rail');
+  assert.equal(slots[1].height,10);
+  assert(slots[1].inline);
   assert.equal(slots[3].position,50,"later isolated nested rail remains centered");
   assert.equal(slots[4].position,0);
   for(let i=0;i<slots.length;i++)for(let j=i+1;j<slots.length;j++){
     const a=slots[i],b=slots[j];
-    if(a.top+a.height>b.top&&b.top+b.height>a.top)
+    if(a.top+a.height>b.top+0.02&&b.top+b.height>a.top+0.02)
       assert(a.labelEnd<=b.labelStart||b.labelEnd<=a.labelStart,'labels must not overlap in both dimensions');
   }
   assert.equal(JSON.stringify(plans),before);
 });
 
-test('very close independent daily events also get separate rails without changing their start time',()=>{
+test('five-minute independent daily events share the arrow rail and spread only the labels',()=>{
   const code=src.slice(src.indexOf('  function layoutSegments('),src.indexOf('  function decorateArrowPlan('));
   const sandbox=vm.createContext({});
   vm.runInContext(code+'; this.segments=layoutSegments; this.slots=layoutArrowLabelSlots;',sandbox);
   const p=[{startMin:600,endMin:605},{startMin:605,endMin:610},{startMin:610,endMin:615}];
   const px=m=>m*2/3, entries=sandbox.segments(p.map(ref=>({ref,startMs:ref.startMin,endMs:ref.endMin})),true);
   const slots=sandbox.slots(entries,px,px,true);
-  assert.equal(new Set(p.map(x=>slots.get(x).position)).size,3);
+  assert.equal(new Set(p.map(x=>slots.get(x).position)).size,1);
+  assert.equal(new Set(p.map(x=>slots.get(x).labelStart)).size,3);
+  assert(p.every(x=>slots.get(x).height>=10));
   assert(p.every(x=>slots.get(x).top===px(x.startMin)&&slots.get(x).offset===0));
 });
 
+test('three consecutive 30-minute daily plans stay on one rail, with compact labels and no overlap',()=>{
+  const code=src.slice(src.indexOf('  function layoutSegments('),src.indexOf('  function decorateArrowPlan('));
+  const sandbox=vm.createContext({});
+  vm.runInContext(code+'; this.segments=layoutSegments; this.slots=layoutArrowLabelSlots;',sandbox);
+  const p=[{startMin:660,endMin:690},{startMin:690,endMin:720},{startMin:720,endMin:750}];
+  const px=m=>m*2/3,entries=sandbox.segments(p.map(ref=>({ref,startMs:ref.startMin,endMs:ref.endMin})),true);
+  const slots=p.map(x=>sandbox.slots(entries,px,px,true).get(x));
+  assert.deepEqual(slots.map(x=>x.position),[0,0,0]);
+  assert.deepEqual(slots.map(x=>x.top),[440,460,480]);
+  assert.deepEqual(slots.map(x=>x.labelStart),[0,0,0]);
+  assert.deepEqual(slots.map(x=>x.labelEnd),[100,100,100]);
+  assert.deepEqual(slots.slice(0,2).map(x=>x.height),[19,19]);
+  assert(slots[0].inline&&slots[1].inline);
+  assert(slots.slice(0,2).every((x,i)=>x.top+x.height<=slots[i+1].top));
+});
+test('adjacent plans with overlapping buffers still use separate rails',()=>{
+  const code=src.slice(src.indexOf('  function layoutSegments('),src.indexOf('  function decorateArrowPlan('));
+  const sandbox=vm.createContext({});
+  vm.runInContext(code+'; this.segments=layoutSegments; this.slots=layoutArrowLabelSlots;',sandbox);
+  const p=[{startMin:660,endMin:690,afterBufferMin:15},{startMin:690,endMin:720}];
+  const px=m=>m*2/3,entries=sandbox.segments(p.map(ref=>({ref,startMs:ref.startMin,endMs:ref.endMin+(ref.afterBufferMin||0)})),true);
+  const slots=sandbox.slots(entries,px,px,true);
+  assert.equal(slots.get(p[0]).position,0);
+  assert.equal(slots.get(p[1]).position,50);
+  assert.equal(slots.get(p[0]).labelBufferLaneCount,2);
+});
 test('pointer time snaps to the actual timeline position, including a cropped time range and midnight',()=>{
   const code=src.slice(src.indexOf('  function planMinuteAtPointer('),src.indexOf('  // Weekly placement follows'));
   const calendarHourRange={startMin:420,endMin:1080};

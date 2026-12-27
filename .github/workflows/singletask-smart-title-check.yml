@@ -1,7 +1,7 @@
 name: Singletask smart title verification
 on:
   push:
-    branches: [chatgpt/singletask-smart-titles, chatgpt/singletask-daily-plan-display, chatgpt/singletask-arrow-spacing, chatgpt/singletask-weekly-title-density, chatgpt/singletask-live-memo-sync, chatgpt/singletask-idle-reload-fix, chatgpt/singletask-daily-arrow-layout, chatgpt/singletask-compact-daily-memo, chatgpt/singletask-compact-short-memo, chatgpt/singletask-weekend-visibility, chatgpt/singletask-precise-plan-edit, chatgpt/singletask-solid-buffer-arrow, chatgpt/singletask-task-placement-readout, chatgpt/singletask-fixed-memo, chatgpt/singletask-fixed-short-memo, chatgpt/singletask-memo-reverse, chatgpt/singletask-completion-ink, chatgpt/singletask-task-completion-archive, chatgpt/singletask-unified-task-log, chatgpt/singletask-inline-stopwatch]
+    branches: [chatgpt/singletask-smart-titles, chatgpt/singletask-daily-plan-display, chatgpt/singletask-arrow-spacing, chatgpt/singletask-weekly-title-density, chatgpt/singletask-live-memo-sync, chatgpt/singletask-idle-reload-fix, chatgpt/singletask-daily-arrow-layout, chatgpt/singletask-compact-daily-memo, chatgpt/singletask-compact-short-memo, chatgpt/singletask-weekend-visibility, chatgpt/singletask-precise-plan-edit, chatgpt/singletask-solid-buffer-arrow, chatgpt/singletask-task-placement-readout, chatgpt/singletask-fixed-memo, chatgpt/singletask-fixed-short-memo, chatgpt/singletask-memo-reverse, chatgpt/singletask-completion-ink, chatgpt/singletask-task-completion-archive, chatgpt/singletask-unified-task-log, chatgpt/singletask-inline-stopwatch, chatgpt/singletask-consecutive-daily-plans]
 permissions:
   contents: read
 concurrency:
@@ -47,6 +47,12 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
           export SINGLETASK_TEST_WEBKIT=1
           node --test --test-name-pattern='inline stopwatch|running timer strip|unified task log|empty task hint|release journey|compact mobile layout|desktop four-column|task page completion archive|task tray placement|task tray placement readout' tests/singletask-mobile.browser.cjs
+      - name: Verify consecutive daily arrows and adaptive labels
+        if: github.ref_name == 'chatgpt/singletask-consecutive-daily-plans'
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
+          export SINGLETASK_TEST_WEBKIT=1
+          node --test --test-name-pattern='daily consecutive 30-minute|daily adjacent and nested|nested arrows sit|weekly smart titles|five-day weekly and daily buffered|daily arrow display' tests/singletask-mobile.browser.cjs
       - name: Test synthetic mobile and desktop layouts
         run: |
           export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
