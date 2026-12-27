@@ -1,7 +1,7 @@
 name: Singletask smart title verification
 on:
   push:
-    branches: [chatgpt/singletask-smart-titles, chatgpt/singletask-daily-plan-display, chatgpt/singletask-arrow-spacing, chatgpt/singletask-weekly-title-density, chatgpt/singletask-live-memo-sync, chatgpt/singletask-idle-reload-fix, chatgpt/singletask-daily-arrow-layout, chatgpt/singletask-compact-daily-memo, chatgpt/singletask-compact-short-memo, chatgpt/singletask-weekend-visibility, chatgpt/singletask-precise-plan-edit, chatgpt/singletask-solid-buffer-arrow, chatgpt/singletask-task-placement-readout, chatgpt/singletask-fixed-memo, chatgpt/singletask-fixed-short-memo, chatgpt/singletask-memo-reverse, chatgpt/singletask-completion-ink]
+    branches: [chatgpt/singletask-smart-titles, chatgpt/singletask-daily-plan-display, chatgpt/singletask-arrow-spacing, chatgpt/singletask-weekly-title-density, chatgpt/singletask-live-memo-sync, chatgpt/singletask-idle-reload-fix, chatgpt/singletask-daily-arrow-layout, chatgpt/singletask-compact-daily-memo, chatgpt/singletask-compact-short-memo, chatgpt/singletask-weekend-visibility, chatgpt/singletask-precise-plan-edit, chatgpt/singletask-solid-buffer-arrow, chatgpt/singletask-task-placement-readout, chatgpt/singletask-fixed-memo, chatgpt/singletask-fixed-short-memo, chatgpt/singletask-memo-reverse, chatgpt/singletask-completion-ink, chatgpt/singletask-task-completion-archive]
 permissions:
   contents: read
 concurrency:
@@ -29,6 +29,12 @@ jobs:
         run: |
           export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
           node --test --test-name-pattern='paper completion fades appointments' tests/singletask-mobile.browser.cjs
+      - name: Verify task completion archive in both browsers
+        if: github.ref_name == 'chatgpt/singletask-task-completion-archive'
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
+          export SINGLETASK_TEST_WEBKIT=1
+          node --test --test-name-pattern='task page completion archive|paper completion fades appointments|mobile tap/edit/add/complete|empty task list offers' tests/singletask-mobile.browser.cjs
       - name: Test synthetic mobile and desktop layouts
         run: |
           export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"

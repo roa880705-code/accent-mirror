@@ -118,6 +118,7 @@
           parsed.chore
         ) {
           if (!Array.isArray(parsed.segments)) parsed.segments = [];
+          if (!Array.isArray(parsed.completedTaskHistory)) parsed.completedTaskHistory = [];
           // Items with no linked plan (old free-typed rows, or ones added via
           // the + button) are kept as-is; sortItemsByPlan() groups them after
           // all planned items whenever the list is sorted.
@@ -144,6 +145,7 @@
       interrupt: freshItem("割込対応"),
       chore: freshItem("予定外"),
       segments: [],
+      completedTaskHistory: [],
     };
   }
 
@@ -877,6 +879,69 @@
     state.chore.startedAt = null;
   }
 
+  // Completion snapshots stay in the existing account-scoped v6 document.
+  // The original item remains the authority for its live completion status.
+  function recordTasklistCompletion(target, date = todayStr(), parentLabel = "") {
+    if (!target.tasklistCompletionId) {
+      target.tasklistCompletionId = `completion_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+      target.tasklistCompletedOn = date;
+    }
+    const existing = state.completedTaskHistory.find(entry => entry.id === target.tasklistCompletionId);
+    if (!existing) state.completedTaskHistory.push({
+      id: target.tasklistCompletionId,
+      date: target.tasklistCompletedOn || date,
+      label: labelOf(target, "タスク"),
+      ...(parentLabel ? { parentLabel } : {}),
+    });
+  }
+
+  function updateTasklistCompletionLabel(target) {
+    const entry = target.tasklistCompletionId && state.completedTaskHistory.find(e => e.id === target.tasklistCompletionId);
+    if (entry) entry.label = labelOf(target, "タスク");
+  }
+
+  function forgetTasklistCompletion(target) {
+    if (target.tasklistCompletionId) {
+      state.completedTaskHistory = state.completedTaskHistory.filter(entry => entry.id !== target.tasklistCompletionId);
+    }
+    delete target.tasklistCompletionId;
+    delete target.tasklistCompletedOn;
+    delete target.tasklistCompletedIndex;
+  }
+
+  function completionArchived(target) {
+    return !!target.tasklistCompletedOn && target.tasklistCompletedOn < state.day;
+  }
+
+  function greenTaskItem(dateStr, item) {
+    const plan = item.planId && plansForDate(dateStr).find(p => p.id === item.planId);
+    return !plan || plannerInkForPlan(plan) === "green";
+  }
+
+  // Preserve the completed tasks still available at the first midnight after
+  // upgrade, before the existing rollover removes yesterday's log rows.
+  function archiveRolloverCompletions() {
+    state.items.forEach(item => {
+      if (item.completed && greenTaskItem(state.day, item)) recordTasklistCompletion(item, state.day);
+    });
+    let plansChanged = false;
+    plansForDate(state.day).forEach(plan => (plan.children || []).forEach(child => {
+      if (child.done && !child.tasklistCompletionId) {
+        recordTasklistCompletion(child, state.day, plan.label);
+        plansChanged = true;
+      }
+    }));
+    if (plansChanged) savePlans();
+    let weekChanged = false;
+    itemsArrayForWeek(mondayOfWeek(state.day)).forEach(item => (item.children || []).forEach(child => {
+      if (child.done && !child.tasklistCompletionId) {
+        recordTasklistCompletion(child, state.day, item.label);
+        weekChanged = true;
+      }
+    }));
+    if (weekChanged) saveThisWeekTasks();
+  }
+
   function rolloverIfNeeded() {
     const today = todayStr();
     if (state.day === today) return false;
@@ -896,6 +961,13 @@
     const now = Date.now();
     closeRunningSegments(now);
     archiveDay(state.day);
+    archiveRolloverCompletions();
+    // Undo is local to the day: yesterday's snapshots must not replace today's
+    // active items or newly archived completion records after midnight.
+    for (const page of [MONTHLY_PAGE, WEEKLY_PAGE, DAILY_PAGE]) {
+      undoStacks[page].length = 0;
+      redoStacks[page].length = 0;
+    }
 
     // 子タスクを抱えた予定が、完了しないまま日付をまたいだ場合は、その日の
     // 記録として手放す前に、いつかタスクへ戻す(階層構造ごと、完了済みの
@@ -931,6 +1003,9 @@
       // Already full item objects with their planId links intact, so a plan
       // made for this date while it was still "tomorrow" stays linked.
       // 完了済みは同じ理由でここでも手放す。
+      draftForToday.forEach(item => {
+        if (item.completed && greenTaskItem(today, item)) recordTasklistCompletion(item, state.day);
+      });
       state.items = [...draftForToday.filter((it) => !it.completed), ...carryOver];
       delete drafts[today];
       saveDrafts();
@@ -1180,6 +1255,7 @@
       input.value = item.label;
       input.addEventListener("input", () => {
         item.label = input.value;
+        updateTasklistCompletionLabel(item);
         if (item.planId) {
           const plan = plansForDate(viewingDate).find((p) => p.id === item.planId);
           if (plan) {
@@ -3916,7 +3992,9 @@
     const item = items.find((it) => it.planId === plan.id);
     if (item) {
       item.label = label;
+      updateTasklistCompletionLabel(item);
       persistItemsForDate(dateStr);
+      if (item.tasklistCompletionId) saveState();
       refreshTimerIfShowing(dateStr);
     }
     return true;
@@ -4232,6 +4310,8 @@
           if (!label) return;
           captureUndoSnapshot();
           child.label = label;
+          updateTasklistCompletionLabel(child);
+          if (child.tasklistCompletionId) saveState();
           savePlans();
           renderCalendar();
           showPlanDetail(dateStr, plan);
@@ -4261,6 +4341,9 @@
       } else if (choice === "complete") {
         captureUndoSnapshot();
         child.done = !child.done;
+        if (child.done) recordTasklistCompletion(child, todayStr(), plan.label);
+        else forgetTasklistCompletion(child);
+        saveState();
         savePlans();
         renderCalendar();
         showPlanDetail(dateStr, plan);
@@ -4563,6 +4646,14 @@
       captureUndoSnapshot();
       if (inkSelect.value === "auto") delete plan.plannerInk;
       else plan.plannerInk = inkSelect.value;
+      const completedItem = itemsArrayForDate(dateStr).find(it => it.planId === plan.id && it.completed);
+      if (completedItem && !completionArchived(completedItem)) {
+        if (plannerInkForPlan(plan) === "green") recordTasklistCompletion(completedItem);
+        else forgetTasklistCompletion(completedItem);
+        saveState();
+        persistItemsForDate(dateStr);
+        refreshTimerIfShowing(dateStr);
+      }
       savePlans();
       renderCalendar();
       showPlanDetail(dateStr, plan);
@@ -6755,10 +6846,15 @@
   // 今日のログにだけ実績として残る(今日のロールオーバーで消える)。
   function completeSomedayTask(task) {
     captureUndoSnapshot();
+    const sourceIndex = someday.indexOf(task);
+    const sourceTask = JSON.parse(JSON.stringify(task));
+    const parent = task.parentId && someday.find(t => t.id === task.parentId);
     someday = someday.filter((t) => t.id !== task.id);
     saveSomeday();
     const item = freshItem(task.label);
     item.completed = true;
+    item.tasklistSource = { kind: "someday", index: sourceIndex, task: sourceTask };
+    recordTasklistCompletion(item, todayStr(), parent?.label || "");
     ensureItemsArrayForDate(state.day).push(item);
     sortItemsByPlan(state.day);
     persistItemsForDate(state.day);
@@ -6786,6 +6882,8 @@
           if (!label) return;
           captureUndoSnapshot();
           item.label = label;
+          updateTasklistCompletionLabel(item);
+          if (item.tasklistCompletionId) saveState();
           if (item.planId) {
             const plan = plansForDate(dateStr).find((p) => p.id === item.planId);
             if (plan) {
@@ -6825,6 +6923,30 @@
   function toggleItemCompleted(dateStr, item) {
     captureUndoSnapshot();
     if (item.completed) {
+      if (item.tasklistSource) {
+        const source = item.tasklistSource;
+        const restored = { ...source.task, label: item.label };
+        if (source.kind === "someday") {
+          if (restored.parentId && !someday.some(t => t.id === restored.parentId)) restored.parentId = null;
+          if (!someday.some(t => t.id === restored.id)) someday.splice(Math.max(0, source.index), 0, restored);
+          saveSomeday();
+        } else if (source.kind === "weekly") {
+          const week = source.weekStart < mondayOfWeek(state.day) ? mondayOfWeek(state.day) : source.weekStart;
+          ensureItemsArrayForWeek(week).splice(Math.max(0, source.index), 0, restored);
+          persistItemsForWeek(week);
+        }
+        forgetTasklistCompletion(item);
+        const items = itemsArrayForDate(dateStr);
+        const index = items.indexOf(item);
+        if (index >= 0) items.splice(index, 1);
+        persistItemsForDate(dateStr);
+        saveState();
+        refreshTimerIfShowing(dateStr);
+        vibrate(20);
+        renderCalendar();
+        return;
+      }
+      forgetTasklistCompletion(item);
       // 完了にした時点でpriorityを一旦手放していたので、取り消す際は
       // その時の状態を読み戻す — でないと元々最優先だったタスクが、
       // 完了取り消し後は最優先から抜け落ちてただの今日中になってしまう
@@ -6838,12 +6960,16 @@
       // スケジュール済みのplanId/planはそのまま残す — グリッドのブロック
       // 自体は消さず、インクに応じた完了表示に切り替える
       // (renderCalendarのブロック描画側でcompletedを見て切り替える)。
+      if (!item.planId) item.tasklistCompletedIndex = itemsArrayForDate(dateStr)
+        .filter(it => !it.completed && !it.planId && !!it.priority === !!item.priority).indexOf(item);
       item.wasPriorityBeforeCompleted = item.priority;
       item.priority = false;
       item.completed = true;
+      if (greenTaskItem(dateStr, item)) recordTasklistCompletion(item);
     }
     sortItemsByPlan(dateStr);
     persistItemsForDate(dateStr);
+    saveState();
     refreshTimerIfShowing(dateStr);
     vibrate(20);
     renderCalendar();
@@ -6864,6 +6990,7 @@
   // flow elsewhere that keeps the item when it already has recorded time.
   function deleteTaskItem(dateStr, item) {
     captureUndoSnapshot();
+    if (item.completed) { forgetTasklistCompletion(item); saveState(); }
     if (item.planId) removePlan(dateStr, item.planId);
     const items = itemsArrayForDate(dateStr);
     const idx = items.indexOf(item);
@@ -7612,6 +7739,41 @@
     list.appendChild(btn);
   }
 
+  function insertCompletedAtOriginalSlots(active, completed, indexOf) {
+    const result = [...active];
+    // The most recently removed task is reinserted first: this reverses the
+    // removal sequence even when several consecutive tasks shared one index.
+    [...completed].reverse().forEach(task => {
+      const index = indexOf(task);
+      result.splice(Number.isInteger(index) && index >= 0 ? Math.min(index, result.length) : result.length, 0, task);
+    });
+    return result;
+  }
+
+  function tasklistDayFlatItems(dateStr, priority) {
+    const items = itemsArrayForDate(dateStr).filter(it => !it.planId && !it.tasklistSource);
+    const active = items.filter(it => !it.completed && !!it.priority === priority);
+    const completed = items.filter(it => it.completed && !completionArchived(it) && !!it.wasPriorityBeforeCompleted === priority);
+    return insertCompletedAtOriginalSlots(active, completed, it => it.tasklistCompletedIndex);
+  }
+
+  function completedSourceItems(kind) {
+    return state.items.filter(it => it.completed && !completionArchived(it) && it.tasklistSource?.kind === kind);
+  }
+
+  function markTasklistCompleted(chip) {
+    chip.dataset.plannerInk = "green";
+    chip.classList.add("planner-completed");
+    chip.setAttribute("aria-description", "完了済み");
+    return chip;
+  }
+
+  function completedSourceChip(item, depth = 0, hasChildren = false) {
+    const chip = markTasklistCompleted(createTasklistRowChip(labelOf(item, "タスク"), depth, { hasChildren }));
+    chip.addEventListener("click", () => promptRegularTaskEdit(state.day, item));
+    return chip;
+  }
+
   // 最優先/今日中(その日限定・子を持たないフラットなタスク)1欄分。
   function appendTasklistFlatCluster(container, dateStr, items, { fallbackLabel }) {
     if (!items.length) return;
@@ -7623,12 +7785,18 @@
       // 全体でどの行も同じ列構成に揃えるため。
       const wrapper = createTasklistFamilyWrapper();
       wrapper.trayItem = item;
+      if (item.completed) wrapper.classList.remove("cal-unplanned-chip");
       const grid = buildTasklistTreeGrid(
         item,
         () => [],
         PLAN_CHILD_MAX_DEPTH,
         () => {
           const chip = createTasklistRowChip(labelOf(item, fallbackLabel), 0);
+          if (item.completed) {
+            markTasklistCompleted(chip);
+            chip.addEventListener("click", () => promptRegularTaskEdit(dateStr, item));
+            return chip;
+          }
           bindTasklistReorderChip(chip, wrapper, list, () => promptRegularTaskEdit(dateStr, item), () => {
             captureUndoSnapshot();
             const newOrder = Array.from(list.children)
@@ -7767,8 +7935,8 @@
   // するとopenTasklistPlanDetailでタスクページ上にモーダルを開き、
   // デイリーへ遷移せずその場で詳細を編集できるようにする。
   function buildTasklistPlanFamilyTree(plan, dateStr) {
-    const directChildCount = planChildrenOf(plan, null).length;
-    const getChildren = (task) => planChildrenOf(plan, task === plan ? null : task.id);
+    const getChildren = (task) => planChildrenOf(plan, task === plan ? null : task.id).filter(child => !child.done || !completionArchived(child));
+    const directChildCount = getChildren(plan).length;
     const getId = (task) => (task === plan ? TASKLIST_TREE_ROOT_ID : task.id);
 
     return buildTasklistTreeGrid(plan, getChildren, PLAN_CHILD_MAX_DEPTH, (task, depth) => {
@@ -7791,15 +7959,20 @@
   // その日1日ぶんの行(最優先→スケジュール内(子タスクを持つ予定、時刻順)
   // →今日中)を、渡されたcontainerへ直接積む。
   function appendTasklistDayRows(container, dateStr) {
-    const priorityTasks = itemsArrayForDate(dateStr).filter((it) => it.priority && !it.completed);
+    const priorityTasks = tasklistDayFlatItems(dateStr, true);
     appendTasklistFlatCluster(container, dateStr, priorityTasks, { fallbackLabel: "最優先タスク" });
 
     plansForDate(dateStr)
-      .filter((p) => p.children && p.children.length)
+      .filter(p => {
+        const item = itemsArrayForDate(dateStr).find(it => it.planId === p.id);
+        const hasVisibleChildren = planChildrenOf(p, null).some(child => !child.done || !completionArchived(child));
+        const completedGreen = item?.completed && !completionArchived(item) && plannerInkForPlan(p) === "green";
+        return hasVisibleChildren || completedGreen;
+      })
       .sort((a, b) => a.startMin - b.startMin)
       .forEach((plan) => container.appendChild(buildTasklistPlanFamilyTree(plan, dateStr)));
 
-    const todayTasks = itemsArrayForDate(dateStr).filter((it) => !it.planId && !it.priority && !it.completed);
+    const todayTasks = tasklistDayFlatItems(dateStr, false);
     appendTasklistFlatCluster(container, dateStr, todayTasks, { fallbackLabel: "今日中タスク" });
   }
 
@@ -7809,8 +7982,8 @@
   function buildTasklistThisWeekFamilyBlock(item, weekStart, listEl) {
     const wrapper = createTasklistFamilyWrapper();
     wrapper.trayItem = item;
-    const directChildCount = planChildrenOf(item, null).length;
-    const getChildren = (task) => planChildrenOf(item, task === item ? null : task.id);
+    const getChildren = (task) => planChildrenOf(item, task === item ? null : task.id).filter(child => !child.done || !completionArchived(child));
+    const directChildCount = getChildren(item).length;
     const getId = (task) => (task === item ? TASKLIST_TREE_ROOT_ID : task.id);
 
     const grid = buildTasklistTreeGrid(item, getChildren, PLAN_CHILD_MAX_DEPTH, (task, depth) => {
@@ -7838,10 +8011,19 @@
   // その週の今週中タスク一式(emptyOkの週(=今週)だけ、中身が空でもリスト
   // +＋ボタンを必ず出す)。
   function appendTasklistThisWeekCluster(container, weekStart, emptyOk) {
-    const items = itemsArrayForWeek(weekStart);
+    const completed = completedSourceItems("weekly").filter(it => it.tasklistSource.weekStart === weekStart);
+    const items = insertCompletedAtOriginalSlots(itemsArrayForWeek(weekStart), completed, it => it.tasklistSource.index);
     if (!items.length && !emptyOk) return;
     const list = createTasklistList();
-    items.forEach((item) => list.appendChild(buildTasklistThisWeekFamilyBlock(item, weekStart, list)));
+    items.forEach(item => {
+      if (completed.includes(item)) {
+        const wrapper = createTasklistFamilyWrapper();
+        wrapper.classList.remove("cal-unplanned-chip");
+        wrapper.appendChild(buildTasklistTreeGrid(item, () => [], PLAN_CHILD_MAX_DEPTH,
+          () => completedSourceChip(item), () => TASKLIST_TREE_ROOT_ID));
+        list.appendChild(wrapper);
+      } else list.appendChild(buildTasklistThisWeekFamilyBlock(item, weekStart, list));
+    });
     appendTasklistAddBtn(list, "今週中のタスクを追加", () => addThisWeekTask(weekStart));
     container.appendChild(list);
   }
@@ -7868,13 +8050,17 @@
 
   // いつかタスク1件ぶんの樹形図を、長押しドラッグでルートごと(子孫を
   // 引き連れたまま)並べ替え可能な1つの単位として作る。
-  function buildTasklistSomedayFamilyBlock(task, listEl) {
+  function buildTasklistSomedayFamilyBlock(task, listEl, displayedTasks, completedById) {
     const wrapper = createTasklistFamilyWrapper();
     wrapper.trayItem = task;
-    const isParent = isParentTask(task.id);
-    const getChildren = (t) => sortSomedayChildrenForTree(childrenOf(t.id));
+    if (completedById.has(task.id)) wrapper.classList.remove("cal-unplanned-chip");
+    const getChildren = t => displayedTasks.filter(child => child.parentId === t.id)
+      .sort((a, b) => Number(displayedTasks.some(t => t.parentId === b.id)) - Number(displayedTasks.some(t => t.parentId === a.id)));
+    const isParent = getChildren(task).length > 0;
 
     const grid = buildTasklistTreeGrid(task, getChildren, SOMEDAY_MAX_DEPTH, (t, depth) => {
+      const completed = completedById.get(t.id);
+      if (completed) return completedSourceChip(completed, depth, getChildren(t).length > 0);
       if (depth === 0) {
         const rootChip = createTasklistRowChip(t.label, 0, { hasChildren: isParent });
         if (isParent) {
@@ -7883,7 +8069,7 @@
           rootChip.style.background = lightenHex(base, SOMEDAY_FILL_LIGHTEN[0] || 0);
           rootChip.style.color = "#fff";
         }
-        const childCount = childrenOf(t.id).length;
+        const childCount = getChildren(t).length;
         if (childCount > 0) appendTasklistChildCountBadge(rootChip, childCount);
         bindTasklistReorderChip(rootChip, wrapper, listEl, () => handleSomedayChipTap(t, true), () => {
           captureUndoSnapshot();
@@ -7906,9 +8092,15 @@
   // いつかタスク一式。並び順全体の一番最後、常に(空でも)リスト+＋を出す
   // (他ページ同様、いつかへ新規追加する入り口は常にあるべきため)。
   function appendTasklistSomedayCluster(container) {
-    const tasks = topLevelSomeday();
+    const completed = completedSourceItems("someday");
+    const completedById = new Map(completed.map(it => [it.tasklistSource.task.id, it]));
+    const copies = completed.map(it => ({ ...it.tasklistSource.task, label: it.label }));
+    const ids = new Set([...someday, ...copies].map(t => t.id));
+    copies.forEach(t => { if (t.parentId && !ids.has(t.parentId)) t.parentId = null; });
+    const displayedTasks = insertCompletedAtOriginalSlots(someday, copies, t => completedById.get(t.id).tasklistSource.index);
+    const tasks = displayedTasks.filter(t => !t.parentId);
     const list = createTasklistList();
-    tasks.forEach((task) => list.appendChild(buildTasklistSomedayFamilyBlock(task, list)));
+    tasks.forEach(task => list.appendChild(buildTasklistSomedayFamilyBlock(task, list, displayedTasks, completedById)));
     appendTasklistAddBtn(list, "いつかを追加", addSomedayTask);
     container.appendChild(list);
   }
@@ -7927,7 +8119,58 @@
     Object.keys(thisWeekTasks).forEach((ws) => {
       if (ws >= currentWeekStart && thisWeekTasks[ws] && thisWeekTasks[ws].length) weekStarts.add(ws);
     });
+    completedSourceItems("weekly").forEach(it => {
+      if (it.tasklistSource.weekStart >= currentWeekStart) weekStarts.add(it.tasklistSource.weekStart);
+    });
     return Array.from(weekStarts).sort();
+  }
+
+  // A compact date-grouped history sits after all active task categories.
+  // It is intentionally read-only: historical entries cannot restart timers.
+  const tasklistArchiveOpenDates = new Map();
+  function appendTasklistCompletedArchive(container) {
+    const byDate = new Map();
+    state.completedTaskHistory.filter(entry => entry.date < state.day).forEach(entry => {
+      if (!byDate.has(entry.date)) byDate.set(entry.date, []);
+      byDate.get(entry.date).push(entry);
+    });
+    if (!byDate.size) return;
+    const archive = document.createElement("section");
+    archive.id = "tasklistCompletedArchive";
+    archive.className = "tasklist-completed-archive";
+    archive.setAttribute("aria-label", "完了済みタスク");
+    const heading = document.createElement("h2");
+    heading.textContent = "完了済み";
+    archive.appendChild(heading);
+    [...byDate.keys()].sort().reverse().forEach((date, index) => {
+      const group = document.createElement("details");
+      group.dataset.completedDate = date;
+      group.open = tasklistArchiveOpenDates.has(date) ? tasklistArchiveOpenDates.get(date) : index === 0;
+      group.addEventListener("toggle", () => {
+        tasklistArchiveOpenDates.set(date, group.open);
+        updateTasklistScrollbar();
+      });
+      const summary = document.createElement("summary");
+      summary.textContent = `${date.replaceAll("-", "/")}（${byDate.get(date).length}件）`;
+      group.appendChild(summary);
+      byDate.get(date).forEach(entry => {
+        const row = document.createElement("div");
+        row.className = "tasklist-archive-row planner-completed";
+        row.dataset.plannerInk = "green";
+        const label = document.createElement("span");
+        label.className = "tasklist-archive-label";
+        label.textContent = entry.label;
+        row.appendChild(label);
+        if (entry.parentLabel) {
+          const parent = document.createElement("small");
+          parent.textContent = entry.parentLabel;
+          row.appendChild(parent);
+        }
+        group.appendChild(row);
+      });
+      archive.appendChild(group);
+    });
+    container.appendChild(archive);
   }
 
   // タスクページ全体をこの順で組み立てる:
@@ -7950,10 +8193,13 @@
     });
 
     appendTasklistSomedayCluster(tasklistUnifiedList);
+    appendTasklistCompletedArchive(tasklistUnifiedList);
     // Add controls alone are not tasks. The same family-tree DOM is used
     // for every actual entry (including future dates and nested tasks).
     document.getElementById("tasklistEmptyPanel").hidden =
-      !!tasklistUnifiedList.querySelector(".tasklist-family-tree");
+      !!tasklistUnifiedList.querySelector(".tasklist-family-tree button.cal-unplanned-chip:not(.planner-completed):not(.cal-plan-child-chip-done)");
+    document.getElementById("tasklistEmptyTitle").textContent = tasklistUnifiedList.querySelector(".planner-completed, .cal-plan-child-chip-done")
+      ? "未完了のタスクがありません" : "表示するタスクがありません";
     updateTasklistScrollbar();
     // 追加/削除直後はまだレイアウトが確定しておらず、scrollHeightが1フレーム
     // 古い値のままのことがあるため、確定後にもう一度合わせ直す。
@@ -8096,6 +8342,8 @@
     persistItemsForWeek(weekStart);
     const logItem = freshItem(item.label);
     logItem.completed = true;
+    logItem.tasklistSource = { kind: "weekly", weekStart, index: idx, task: JSON.parse(JSON.stringify(item)) };
+    recordTasklistCompletion(logItem);
     ensureItemsArrayForDate(state.day).push(logItem);
     sortItemsByPlan(state.day);
     persistItemsForDate(state.day);
@@ -8169,6 +8417,8 @@
           if (!label) return;
           captureUndoSnapshot();
           child.label = label;
+          updateTasklistCompletionLabel(child);
+          if (child.tasklistCompletionId) saveState();
           persistItemsForWeek(weekStart);
           renderCalendar();
         });
@@ -8193,6 +8443,9 @@
       } else if (choice === "complete") {
         captureUndoSnapshot();
         child.done = !child.done;
+        if (child.done) recordTasklistCompletion(child, todayStr(), item.label);
+        else forgetTasklistCompletion(child);
+        saveState();
         persistItemsForWeek(weekStart);
         renderCalendar();
       } else if (choice === "delete") {
@@ -10887,6 +11140,8 @@
     return {
       scope: "schedule",
       items: JSON.parse(JSON.stringify(state.items)),
+      completedTaskHistory: JSON.parse(JSON.stringify(state.completedTaskHistory)),
+      thisWeekTasks: JSON.parse(JSON.stringify(thisWeekTasks)),
       drafts: JSON.parse(JSON.stringify(drafts)),
       plans: JSON.parse(JSON.stringify(plans)),
       someday: JSON.parse(JSON.stringify(someday)),
@@ -10918,6 +11173,9 @@
       return;
     }
     state.items = snap.items;
+    state.completedTaskHistory = snap.completedTaskHistory;
+    thisWeekTasks = snap.thisWeekTasks;
+    saveThisWeekTasks();
     drafts = snap.drafts;
     plans = snap.plans;
     someday = snap.someday;

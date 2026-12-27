@@ -5267,3 +5267,50 @@ body.account-gated #printArea {
 .calendar.task-trays-hidden :is(#calendarWeekGrid, #weeklyWeekGrid) .smart-plan-block.has-children .smart-plan-title {
   padding-right: 0;
 }
+
+/* Completed task history is part of the task page, after every active category. */
+.tasklist-completed-archive {
+  border-top: 1px solid var(--panel-line);
+  padding: 10px 8px 8px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tasklist-completed-archive h2 {
+  margin: 0;
+  font-size: .9rem;
+  color: var(--muted);
+}
+.tasklist-completed-archive details {
+  border: 1px solid var(--panel-line);
+  border-radius: 8px;
+  background: var(--card-bg);
+  overflow: hidden;
+}
+.tasklist-completed-archive summary {
+  padding: 10px 12px;
+  min-height: 44px;
+  box-sizing: border-box;
+  color: var(--ink);
+  cursor: pointer;
+  font-size: .8rem;
+}
+.tasklist-archive-row {
+  color: var(--planner-green);
+  border-top: 1px solid var(--panel-line);
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tasklist-archive-row small { color: var(--muted); font-size: .72rem; }
+.tasklist-archive-label,
+.tasklist-unified-list button.planner-completed[data-planner-ink="green"] .cal-unplanned-chip-label,
+.tasklist-unified-list button.cal-plan-child-chip-done .cal-unplanned-chip-label {
+  text-decoration-line: line-through;
+  text-decoration-style: double;
+  text-decoration-color: var(--planner-pencil);
+  text-decoration-thickness: .08em;
+}
+.tasklist-list .tasklist-family-block { min-width: 0; width: 100%; }

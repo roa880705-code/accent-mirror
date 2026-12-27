@@ -120,7 +120,8 @@ test('mobile tap/edit/add/complete/reload retain real tree structure', async()=>
     await chip(page,'新しい独立タスク').tap();
     await modal(page).waitFor();
     await page.locator('#somedayChoiceCompleteBtn').click();
-    await chip(page,'新しい独立タスク').waitFor({state:'detached'});
+    await chip(page,'新しい独立タスク').waitFor({state:'visible'});
+    assert.equal(await chip(page,'新しい独立タスク').evaluate(e=>e.classList.contains('planner-completed')),true);
     await page.reload();
     await chip(page,'ひ孫を変更').waitFor();
     const saved=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:someday:v1')));
@@ -1386,7 +1387,8 @@ test('paper completion fades appointments and keeps green task ink under graphit
       await check('weekly','#weeklyWeekGrid',false);
       await switchTab(page,'tasklist');
       await double(page.locator('#tasklistUnifiedList .cal-plan-child-chip-done .cal-unplanned-chip-label'));
-      await double(page.locator('#tasklistUnifiedList .planner-completed[data-planner-ink="green"] .cal-unplanned-chip-label'));
+      await double(chip(page,'完了green').locator('.cal-unplanned-chip-label'));
+      await double(chip(page,'完了した時間未定タスク').locator('.cal-unplanned-chip-label'));
       await switchTab(page,'task');
       await double(page.locator('#list .row-completed[data-planner-ink="green"] .row-input').first());
       const redRow=page.locator('#list .row-completed[data-planner-ink="red"]');
@@ -1420,6 +1422,104 @@ test('paper completion fades appointments and keeps green task ink under graphit
       assert.deepEqual(errors,[]);
     }finally{await context.close();}
   }
+});
+
+async function verifyTaskCompletionArchive(engine){
+  const {page,context,errors}=await open(390,844,true,'light',[],engine);
+  try{
+    await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
+    const {daily,weekly}=await todayInfo(page);
+    const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    const item=(label,priority=false,planId=null)=>({label,priority,planId,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false});
+    const labels=['最優先完了A','最優先完了B','今日中完了','予定内完了','予定の子完了','今週中完了','今週中の子完了','いつか完了','いつかの子完了'];
+    state.items=[item('最優先前',true),item(labels[0],true),item(labels[1],true),item('最優先後',true),item(labels[2]),item('今日中未完了'),item(labels[3],false,'green-done-plan'),item('予定の親',false,'green-parent')];
+    const plans=[{id:'green-done-plan',label:labels[3],plannerInk:'green',startMin:540,endMin:600},
+      {id:'green-parent',label:'予定の親',plannerInk:'green',startMin:600,endMin:660,children:[{id:'plan-child',label:labels[4],parentId:null,done:false}]}];
+    const weeklyTasks=[{label:labels[5]},{label:'今週中未完了'}, {label:'今週中の親',children:[{id:'week-child',label:labels[6],parentId:null,done:false},{id:'week-active-child',label:'今週中の子未完了',parentId:null,done:false}]}];
+    const someday=[{id:'s-done',label:labels[7],parentId:null},{id:'s-active',label:'いつか未完了',parentId:null},
+      {id:'s-parent',label:'いつかの親',parentId:null},{id:'s-child',label:labels[8],parentId:'s-parent'},{id:'s-active-child',label:'いつかの子未完了',parentId:'s-parent'}];
+    await context.addInitScript(({daily,weekly,state,plans,weeklyTasks,someday})=>{
+      if(localStorage.getItem('archive-fixture-initialized'))return;
+      localStorage.setItem('archive-fixture-initialized','1');
+      const prefix='todoStopwatch:profile:v1:guest:todoStopwatch:';
+      for(const [key,value] of Object.entries({'v6':state,'plans:v1':{[daily]:plans},'thisWeekTasks:v1':{[weekly]:weeklyTasks},'someday:v1':someday}))localStorage.setItem(prefix+key,JSON.stringify(value));
+      localStorage.setItem('todoStopwatch:dailyArrowPlans:v1','0');
+    },{daily,weekly,state,plans,weeklyTasks,someday});
+    await page.reload();
+    await chip(page,labels[0]).waitFor();
+    const activeList=page.locator('#tasklistUnifiedList');
+    const archived=page.locator('#tasklistCompletedArchive');
+    const read=()=>page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    const checkDouble=async(label)=>{
+      const c=chip(page,label);
+      await c.waitFor();
+      assert.equal(await c.locator('.cal-unplanned-chip-label').evaluate(e=>getComputedStyle(e).textDecorationStyle),'double',label);
+      assert.equal(await c.locator('.cal-unplanned-chip-label').evaluate(e=>getComputedStyle(e).textDecorationLine),'line-through',label);
+    };
+    const complete=async(label)=>{
+      await chip(page,label).tap();
+      await modal(page).waitFor();
+      await page.locator('#somedayChoiceCompleteBtn').tap();
+      await checkDouble(label);
+    };
+    const beforePriority=await activeList.locator('button.cal-unplanned-chip').evaluateAll(es=>es.slice(0,4).map(e=>e.getAttribute('aria-label')));
+    assert.deepEqual(beforePriority,['最優先前',labels[0],labels[1],'最優先後']);
+    await complete(labels[0]); await complete(labels[1]);
+    assert.deepEqual(await activeList.locator('button.cal-unplanned-chip').evaluateAll(es=>es.slice(0,4).map(e=>e.getAttribute('aria-label'))),beforePriority);
+    for(const label of [labels[2],labels[5],labels[6],labels[7],labels[8]])await complete(label);
+    // Undo the original-category completion, then complete it again; no duplicates.
+    await chip(page,labels[8]).tap(); await modal(page).waitFor();
+    assert.equal(await page.locator('#somedayChoiceCompleteBtn').textContent(),'完了を取り消す');
+    await page.locator('#somedayChoiceCompleteBtn').tap();
+    assert.equal(await chip(page,labels[8]).evaluate(e=>e.classList.contains('planner-completed')),false);
+    await complete(labels[8]);
+    await switchTab(page,'daily');
+    const grid=page.locator('#calendarWeekGrid');
+    await grid.locator('.cal-plan-block').filter({hasText:labels[3]}).tap();
+    await page.locator('#calendarDetail .cal-plan-complete').tap();
+    await switchTab(page,'tasklist');
+    await checkDouble(labels[3]);
+    await chip(page,labels[4]).tap();
+    await modal(page).waitFor();
+    await page.locator('#somedayChoiceCompleteBtn').tap();
+    await checkDouble(labels[4]);
+    assert.equal(await archived.count(),0);
+    assert.equal((await read()).completedTaskHistory.length,labels.length);
+    // Reload on the same day preserves all nine marked entries and source positions.
+    await page.reload();
+    await chip(page,labels[0]).waitFor();
+    for(const label of labels)await checkDouble(label);
+    // Freeze Date on tomorrow without fast-forwarding UI timers; the real
+    // existing 1-second rollover loop observes the date change.
+    const now=await page.evaluate(()=>Date.now());
+    const tomorrow=new Date(now+86400000);
+    await page.clock.setFixedTime(tomorrow);
+    await archived.waitFor({state:'visible'});
+    const found=await archived.locator('.tasklist-archive-label').allTextContents();
+    assert.deepEqual([...found].sort(),[...labels].sort());
+    assert.equal(await archived.locator('details').count(),1);
+    assert.equal(await archived.locator('details').getAttribute('data-completed-date'),daily);
+    assert.equal(await activeList.locator(':scope > :last-child').getAttribute('id'),'tasklistCompletedArchive');
+    for(const label of labels)assert.equal(await chip(page,label).count(),0,label);
+    for(const label of ['最優先前','最優先後','今日中未完了','今週中未完了','いつか未完了','今週中の子未完了','いつかの子未完了'])await chip(page,label).waitFor();
+    assert.equal(await archived.locator('.tasklist-archive-label').first().evaluate(e=>getComputedStyle(e).textDecorationStyle),'double');
+    const saved=await read();
+    assert.equal(saved.completedTaskHistory.length,labels.length);
+    assert.notEqual(saved.day,daily);
+    await page.reload();
+    await archived.waitFor();
+    assert.deepEqual((await archived.locator('.tasklist-archive-label').allTextContents()).sort(),[...labels].sort());
+    assert.equal((await read()).completedTaskHistory.length,labels.length);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+
+test('task page completion archive preserves source placement, undo and midnight rollover',async()=>{
+  await verifyTaskCompletionArchive(browser);
+});
+test('WebKit task page completion archive preserves source placement and midnight rollover',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();
+  try{await verifyTaskCompletionArchive(engine);}finally{await engine.close();}
 });
 
 test('paper timeline uses a clock-aligned half-hour grid and reversible local preference',async()=>{
