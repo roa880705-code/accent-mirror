@@ -1191,6 +1191,8 @@
       });
 
       node.classList.toggle("row-completed", !!item.completed);
+      const linkedPlan = item.planId && plansForDate(viewingDate).find((p) => p.id === item.planId);
+      node.dataset.plannerInk = linkedPlan ? plannerInkForPlan(linkedPlan) : "green";
 
       if (live) {
         toggleBtn.addEventListener("click", () => toggleExclusive(item));
@@ -4382,8 +4384,8 @@
       completeBtn.className = "btn btn-modal-cancel cal-plan-complete";
       completeBtn.textContent = item.completed ? "完了を取り消す" : "完了";
       completeBtn.addEventListener("click", () => {
-        // 完了にしてもplan自体はグリッドに残す(ブロックのタスク名に取り
-        // 消し線を引くだけ)ので、monthlyBtnと同じくパネルを作り直して
+        // 完了にしてもplan自体はグリッドに残るので、monthlyBtnと同じく
+        // パネルを作り直して
         // ボタンのラベル切り替えを反映する。
         toggleItemCompleted(dateStr, item);
         showPlanDetail(dateStr, plan);
@@ -6818,7 +6820,7 @@
   // 完了は削除と違い、記録として残す(その日のうちはログにチェック済みで
   // 表示され続け、次のロールオーバーで消える — rolloverIfNeeded参照)。
   // 最優先からは外れるが、スケジュール済み(planId)はそのまま — グリッド
-  // のブロックは残り、タスク名に取り消し線が引かれるだけ。既に完了済み
+  // のブロックは残り、インクに応じた完了表示になる。既に完了済み
   // なら逆に取り消して現役へ戻す。
   function toggleItemCompleted(dateStr, item) {
     captureUndoSnapshot();
@@ -6834,7 +6836,7 @@
     } else {
       stopIfRunning(item);
       // スケジュール済みのplanId/planはそのまま残す — グリッドのブロック
-      // 自体は消さず、タスク名に取り消し線を引くだけで完了を表す
+      // 自体は消さず、インクに応じた完了表示に切り替える
       // (renderCalendarのブロック描画側でcompletedを見て切り替える)。
       item.wasPriorityBeforeCompleted = item.priority;
       item.priority = false;
@@ -7102,6 +7104,7 @@
     chip.className = "cal-unplanned-chip";
     chip.style.cursor = "default";
     chip.dataset.thisweekNodeId = child.id;
+    chip.classList.toggle("cal-plan-child-chip-done", !!child.done);
     const kids = planChildrenOf(rootItem, child.id);
     if (kids.length) chip.classList.add("parent");
     const label = document.createElement("span");
@@ -7772,6 +7775,7 @@
       if (depth === 0) {
         const rootChip = createTasklistRowChip(labelOf(plan, "予定"), 0, { hasChildren: directChildCount > 0 });
         rootChip.dataset.plannerInk = plannerInkForPlan(plan);
+        rootChip.classList.toggle("planner-completed", !!itemsArrayForDate(dateStr).find(it => it.planId === plan.id)?.completed);
         if (directChildCount > 0) appendTasklistChildCountBadge(rootChip, directChildCount);
         rootChip.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -9973,6 +9977,9 @@
         const arrowSlots = useArrowPlans ? layoutArrowLabelSlots(plannedLayout, dayMinToPx, minToPx, CAL_DAYS === 1, !!smartCalendarTitles) : null;
         plannedLayout.forEach(({ seg, col, colCount }) => {
             const p = seg.ref;
+            const ink = plannerInkForPlan(p);
+            const linkedItem = itemsArrayForDate(dateStr).find((it) => it.planId === p.id);
+            const completed = !!linkedItem?.completed;
             const hasBuffer = (p.beforeBufferMin || 0) > 0 || (p.afterBufferMin || 0) > 0;
 
             // 前後に移動時間があるものは、Tの字を左に90度倒した形にする:
@@ -9991,7 +9998,8 @@
                 if (heightMin <= 0) return null;
                 const piece = document.createElement("div");
                 piece.className = `cal-plan-buffer-spine ${cls}`;
-                piece.dataset.plannerInk = plannerInkForPlan(p);
+                piece.dataset.plannerInk = ink;
+                piece.classList.toggle("planner-completed", completed);
                 piece.style.top = `${dayMinToPx(topMin)}px`;
                 piece.style.height = `${minToPx(heightMin)}px`;
                 piece.style.left = spineLeft;
@@ -10044,7 +10052,7 @@
 
             const block = document.createElement("div");
             block.className = "cal-plan-block";
-            block.dataset.plannerInk = plannerInkForPlan(p);
+            block.dataset.plannerInk = ink;
             block.classList.toggle("has-buffer", hasBuffer);
             block.style.top = `${dayMinToPx(p.startMin)}px`;
             block.style.height = `${minToPx(Math.max(1, p.endMin - p.startMin))}px`;
@@ -10068,7 +10076,10 @@
               block.setAttribute("aria-label", p.label);
               appendSmartPlanTitle(titleRow, smartCalendarTitles.get(p) || smartTitleParts(p.label));
             } else {
-              titleRow.appendChild(document.createTextNode(p.label));
+              const label = document.createElement("span");
+              label.className = "cal-plan-name";
+              label.textContent = p.label;
+              titleRow.appendChild(label);
             }
             const timeEl = document.createElement("span");
             timeEl.className = "cal-plan-time";
@@ -10104,8 +10115,7 @@
               childBadge.dataset.count = String(leafCount);
               labelHost.appendChild(childBadge);
             }
-            const linkedItem = itemsArrayForDate(dateStr).find((it) => it.planId === p.id);
-            block.classList.toggle("cal-plan-completed", !!(linkedItem && linkedItem.completed));
+            block.classList.toggle("cal-plan-completed", completed);
             block.addEventListener("pointerdown", (e) => startPlanDrag(e, block, dateStr, p));
 
             dayCol.appendChild(block);
@@ -10438,7 +10448,7 @@
       .filter(it => it.showOnMonthly)
       .map(it => {
         const plan = it.planId && plansForDate(dateStr).find(p => p.id === it.planId);
-        return { label: labelOf(it, ""), ink: plan ? plannerInkForPlan(plan) : "green" };
+        return { label: labelOf(it, ""), ink: plan ? plannerInkForPlan(plan) : "green", completed: !!it.completed };
       })
       .filter(event => event.label);
   }
@@ -10545,12 +10555,13 @@
       list.className = "mc-events";
       const maxEvents = maxEventsForCell(titleRowCount);
       const showCount = labels.length > maxEvents ? Math.max(0, maxEvents - 1) : labels.length;
-      labels.slice(0, showCount).forEach(({label, ink}) => {
+      labels.slice(0, showCount).forEach(({label, ink, completed}) => {
         const row = document.createElement("span");
         row.className = "mc-event";
         row.textContent = label;
         row.style.color = colorForLabel(label);
         row.dataset.plannerInk = ink;
+        row.classList.toggle("planner-completed", completed);
         list.appendChild(row);
       });
       if (showCount < labels.length) {

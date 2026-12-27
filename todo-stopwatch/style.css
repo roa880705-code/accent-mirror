@@ -4878,6 +4878,39 @@ body.account-gated #printArea {
   color: var(--planner-ink, var(--planner-green)) !important;
 }
 :root[data-planner-colors="paper"] .mc-event[data-planner-ink] { color: var(--planner-ink) !important; }
+/* Completed entries in paper-planner mode: appointments fade in their own
+   ink, while green tasks keep their ink and get two graphite strokes over
+   the name only. No strokes over the time, arrow, buffer or child-count badge. */
+:root[data-planner-colors="paper"] :is(.cal-plan-block.cal-plan-completed, .cal-plan-buffer-spine.planner-completed, .cal-unplanned-chip.planner-completed, .mc-event.planner-completed, .row.row-completed)[data-planner-ink]:not([data-planner-ink="green"]) {
+  opacity: 0.5;
+  text-decoration: none;
+}
+:root[data-planner-colors="paper"] .row.row-completed[data-planner-ink]:not([data-planner-ink="green"]) .row-input {
+  text-decoration: none;
+}
+:root[data-planner-colors="paper"] :is(.cal-plan-block.cal-plan-completed, .cal-unplanned-chip.planner-completed, .mc-event.planner-completed, .row.row-completed)[data-planner-ink="green"],
+:root[data-planner-colors="paper"] .cal-unplanned-chip.cal-plan-child-chip-done {
+  opacity: 1;
+  text-decoration: none;
+}
+:root[data-planner-colors="paper"] .row.row-completed[data-planner-ink="green"] .row-input {
+  color: var(--planner-green);
+}
+/* A completed green parent still reads as green ink: use a pale background
+   under the graphite strokes instead of the dark, filled parent chip. */
+:root[data-planner-colors="paper"] button.cal-unplanned-chip.parent.cal-plan-child-chip-done {
+  background: color-mix(in srgb, var(--planner-green) 8%, var(--card-bg)) !important;
+  color: var(--planner-green) !important;
+}
+:root[data-planner-colors="paper"] .cal-plan-block.cal-plan-completed[data-planner-ink="green"] :is(.cal-plan-name, .smart-plan-primary, .smart-plan-context, .smart-plan-detail, .smart-plan-ellipsis),
+:root[data-planner-colors="paper"] .cal-unplanned-chip:is(.cal-plan-child-chip-done, .planner-completed[data-planner-ink="green"]) .cal-unplanned-chip-label,
+:root[data-planner-colors="paper"] .mc-event.planner-completed[data-planner-ink="green"],
+:root[data-planner-colors="paper"] .row.row-completed[data-planner-ink="green"] .row-input {
+  text-decoration-line: line-through;
+  text-decoration-style: double;
+  text-decoration-color: var(--planner-pencil);
+  text-decoration-thickness: 0.08em;
+}
 :root:not([data-planner-colors="paper"]) .planner-ink-row { display: none; }
 .planner-ink-row select {
   min-height: 32px;

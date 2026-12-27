@@ -1321,6 +1321,101 @@ test('all daily and weekly task trays use green ink, including unscheduled rows'
   }
 });
 
+test('paper completion fades appointments and keeps green task ink under graphite double strokes',async()=>{
+  for(const scheme of ['light','dark']){
+    const {page,context,errors}=await open(390,844,true,scheme,[]);
+    try{
+      const {daily}=await todayInfo(page);
+      const inks=['pencil','red','blue','black','green'];
+      const plans=inks.map((ink,i)=>({id:'completion-'+ink,label:'完了'+ink,plannerInk:ink,startMin:480+90*i,endMin:540+90*i,
+        ...(ink==='red'?{beforeBufferMin:10,afterBufferMin:10}:{}),
+        ...(ink==='green'?{children:[{id:'done-child',parentId:null,label:'完了した子タスク',done:true}]}:{})}));
+      plans.push({id:'completion-active',label:'未完了タスク',plannerKind:'task',startMin:930,endMin:990});
+      await page.evaluate(({daily,plans})=>{
+        const state=JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6'));
+        state.items=plans.map((p,i)=>({label:p.label,elapsedMs:0,running:false,startedAt:null,planId:p.id,
+          showOnMonthly:i===1||i===4,priority:false,completed:i<5}));
+        state.items.push({label:'完了した時間未定タスク',elapsedMs:0,running:false,startedAt:null,planId:null,
+          showOnMonthly:false,priority:false,completed:true});
+        window.AppDataStorage.setItem('todoStopwatch:v6',JSON.stringify(state));
+        window.AppDataStorage.setItem('todoStopwatch:plans:v1',JSON.stringify({[daily]:plans}));
+        for(const k of ['dailyArrowPlans','weeklyArrowPlans','dailySmartPlanTitles','smartPlanTitles'])localStorage.setItem('todoStopwatch:'+k+':v1','0');
+      },{daily,plans});
+      await page.reload();
+      const graphite=scheme==='light'?'rgb(98, 98, 98)':'rgb(191, 192, 194)';
+      const green=scheme==='light'?'rgb(0, 119, 64)':'rgb(91, 220, 150)';
+      const decoration=loc=>loc.evaluate(e=>{const s=getComputedStyle(e);return {line:s.textDecorationLine,style:s.textDecorationStyle,stroke:s.textDecorationColor,color:s.color,opacity:s.opacity};});
+      const double=async loc=>{const d=await decoration(loc);assert.equal(d.line,'line-through');assert.equal(d.style,'double');assert.equal(d.stroke,graphite);assert.equal(d.color,green);};
+      const noLine=async loc=>assert.equal((await decoration(loc)).line,'none');
+      const check=async(tab,gridId,arrow)=>{
+        await switchTab(page,tab);
+        const grid=page.locator(gridId);
+        for(const ink of inks.slice(0,4)){
+          const plan=grid.locator('.cal-plan-completed[data-planner-ink="'+ink+'"]');
+          assert.equal(await plan.count(),1);
+          assert.equal((await decoration(plan)).opacity,'0.5');
+          await noLine(plan);
+          await noLine(plan.locator('.cal-plan-block-title'));
+        }
+        const done=grid.locator('.cal-plan-completed[data-planner-ink="green"]');
+        assert.equal((await decoration(done)).opacity,'1');
+        await noLine(done);
+        const label=done.locator(arrow?'.smart-plan-primary':'.cal-plan-name').first();
+        await double(label);
+        await noLine(done.locator('.cal-plan-time'));
+        const active=grid.locator('.cal-plan-block[data-planner-ink="green"]:not(.cal-plan-completed)');
+        assert.equal((await decoration(active)).opacity,'1');
+        await noLine(active.locator(arrow?'.smart-plan-primary':'.cal-plan-name').first());
+        if(arrow){
+          await noLine(done.locator('.plan-duration-arrow'));
+          // The appointment arrow and buffer are faded with their parent.
+          assert.equal(await grid.locator('.cal-plan-completed[data-planner-ink="red"] .plan-buffer-arrow').count(),1);
+        }else{
+          const buffers=grid.locator('.cal-plan-buffer-spine.planner-completed[data-planner-ink="red"]');
+          assert.equal(await buffers.count(),3);
+          assert((await buffers.evaluateAll(es=>es.map(e=>getComputedStyle(e).opacity))).every(v=>v==='0.5'));
+        }
+      };
+      await check('daily','#calendarWeekGrid',false);
+      await check('weekly','#weeklyWeekGrid',false);
+      await switchTab(page,'tasklist');
+      await double(page.locator('#tasklistUnifiedList .cal-plan-child-chip-done .cal-unplanned-chip-label'));
+      await double(page.locator('#tasklistUnifiedList .planner-completed[data-planner-ink="green"] .cal-unplanned-chip-label'));
+      await switchTab(page,'task');
+      await double(page.locator('#list .row-completed[data-planner-ink="green"] .row-input').first());
+      const redRow=page.locator('#list .row-completed[data-planner-ink="red"]');
+      assert.equal((await decoration(redRow)).opacity,'0.5');
+      await noLine(redRow.locator('.row-input'));
+      await switchTab(page,'monthly');
+      const cell=page.locator('#monthlyWeeks .monthly-cell[data-date="'+daily+'"]');
+      const greenEvent=cell.locator('.mc-event.planner-completed[data-planner-ink="green"]');
+      if(await greenEvent.count())await double(greenEvent);
+      const redEvent=cell.locator('.mc-event.planner-completed[data-planner-ink="red"]');
+      assert.equal((await decoration(redEvent)).opacity,'0.5');
+      await noLine(redEvent);
+      await page.evaluate(()=>{
+        for(const k of ['dailyArrowPlans','weeklyArrowPlans','dailySmartPlanTitles','smartPlanTitles'])localStorage.setItem('todoStopwatch:'+k+':v1','1');
+      });
+      await page.reload();
+      await check('daily','#calendarWeekGrid',true);
+      await check('weekly','#weeklyWeekGrid',true);
+      await switchTab(page,'daily');
+      const greenBlock=page.locator('#calendarWeekGrid .cal-plan-completed[data-planner-ink="green"]');
+      await greenBlock.locator('.plan-arrow-label').tap();
+      const complete=page.locator('#calendarDetail .cal-plan-complete');
+      assert.equal(await complete.textContent(),'完了を取り消す');
+      await complete.tap();
+      assert.equal(await greenBlock.count(),0);
+      const restored=page.locator('#calendarWeekGrid .cal-plan-block[title="完了green"]');
+      await noLine(restored.locator('.smart-plan-primary'));
+      assert.equal(await complete.textContent(),'完了');
+      await complete.tap();
+      await double(greenBlock.locator('.smart-plan-primary'));
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  }
+});
+
 test('paper timeline uses a clock-aligned half-hour grid and reversible local preference',async()=>{
   for(const scheme of ['light','dark']){
     const {page,context,errors}=await open(390,740,true,scheme,[]);
