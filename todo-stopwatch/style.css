@@ -5314,3 +5314,112 @@ body.account-gated #printArea {
   text-decoration-thickness: .08em;
 }
 .tasklist-list .tasklist-family-block { min-width: 0; width: 100%; }
+
+/* The task and time-log views now share one vertical scroll surface. */
+.tasklist-log-shortcut {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  padding-right: 7px;
+}
+.tasklist-log-shortcut button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: .78rem;
+  font-weight: 600;
+  min-height: 40px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.tasklist-log-section {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 8px 8px 0;
+  border-top: 1px solid var(--panel-line);
+  padding-top: 8px;
+  min-width: 0;
+}
+.tasklist-log-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tasklist-log-heading h2 { margin: 0; color: var(--muted); font-size: .9rem; }
+.tasklist-log-heading .task-page-header { padding: 0; gap: 6px; }
+.tasklist-log-heading .tab-round-btn { min-width: 44px; min-height: 44px; font-size: .72rem; }
+.tasklist-timer-details {
+  border: 1px solid var(--panel-line);
+  border-radius: 8px;
+  background: var(--card-bg);
+  min-width: 0;
+}
+.tasklist-timer-details > summary,
+.tasklist-completed-archive summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  cursor: pointer;
+  color: var(--ink);
+  font-size: .8rem;
+  list-style: none;
+}
+.tasklist-timer-details > summary::-webkit-details-marker,
+.tasklist-completed-archive summary::-webkit-details-marker { display: none; }
+.tasklist-timer-details > summary::before,
+.tasklist-completed-archive summary::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--muted);
+  border-top: 1.5px solid var(--muted);
+  transform: rotate(45deg);
+  margin-right: 3px;
+}
+.tasklist-timer-details[open] > summary::before,
+.tasklist-completed-archive details[open] summary::before { transform: rotate(135deg); }
+.tasklist-log-meta, .tasklist-timer-details summary .tasklist-log-duration {
+  margin-left: auto;
+}
+.tasklist-log-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px 9px;
+  color: var(--muted);
+  font-size: .72rem;
+}
+.tasklist-log-duration {
+  white-space: nowrap;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, "SF Mono", Consolas, monospace;
+  color: var(--muted);
+}
+.tasklist-timer-body { padding: 8px 8px 6px; border-top: 1px solid var(--panel-line); }
+.tasklist-timer-body .app-header { gap: 6px; }
+.tasklist-timer-body .total-panel { padding: 4px 6px; }
+.tasklist-timer-body .total-panel .caption { letter-spacing: 0; }
+.tasklist-timer-body .list-wrap { flex: none; overflow: visible; }
+.tasklist-timer-body .sidework-bar { flex-wrap: wrap; }
+.tasklist-completed-archive { border: 0; padding: 0; }
+.tasklist-log-row-main, .tasklist-work-log-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.tasklist-log-row-main > :first-child,
+.tasklist-work-log-row > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.tasklist-work-log-label {
+  padding: 8px 12px 3px;
+  border-top: 1px solid var(--panel-line);
+  color: var(--muted);
+  font-size: .72rem;
+}
+.tasklist-work-log-row { padding: 5px 12px 9px; font-size: .82rem; color: var(--ink); }

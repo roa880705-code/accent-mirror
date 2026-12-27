@@ -847,7 +847,8 @@
 
   function archiveDay(dayStr) {
     const snapshot = allTrackedEntries()
-      .map(({ item, fallback }) => ({ label: labelOf(item, fallback), elapsedMs: currentElapsed(item) }))
+      .map(({ item, fallback }) => ({ label: labelOf(item, fallback), elapsedMs: currentElapsed(item),
+        ...(item.completed && item.tasklistCompletionId ? { completionId: item.tasklistCompletionId } : {}) }))
       .filter((e) => e.elapsedMs > 0)
       .sort((a, b) => b.elapsedMs - a.elapsedMs);
     const totalMs = snapshot.reduce((s, e) => s + e.elapsedMs, 0);
@@ -960,8 +961,8 @@
       activePage === WEEKLY_PAGE ? weekAnchor === mondayOfWeek(state.day) : weekAnchor === state.day;
     const now = Date.now();
     closeRunningSegments(now);
-    archiveDay(state.day);
     archiveRolloverCompletions();
+    archiveDay(state.day);
     // Undo is local to the day: yesterday's snapshots must not replace today's
     // active items or newly archived completion records after midnight.
     for (const page of [MONTHLY_PAGE, WEEKLY_PAGE, DAILY_PAGE]) {
@@ -1353,7 +1354,7 @@
     // The user's explicit first-add tap leads directly to naming the row.
     if (first) rowEls[0]?.input.focus({preventScroll: true});
     requestAnimationFrame(() => {
-      listWrap.scrollTop = listWrap.scrollHeight;
+      if (activePage === TASKLIST_PAGE && tasklistTimerDetails.open) rowEls.at(-1)?.node.scrollIntoView({block: "nearest", inline: "nearest"});
     });
   }
 
@@ -8145,42 +8146,95 @@
     return Array.from(weekStarts).sort();
   }
 
-  // A compact date-grouped history sits after all active task categories.
-  // It is intentionally read-only: historical entries cannot restart timers.
+  // Completion records and the existing timer history share one date group.
+  // Join individual rows only by an explicit completion ID. Legacy history
+  // has no such ID, so even matching labels are displayed as separate records.
   const tasklistArchiveOpenDates = new Map();
-  function appendTasklistCompletedArchive(container) {
+  const tasklistArchiveHost = document.getElementById("tasklistArchiveHost");
+  const tasklistTimerDetails = document.getElementById("tasklistTimerDetails");
+  const tasklistLogSection = document.getElementById("tasklistLogSection");
+  const tasklistTimerLabel = document.getElementById("tasklistTimerLabel");
+  const tasklistTimerTotal = document.getElementById("tasklistTimerTotal");
+
+  function tasklistHistoryGroups(completions, workHistory, today) {
     const byDate = new Map();
-    state.completedTaskHistory.filter(entry => entry.date < state.day).forEach(entry => {
-      if (!byDate.has(entry.date)) byDate.set(entry.date, []);
-      byDate.get(entry.date).push(entry);
+    const get = date => {
+      if (!byDate.has(date)) byDate.set(date, { date, completed: [], work: [], totalMs: 0 });
+      return byDate.get(date);
+    };
+    completions.filter(entry => entry.date < today).forEach(entry => get(entry.date).completed.push(entry));
+    workHistory.filter(rec => rec.date <= today).forEach(rec => {
+      const group = get(rec.date);
+      group.work = Array.isArray(rec.items) ? rec.items : [];
+      group.totalMs = Number.isFinite(rec.totalMs) ? rec.totalMs : group.work.reduce((sum, item) => sum + (Number(item.elapsedMs) || 0), 0);
     });
-    if (!byDate.size) return;
+    return [...byDate.values()].sort((a, b) => b.date.localeCompare(a.date)).map(group => {
+      const remaining = group.work.slice();
+      const completed = group.completed.map(entry => {
+        const index = remaining.findIndex(item => item.completionId && item.completionId === entry.id);
+        const work = index >= 0 ? remaining.splice(index, 1)[0] : null;
+        return { ...entry, elapsedMs: work?.elapsedMs ?? null };
+      });
+      return { ...group, completed, work: remaining };
+    });
+  }
+
+  function appendTasklistCompletedArchive(container) {
+    // Preserve the actual disclosure state even if a toggle event has not yet fired.
+    container.querySelectorAll("details[data-completed-date]").forEach(group => {
+      tasklistArchiveOpenDates.set(group.dataset.completedDate, group.open);
+    });
+    const groups = tasklistHistoryGroups(state.completedTaskHistory, history, state.day);
+    container.replaceChildren();
+    if (!groups.length) return;
     const archive = document.createElement("section");
     archive.id = "tasklistCompletedArchive";
     archive.className = "tasklist-completed-archive";
-    archive.setAttribute("aria-label", "完了済みタスク");
-    const heading = document.createElement("h2");
-    heading.textContent = "完了済み";
-    archive.appendChild(heading);
-    [...byDate.keys()].sort().reverse().forEach((date, index) => {
+    archive.setAttribute("aria-label", "日付別の完了済みタスクと時間記録");
+    groups.forEach(({date, completed, work, totalMs}, index) => {
       const group = document.createElement("details");
       group.dataset.completedDate = date;
       group.open = tasklistArchiveOpenDates.has(date) ? tasklistArchiveOpenDates.get(date) : index === 0;
       group.addEventListener("toggle", () => {
+        if (!group.isConnected) return;
         tasklistArchiveOpenDates.set(date, group.open);
         updateTasklistScrollbar();
       });
       const summary = document.createElement("summary");
-      summary.textContent = `${date.replaceAll("-", "/")}（${byDate.get(date).length}件）`;
+      const dateLabel = document.createElement("span");
+      dateLabel.textContent = (date.slice(0, 4) !== state.day.slice(0, 4) ? date.slice(0, 4) + "/" : "") + formatDateLabel(date) + (date === state.day ? " 保存済み" : "");
+      const stats = document.createElement("span");
+      stats.className = "tasklist-log-meta";
+      if (completed.length) {
+        const count = document.createElement("span");
+        count.textContent = completed.length + "件完了";
+        stats.appendChild(count);
+      }
+      if (totalMs > 0) {
+        const total = document.createElement("span");
+        total.className = "tasklist-log-duration";
+        total.textContent = formatTime(totalMs);
+        stats.appendChild(total);
+      }
+      summary.append(dateLabel, stats);
       group.appendChild(summary);
-      byDate.get(date).forEach(entry => {
+      completed.forEach(entry => {
         const row = document.createElement("div");
         row.className = "tasklist-archive-row planner-completed";
         row.dataset.plannerInk = "green";
+        const main = document.createElement("div");
+        main.className = "tasklist-log-row-main";
         const label = document.createElement("span");
         label.className = "tasklist-archive-label";
         label.textContent = entry.label;
-        row.appendChild(label);
+        main.appendChild(label);
+        if (entry.elapsedMs !== null) {
+          const duration = document.createElement("span");
+          duration.className = "tasklist-log-duration";
+          duration.textContent = formatTime(entry.elapsedMs);
+          main.appendChild(duration);
+        }
+        row.appendChild(main);
         if (entry.parentLabel) {
           const parent = document.createElement("small");
           parent.textContent = entry.parentLabel;
@@ -8188,10 +8242,46 @@
         }
         group.appendChild(row);
       });
+      if (work.length) {
+        const label = document.createElement("div");
+        label.className = "tasklist-work-log-label";
+        label.textContent = "作業記録";
+        group.appendChild(label);
+        work.forEach(entry => {
+          const row = document.createElement("div");
+          row.className = "tasklist-work-log-row";
+          const name = document.createElement("span");
+          name.textContent = entry.label;
+          const duration = document.createElement("span");
+          duration.className = "tasklist-log-duration";
+          duration.textContent = formatTime(entry.elapsedMs);
+          row.append(name, duration);
+          group.appendChild(row);
+        });
+      }
       archive.appendChild(group);
     });
     container.appendChild(archive);
   }
+
+  function scrollTasklistLogIntoView() {
+    const offset = tasklistLogSection.getBoundingClientRect().top - tasklistScrollArea.getBoundingClientRect().top;
+    tasklistScrollArea.scrollTop += offset;
+  }
+
+  function openTasklistLog() {
+    if (activePage !== TASKLIST_PAGE) goToPage(TASKLIST_PAGE);
+    if (!isLive()) goToDate(state.day);
+    tasklistTimerDetails.open = true;
+    requestAnimationFrame(() => {
+      if (activePage === TASKLIST_PAGE && tasklistTimerDetails.open) scrollTasklistLogIntoView();
+    });
+  }
+  document.getElementById("tasklistLogJumpBtn").addEventListener("click", openTasklistLog);
+  tasklistTimerDetails.addEventListener("toggle", () => {
+    updateTasklistScrollbar();
+    if (activePage === TASKLIST_PAGE) rememberViewNavigation();
+  });
 
   // タスクページ全体をこの順で組み立てる:
   //   [今週、今日から残りの曜日まで、曜日ごとに最優先→スケジュール内→
@@ -8213,7 +8303,7 @@
     });
 
     appendTasklistSomedayCluster(tasklistUnifiedList);
-    appendTasklistCompletedArchive(tasklistUnifiedList);
+    appendTasklistCompletedArchive(tasklistArchiveHost);
     // Add controls alone are not tasks. The same family-tree DOM is used
     // for every actual entry (including future dates and nested tasks).
     document.getElementById("tasklistEmptyPanel").hidden =
@@ -9325,6 +9415,7 @@
       let targetTaskList = null;
       const listWrapRect = listWrap.getBoundingClientRect();
       if (
+        activePage === TASKLIST_PAGE && tasklistTimerDetails.open && listWrapRect.height > 0 &&
         e.clientX >= listWrapRect.left &&
         e.clientX <= listWrapRect.right &&
         e.clientY >= listWrapRect.top &&
@@ -11094,9 +11185,7 @@
   initMonthlyCalendar();
 
   // --- tabs / paging ---
-  // Page order: 0 設定, 1 タスク(縦一覧), 2 マンスリー, 3 ウィークリー,
-  // 4 デイリー, 5 ログ(タブ名は「ログ」、内部の命名は昔ながらの
-  // TASK_PAGE のまま)。
+  // Page order: 0 設定, 1 タスク（時間計測・ログを含む）, 2 月, 3 週, 4 日。
   // Switching PAGES (tabs) is tap-only: goToPage() slides pagesTrack via a
   // CSS transform instead of relying on native horizontal scrolling. Swiping
   // left/right instead advances the content WITHIN whichever page is active
@@ -11107,7 +11196,8 @@
   const MONTHLY_PAGE = 2;
   const WEEKLY_PAGE = 3;
   const DAILY_PAGE = 4;
-  const TASK_PAGE = 5;
+  const LEGACY_LOG_PAGE = 5;
+  let restoreLegacyLogPage = false;
   const pagesTrack = document.getElementById("pagesTrack");
   const tabBtns = Array.from(document.querySelectorAll(".tab-btn"));
   const monthlyUndoBadge = document.getElementById("monthlyUndoBadge");
@@ -11294,11 +11384,9 @@
     }
   }
 
-  // 日付・合計・全リセットはタスクタブでしか意味を持たないので、他のタブでは
-  // 隠して画面を広く使う。
+  // The original timer header now lives inside the task page disclosure.
   function updateHeaderForTab() {
-    const onTask = activePage === TASK_PAGE;
-    appHeaderEl.hidden = !onTask;
+    appHeaderEl.hidden = false;
     draftBadge.hidden = isLive();
   }
 
@@ -11315,12 +11403,6 @@
     // 他ページのcalendarDetail描画まで巻き込まないよう、ここで確実に閉じる。
     if (i !== TASKLIST_PAGE && planDetailTargetOverride === tasklistPlanDetailContent) {
       closeTasklistPlanDetail();
-    }
-    // ログは常に「開いたら今日」— 他のページから切り替えて入るたびに
-    // viewingDateを今日へ戻す(ページ内の日付ピッカーで別の日に移っても、
-    // 一度離れてまた開けばまた今日から)。
-    if (i === TASK_PAGE && activePage !== TASK_PAGE && !restoring) {
-      goToDate(state.day);
     }
     if (isCalendarPage(i)) {
       const firstWeeklyVisit = i === WEEKLY_PAGE && !weeklyEverShown;
@@ -11364,7 +11446,11 @@
     try {
       const raw = localStorage.getItem(LAST_PAGE_KEY);
       const i = raw === null ? NaN : Number(raw);
-      return Number.isInteger(i) && i >= SETTINGS_PAGE && i <= TASK_PAGE ? i : DAILY_PAGE;
+      if (i === LEGACY_LOG_PAGE) {
+        restoreLegacyLogPage = true;
+        return TASKLIST_PAGE;
+      }
+      return Number.isInteger(i) && i >= SETTINGS_PAGE && i <= DAILY_PAGE ? i : DAILY_PAGE;
     } catch {
       return DAILY_PAGE;
     }
@@ -11399,7 +11485,7 @@
         return value?.anchor === anchor && offset !== null ? { anchor, [field]: offset } : null;
       };
       const tasklist = validViewOffset(raw.scroll?.tasklist, 10_000_000);
-      return { daily, weekly, month, logDate, scroll: {
+      return { daily, weekly, month, logDate, logOpen: raw.logOpen === true, scroll: {
         daily: scroll("daily", daily, 1440, "minute"),
         weekly: scroll("weekly", weekly, 1440, "minute"),
         tasklist,
@@ -11420,9 +11506,11 @@
     weeklyWeekAnchor = saved?.weekly || mondayOfWeek(today);
     monthAnchor = saved?.month || firstOfMonthStr(today);
     weekAnchor = dailyWeekAnchor; // initial calendar pointers are daily
-    viewingDate = lastPage === TASK_PAGE ? (saved?.logDate || today) : today;
+    const showLog = lastPage === TASKLIST_PAGE && (restoreLegacyLogPage || saved?.logOpen === true);
+    tasklistTimerDetails.open = showLog;
+    viewingDate = showLog ? (saved?.logDate || today) : today;
     viewScroll = saved?.scroll || { daily: null, weekly: null, tasklist: null, log: null };
-    if (lastPage !== TASK_PAGE) viewScroll.log = null;
+    viewScroll.log = null; // The unified task page has a single scroll position.
     calendarAutoScrollPending = true;
     if (monthlyDisplayedMonth !== monthAnchor.slice(0, 7)) renderMonthlyGrid();
     viewMemoryReady = true;
@@ -11436,7 +11524,7 @@
       localStorage.setItem(VIEW_MEMORY_KEY, JSON.stringify({
         version: 1, day: viewMemoryDay,
         daily: dailyWeekAnchor, weekly: weeklyWeekAnchor, month: monthAnchor,
-        logDate: viewingDate, scroll: viewScroll,
+        logDate: viewingDate, logOpen: tasklistTimerDetails.open, scroll: viewScroll,
       }));
     } catch { /* optional convenience only */ }
   }
@@ -11468,7 +11556,6 @@
     if (activePage === DAILY_PAGE) rememberScroll("daily", dailyWeekBodyEl, dailyWeekAnchor);
     else if (activePage === WEEKLY_PAGE) rememberScroll("weekly", weeklyWeekBodyEl, weeklyWeekAnchor);
     else if (activePage === TASKLIST_PAGE) rememberScroll("tasklist", tasklistScrollArea, null);
-    else if (activePage === TASK_PAGE) rememberScroll("log", listWrap, viewingDate);
   }
 
   function scheduleViewScroll(key, el, top, anchor) {
@@ -11493,7 +11580,6 @@
       ["daily", DAILY_PAGE, dailyWeekBodyEl, () => dailyWeekAnchor],
       ["weekly", WEEKLY_PAGE, weeklyWeekBodyEl, () => weeklyWeekAnchor],
       ["tasklist", TASKLIST_PAGE, tasklistScrollArea, () => null],
-      ["log", TASK_PAGE, listWrap, () => viewingDate],
     ];
     entries.forEach(([key, page, el, anchor]) => {
       el.addEventListener("scroll", () => {
@@ -11505,9 +11591,7 @@
       }, { passive: true });
     });
     if (viewScroll.tasklist !== null) scheduleViewScroll("tasklist", tasklistScrollArea, viewScroll.tasklist, null);
-    if (lastPage === TASK_PAGE && viewScroll.log?.anchor === viewingDate) {
-      scheduleViewScroll("log", listWrap, viewScroll.log.top, viewingDate);
-    }
+    if (lastPage === TASKLIST_PAGE && restoreLegacyLogPage) requestAnimationFrame(scrollTasklistLogIntoView);
     function flushViewMemory() {
       captureActiveView();
       writeViewMemory();
@@ -11568,7 +11652,6 @@
     // delta: +1 = 次(未来)側, -1 = 前(過去)側
     if (activePage === MONTHLY_PAGE) shiftMonthlyMonth(delta);
     else if (isCalendarPage(activePage)) shiftCalendarWeek(delta);
-    else if (activePage === TASK_PAGE) goToDate(addDaysStr(viewingDate, delta));
   }
 
   let pageSwipeCtx = null;
@@ -11678,8 +11761,7 @@
         time.className = "active-timer-time";
         link.append(status, label, time);
         link.addEventListener("click", () => {
-          if (activePage !== TASK_PAGE) goToPage(TASK_PAGE);
-          else if (!isLive()) goToDate(state.day);
+          openTasklistLog();
         });
         const stop = document.createElement("button");
         stop.type = "button";
@@ -11747,6 +11829,8 @@
     choreInput.title = state.chore.running ? "実行中は変更できません" : "";
 
     totalTimeEl.textContent = formatTime(total);
+    tasklistTimerLabel.textContent = isLive() ? "今日の計測" : "時間計測・タスク編集";
+    tasklistTimerTotal.textContent = formatTime(total + choreElapsed);
     renderBreakdown();
     if (tickOnly) {
       tickCalendarLive();

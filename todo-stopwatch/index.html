@@ -22,7 +22,6 @@
     <button class="tab-btn tab-monthly" type="button">月<span class="tab-undo-badge" id="monthlyUndoBadge" hidden>↺</span><span class="tab-redo-badge" id="monthlyRedoBadge" role="button" tabindex="0" hidden>↷</span></button>
     <button class="tab-btn tab-weekly" type="button">週<span class="tab-undo-badge" id="weeklyUndoBadge" hidden>↺</span><span class="tab-redo-badge" id="weeklyRedoBadge" role="button" tabindex="0" hidden>↷</span></button>
     <button class="tab-btn tab-daily" type="button">日<span class="tab-undo-badge" id="dailyUndoBadge" hidden>↺</span><span class="tab-redo-badge" id="dailyRedoBadge" role="button" tabindex="0" hidden>↷</span></button>
-    <button class="tab-btn tab-task" type="button">ログ</button>
   </nav>
 
   <aside class="beginner-guide-intro" id="beginnerGuideIntro" hidden aria-label="はじめての使い方">
@@ -35,18 +34,6 @@
 
   <section id="activeTimerBar" class="active-timer-bar" aria-label="計測中のタスク" hidden></section>
 
-  <header class="app-header">
-    <div class="header-left">
-      <input type="date" id="dayPicker" class="day-picker" aria-label="日付">
-      <span id="draftBadge" class="draft-badge" hidden>下書き編集中</span>
-    </div>
-    <div class="header-right">
-      <div class="total-panel">
-        <span class="caption">合計</span>
-        <span class="value" id="totalTime">00:00:00</span>
-      </div>
-    </div>
-  </header>
 
   <div class="pages" id="pages">
     <div class="pages-track" id="pagesTrack">
@@ -167,7 +154,7 @@
               <input type="checkbox" id="showSomedayBoxDailyToggle">
               <span>デイリーに「いつか」欄を表示する</span>
             </label>
-            <p class="settings-section-note">非表示にしても、タスクページからはこれまで通り確認・移動できます。マンスリーの「いつか」欄はこの設定と関係なく常に表示されます(ログには「いつか」欄はありません)。</p>
+            <p class="settings-section-note">非表示にしても、タスクページからはこれまで通り確認・移動できます。マンスリーの「いつか」欄はこの設定と関係なく常に表示されます。</p>
           </details>
           <details class="settings-section">
             <summary class="settings-section-title">よくある質問</summary>
@@ -198,6 +185,7 @@
                スクロールしない) — 右側の#tasklistScrollbarをスクロールに巻き込まず
                常に同じ位置に重ねて表示するため。 -->
           <div class="tasklist-scroll-area" id="tasklistScrollArea">
+            <div class="tasklist-log-shortcut"><button type="button" id="tasklistLogJumpBtn">計測・ログ ↓</button></div>
             <section class="empty-start-panel tasklist-empty-panel" id="tasklistEmptyPanel" hidden aria-labelledby="tasklistEmptyTitle">
               <h2 id="tasklistEmptyTitle">表示するタスクがありません</h2>
               <p>まず今日やることを登録してみましょう。</p>
@@ -208,6 +196,54 @@
               <p class="empty-start-note">今週中・いつかのタスクは、下の追加ボタンから。</p>
             </section>
             <div class="tasklist-unified-list" id="tasklistUnifiedList"></div>
+            <section class="tasklist-log-section" id="tasklistLogSection" aria-labelledby="tasklistLogTitle">
+              <div class="tasklist-log-heading">
+                <h2 id="tasklistLogTitle">完了済み・ログ</h2>
+        <div class="task-page-header">
+          <button type="button" class="tab-round-btn tab-round-breakdown" id="openBreakdownBtn">内訳</button>
+          <button type="button" class="tab-round-btn tab-round-history" id="openHistoryBtn">履歴</button>
+        </div>
+              </div>
+              <details class="tasklist-timer-details" id="tasklistTimerDetails">
+                <summary><span id="tasklistTimerLabel">今日の計測</span><span id="tasklistTimerTotal" class="tasklist-log-duration">00:00:00</span></summary>
+                <div class="tasklist-timer-body">
+  <header class="app-header">
+    <div class="header-left">
+      <input type="date" id="dayPicker" class="day-picker" aria-label="タスク編集日">
+      <span id="draftBadge" class="draft-badge" hidden>下書き編集中</span>
+    </div>
+    <div class="header-right">
+      <div class="total-panel">
+        <span class="caption">今日の作業合計（予定外を除く）</span>
+        <span class="value" id="totalTime">00:00:00</span>
+      </div>
+    </div>
+  </header>
+        <div class="sidework-bar">
+          <div class="sidework-widget" id="sideworkWidget">
+            <input class="sidework-input" id="sideworkInput" type="text" maxlength="16">
+            <div class="sidework-circle-row">
+              <button id="deductPrevBtn" class="side-btn" type="button" title="割込の時間分を、進行中のタスクから差し引きます(どこにも保存しません)">差引だけ</button>
+              <button class="sidework-circle" id="sideworkCircle" type="button">
+                <span class="sidework-time" id="sideworkTime">00:00:00</span>
+              </button>
+              <button id="newTaskBtn" class="side-btn" type="button" title="割込の時間を、進行中のタスクから差し引いたうえで、名前をつけて新しいタスクとしてリストの先頭に追加します">保存</button>
+            </div>
+          </div>
+          <div class="sidework-widget" id="choreWidget">
+            <input class="sidework-input" id="choreInput" type="text" maxlength="16">
+            <button class="sidework-circle" id="choreCircle" type="button">
+              <span class="sidework-time" id="choreTime">00:00:00</span>
+            </button>
+          </div>
+        </div>
+        <div class="list-wrap">
+          <main id="list" class="list"></main>
+        </div>
+                </div>
+              </details>
+              <div id="tasklistArchiveHost"></div>
+            </section>
           </div>
           <div class="tasklist-scrollbar" id="tasklistScrollbar" hidden>
             <div class="tasklist-scrollbar-thumb" id="tasklistScrollbarThumb"></div>
@@ -433,33 +469,6 @@
           <div id="calendarDetail" class="calendar-detail" hidden></div>
         </div>
       </section>
-      <section class="page">
-        <div class="task-page-header">
-          <button type="button" class="tab-round-btn tab-round-breakdown" id="openBreakdownBtn">内訳</button>
-          <button type="button" class="tab-round-btn tab-round-history" id="openHistoryBtn">履歴</button>
-        </div>
-        <div class="sidework-bar">
-          <div class="sidework-widget" id="sideworkWidget">
-            <input class="sidework-input" id="sideworkInput" type="text" maxlength="16">
-            <div class="sidework-circle-row">
-              <button id="deductPrevBtn" class="side-btn" type="button" title="割込の時間分を、進行中のタスクから差し引きます(どこにも保存しません)">差引だけ</button>
-              <button class="sidework-circle" id="sideworkCircle" type="button">
-                <span class="sidework-time" id="sideworkTime">00:00:00</span>
-              </button>
-              <button id="newTaskBtn" class="side-btn" type="button" title="割込の時間を、進行中のタスクから差し引いたうえで、名前をつけて新しいタスクとしてリストの先頭に追加します">保存</button>
-            </div>
-          </div>
-          <div class="sidework-widget" id="choreWidget">
-            <input class="sidework-input" id="choreInput" type="text" maxlength="16">
-            <button class="sidework-circle" id="choreCircle" type="button">
-              <span class="sidework-time" id="choreTime">00:00:00</span>
-            </button>
-          </div>
-        </div>
-        <div class="list-wrap">
-          <main id="list" class="list"></main>
-        </div>
-      </section>
     </div>
   </div>
 </div>
@@ -477,7 +486,7 @@
         <ol class="beginner-guide-routine">
           <li><strong>朝</strong> 「日」で今日の予定を確認</li>
           <li><strong>作業中</strong> タスクを1つ選び、時間を計測</li>
-          <li><strong>夜</strong> 「ログ」で使った時間を振り返る</li>
+          <li><strong>夜</strong> 「タスク」の「完了済み・ログ」で使った時間を振り返る</li>
         </ol>
         <p class="beginner-guide-tip">ログインせずに試せます。複数端末で使うなら、大切なデータの入力前に「設定」→「アカウント」でGoogleログインしましょう。</p>
         <div class="beginner-guide-calendar-demo" aria-label="月、週、日の画面">
@@ -516,7 +525,7 @@
         <p class="beginner-guide-tip">まずは、最優先のタスクに30分など、取り組む時間を1つだけ確保してみましょう。</p>
       </section>
       <section data-guide-step="取り組んだ時間を記録する" hidden>
-        <p>「ログ」の「＋ タスクの追加」からタスクを作り、「開始」「停止」で実際に取り組んだ時間を記録できます。</p>
+        <p>「タスク」の「計測・ログ」から「＋ タスクの追加」でタスクを作り、「開始」「停止」で実際に取り組んだ時間を記録できます。</p>
         <div class="beginner-guide-demo beginner-guide-timer-demo">
           <p class="beginner-guide-note">練習用タイマー（実際の記録には残りません）</p>
           <div class="beginner-guide-log-demo" aria-label="練習用の計測画面">

@@ -13,7 +13,7 @@ function makeScrollEl(top=0,max=1000) {
     addEventListener(type,fn){this.events[type]=fn;}};
 }
 function fixture(overrides={}) {
-  return { version:1,day:TODAY,daily:'2026-12-26',weekly:'2027-01-04',month:'2027-02-01',logDate:'2026-12-21',
+  return { version:1,day:TODAY,daily:'2026-12-26',weekly:'2027-01-04',month:'2027-02-01',logDate:'2026-12-21',logOpen:true,
     scroll:{daily:{anchor:'2026-12-26',minute:600},weekly:{anchor:'2027-01-04',minute:900},tasklist:350,log:{anchor:'2026-12-21',top:240}}, ...overrides};
 }
 function harness({raw=JSON.stringify(fixture()),today=TODAY,throwStorage=false}={}) {
@@ -22,7 +22,8 @@ function harness({raw=JSON.stringify(fixture()),today=TODAY,throwStorage=false}=
   let counter=0;
   const sandbox={
     todayStr:()=>today,pad2:n=>String(n).padStart(2,'0'),VIEW_MEMORY_KEY:KEY,LAST_PAGE_KEY:'todoStopwatch:lastPage:v1',
-    SETTINGS_PAGE:0,TASKLIST_PAGE:1,MONTHLY_PAGE:2,WEEKLY_PAGE:3,DAILY_PAGE:4,TASK_PAGE:5,activePage:0,
+    SETTINGS_PAGE:0,TASKLIST_PAGE:1,MONTHLY_PAGE:2,WEEKLY_PAGE:3,DAILY_PAGE:4,LEGACY_LOG_PAGE:5,restoreLegacyLogPage:false,activePage:0,
+    tasklistTimerDetails:{open:false},scrollTasklistLogIntoView:()=>calls.push("log-scroll"),
     viewMemoryReady:false,viewMemoryDay:null,viewScroll:{daily:null,weekly:null,tasklist:null,log:null},viewSaveTimer:null,pendingViewScrolls:new Map(),
     dailyWeekAnchor:today,weeklyWeekAnchor:today,weekAnchor:today,monthAnchor:today,viewingDate:today,monthlyDisplayedMonth:today.slice(0,7),
     calendarAutoScrollPending:false, CAL_DAYS:1, calendarHourRange:{startMin:0,endMin:1440},CAL_HOUR_H:40,
@@ -46,18 +47,19 @@ function harness({raw=JSON.stringify(fixture()),today=TODAY,throwStorage=false}=
     flushFrames(){while(frames.length)frames.shift()();},stored:()=>JSON.parse(rows.get(KEY))};
 }
 test('same-day boot restores independent calendar dates and the log date when reopening the log',()=>{
-  const h=harness();h.sandbox.restoreViewMemoryForBoot(5);
+  const h=harness();h.sandbox.restoreViewMemoryForBoot(1);
   assert.equal(h.sandbox.dailyWeekAnchor,'2026-12-26');
   assert.equal(h.sandbox.weekAnchor,'2026-12-26');
   assert.equal(h.sandbox.weeklyWeekAnchor,'2027-01-04');
   assert.equal(h.sandbox.monthAnchor,'2027-02-01');
   assert.equal(h.sandbox.viewingDate,'2026-12-21');
-  assert.deepEqual(h.plain(h.sandbox.viewScroll),fixture().scroll);
+  assert.deepEqual(h.plain(h.sandbox.viewScroll),{...fixture().scroll,log:null});
+  assert.equal(h.sandbox.tasklistTimerDetails.open,true);
   assert.deepEqual(h.calls,['month']);
 });
 test('a fresh launch on a new date resets date, week, month, log and offsets to today',()=>{
   const h=harness({today:'2027-01-01'});
-  h.sandbox.restoreViewMemoryForBoot(5);
+  h.sandbox.restoreViewMemoryForBoot(1);
   assert.equal(h.sandbox.dailyWeekAnchor,'2027-01-01');
   assert.equal(h.sandbox.weeklyWeekAnchor,'2026-12-28');
   assert.equal(h.sandbox.monthAnchor,'2027-01-01');
@@ -67,7 +69,7 @@ test('a fresh launch on a new date resets date, week, month, log and offsets to 
 test('invalid dates/offsets and corrupted storage fall back safely without throwing',()=>{
   const h=harness({raw:JSON.stringify(fixture({daily:'2026-02-31',weekly:'oops',month:'2026-13-01',
     scroll:{daily:{anchor:'2026-12-24',minute:'600'},weekly:{anchor:'2026-12-21',minute:Infinity},tasklist:-3,log:{anchor:'wrong',top:10}}}))});
-  h.sandbox.restoreViewMemoryForBoot(5);
+  h.sandbox.restoreViewMemoryForBoot(1);
   assert.equal(h.sandbox.dailyWeekAnchor,TODAY);
   assert.equal(h.sandbox.weeklyWeekAnchor,'2026-12-21');
   assert.equal(h.sandbox.monthAnchor,'2026-12-01');
@@ -125,20 +127,20 @@ test('pagehide before first restoration frame does not overwrite the previously 
   h.windowEvents.pagehide();
   assert.equal(h.stored().scroll.daily.minute,600);
 });
-test('only active visible tab scroll is recorded; list scroll restores after layout',()=>{
-  const h=harness();const s=h.sandbox;s.restoreViewMemoryForBoot(5);s.activePage=5;
-  s.setupViewMemoryEvents(5);h.flushFrames();
-  assert.equal(s.listWrap.scrollTop,240);
+test('only active visible tab scroll is recorded; unified task and log scroll restores after layout',()=>{
+  const h=harness();const s=h.sandbox;s.restoreViewMemoryForBoot(1);s.activePage=1;
+  s.setupViewMemoryEvents(1);h.flushFrames();
+  assert.equal(s.listWrap.scrollTop,0);
   assert.equal(s.tasklistScrollArea.scrollTop,350);
   s.dailyWeekBodyEl.scrollTop=100;s.dailyWeekBodyEl.events.scroll();
   assert.equal(s.viewScroll.daily.minute,600);
-  s.listWrap.scrollTop=260;s.listWrap.events.scroll();
-  assert.equal(s.viewScroll.log.top,260);
+  s.tasklistScrollArea.scrollTop=260;s.tasklistScrollArea.events.scroll();
+  assert.equal(s.viewScroll.tasklist,260);
   assert.equal(h.timers.size,1);
-  s.document.visibilityState='hidden';s.listWrap.scrollTop=280;s.listWrap.events.scroll();
-  assert.equal(s.viewScroll.log.top,260);
+  s.document.visibilityState='hidden';s.tasklistScrollArea.scrollTop=280;s.tasklistScrollArea.events.scroll();
+  assert.equal(s.viewScroll.tasklist,260);
   h.docEvents.visibilitychange();
-  assert.equal(h.stored().scroll.log.top,280);
+  assert.equal(h.stored().scroll.tasklist,280);
   assert.equal(h.timers.size,0);
 });
 test('day/week navigation updates the correct persistent anchor before leaving for a different tab',()=>{
@@ -161,20 +163,50 @@ test('jumping to a date updates an already-open daily screen and persists it',()
   assert.ok(h.calls.includes('calendar'));
 });
 
-test('reopening log preserves its saved date, ordinary navigation to log still starts at today',()=>{
+test('legacy log page migrates to task page and restores its date without leaking view data into sync',()=>{
+  const h=harness();
+  h.rows.set('todoStopwatch:lastPage:v1','5');
+  assert.equal(h.sandbox.loadLastPage(),1);
+  assert.equal(h.sandbox.restoreLegacyLogPage,true);
+  h.sandbox.restoreViewMemoryForBoot(1);
+  assert.equal(h.sandbox.tasklistTimerDetails.open,true);
+  assert.equal(h.sandbox.viewingDate,'2026-12-21');
+  h.sandbox.setupViewMemoryEvents(1);h.flushFrames();
+  assert(h.calls.includes('log-scroll'));
+});
+test('reopening the unified task page does not reset its selected timer date on tab navigation',()=>{
   const calls=[];
-  const sandbox={SETTINGS_PAGE:0,TASKLIST_PAGE:1,MONTHLY_PAGE:2,WEEKLY_PAGE:3,DAILY_PAGE:4,TASK_PAGE:5,
+  const sandbox={SETTINGS_PAGE:0,TASKLIST_PAGE:1,MONTHLY_PAGE:2,WEEKLY_PAGE:3,DAILY_PAGE:4,
     activePage:0,selectedPlanId:null,planDetailTargetOverride:null,tasklistPlanDetailContent:{},
     state:{day:TODAY},isCalendarPage:i=>i===3||i===4,goToDate:date=>calls.push(date),
-    tabBtns:Array.from({length:6},()=>({classList:{toggle(){}},setAttribute(k,v){this[k]=v}})),updateHeaderForTab(){},updateUndoBadges(){},
-    pagesTrack:{style:{},children:Array.from({length:6},()=>({inert:false}))},LAST_PAGE_KEY:'last',localStorage:{setItem(){}},captureActiveView(){},
+    tabBtns:Array.from({length:5},()=>({classList:{toggle(){}},setAttribute(k,v){this[k]=v}})),updateHeaderForTab(){},updateUndoBadges(){},
+    pagesTrack:{style:{},children:Array.from({length:5},()=>({inert:false}))},LAST_PAGE_KEY:'last',localStorage:{setItem(){}},captureActiveView(){},
     rememberViewNavigation(){},closeCalendarMenus(){}};
   vm.runInNewContext(section('  let weeklyEverShown = false;', '  function loadLastPage()'),sandbox);
-  sandbox.goToPage(5,true);
+  sandbox.goToPage(1,true);
   assert.deepEqual(calls,[]);
-  assert.deepEqual(sandbox.pagesTrack.children.map(p=>p.inert),[true,true,true,true,true,false]);
-  assert.equal(sandbox.tabBtns[5]["aria-current"],"page");
+  assert.deepEqual(sandbox.pagesTrack.children.map(p=>p.inert),[true,false,true,true,true]);
+  assert.equal(sandbox.tabBtns[1]["aria-current"],"page");
   sandbox.goToPage(2);
-  sandbox.goToPage(5);
-  assert.deepEqual(calls,[TODAY]);
+  sandbox.goToPage(1);
+  assert.deepEqual(calls,[]);
+});
+
+test('unified log groups history by date without inferring completion from same-name legacy records',()=>{
+  const sandbox={};
+  vm.runInNewContext(section('  function tasklistHistoryGroups(', '  function appendTasklistCompletedArchive('),sandbox);
+  const result=JSON.parse(JSON.stringify(sandbox.tasklistHistoryGroups([
+    {id:'a',date:'2026-12-23',label:'unique'},
+    {id:'b',date:'2026-12-23',label:'same name'},
+    {id:'c',date:'2026-12-24',label:'today'}
+  ],[
+    {date:'2026-12-23',totalMs:15,items:[{label:'unique',elapsedMs:10,completionId:'a'},{label:'same name',elapsedMs:5}]},
+    {date:'2026-12-22',totalMs:40,items:[{label:'work only',elapsedMs:40}]}
+  ],TODAY)));
+  assert.deepEqual(result.map(g=>g.date),['2026-12-23','2026-12-22']);
+  assert.deepEqual(result[0].completed.map(x=>x.elapsedMs),[10,null]);
+  assert.deepEqual(result[0].work,[{label:'same name',elapsedMs:5}]);
+  assert.equal(result[0].totalMs,15);
+  assert.equal(result[1].completed.length,0);
+  assert.equal(result[1].work.length,1);
 });

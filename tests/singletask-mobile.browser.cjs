@@ -152,11 +152,11 @@ test('desktop four-column layout preserved, keyboard edit and resize work',async
   }finally{await context.close();}
 });
 
-test('all six tabs open on small screens (light and dark)', async()=>{
+test('all five tabs open on small screens (light and dark)', async()=>{
   for(const color of ['light','dark']){
     const {page,context,errors}=await open(390,844,true,color);
     try{
-      for(const klass of ['settings','tasklist','monthly','weekly','daily','task']){
+      for(const klass of ['settings','tasklist','monthly','weekly','daily']){
         await page.locator('.tab-'+klass).tap();
         assert.equal(await page.locator('.tab-'+klass).evaluate(el=>el.classList.contains('active')),true);
       }
@@ -188,6 +188,8 @@ test('a single parent on month/week/day can close its expanded children by tappi
 });
 
 async function switchTab(page, tab, touch=true) {
+  const timer=tab==='task';
+  if(timer)tab='tasklist';
   const button=page.locator('.tab-'+tab);
   if(touch) await button.tap(); else await button.click();
   await page.waitForFunction(() => {
@@ -195,6 +197,11 @@ async function switchTab(page, tab, touch=true) {
     const v = document.getElementById('pages').getBoundingClientRect();
     return Math.abs(p.left-v.left)<1 && Math.abs(p.width-v.width)<1;
   });
+  if(timer){
+    const jump=page.locator('#tasklistLogJumpBtn');
+    if(touch)await jump.tap();else await jump.click();
+    await page.locator('#tasklistTimerDetails[open] summary').waitFor();
+  }
 }
 const readView = page => page.evaluate(()=>JSON.parse(localStorage.getItem('todoStopwatch:viewMemory:v1')));
 const todayInfo = page => page.evaluate(()=>{
@@ -285,7 +292,7 @@ test('running timer strip tracks independent regular and interruption timers, su
     assert.equal(saved.sidework.running,true);
     assert(saved.segments.some(s=>s.label==='資料を作る'));
     await bar.getByRole('button',{name:'割込の計測中のログを開く'}).tap();
-    await page.locator('.tab-task.active').waitFor();
+    await page.locator('.tab-tasklist.active').waitFor();
     // A live timer can be stopped while viewing a historical date; no draft timer changes.
     const date=await todayInfo(page);
     const past=await page.evaluate(()=>{const d=new Date();d.setDate(d.getDate()-1);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')});
@@ -1526,7 +1533,7 @@ async function verifyTaskCompletionArchive(engine){
     assert.deepEqual([...found].sort(),[...labels].sort());
     assert.equal(await archived.locator('details').count(),1);
     assert.equal(await archived.locator('details').getAttribute('data-completed-date'),daily);
-    assert.equal(await activeList.locator(':scope > :last-child').getAttribute('id'),'tasklistCompletedArchive');
+    assert.equal(await archived.evaluate(e=>e.closest('#tasklistLogSection').previousElementSibling.id),'tasklistUnifiedList');
     for(const label of labels)assert.equal(await chip(page,label).count(),0,label);
     for(const label of ['最優先前','最優先後','今日中未完了','今週中未完了','いつか未完了','今週中の子未完了','いつかの子未完了'])await chip(page,label).waitFor();
     assert.equal(await archived.locator('.tasklist-archive-label').first().evaluate(e=>getComputedStyle(e).textDecorationStyle),'double');
@@ -1547,6 +1554,95 @@ test('task page completion archive preserves source placement, undo and midnight
 test('WebKit task page completion archive preserves source placement and midnight rollover',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();
   try{await verifyTaskCompletionArchive(engine);}finally{await engine.close();}
+});
+
+async function verifyUnifiedTaskLog(engine){
+  const {page,context,errors}=await open(390,740,true,'light',[],engine);
+  try{
+    await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
+    const {daily}=await todayInfo(page);
+    const day=offset=>{const d=new Date(daily+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+offset);return d.toISOString().slice(0,10);};
+    const yesterday=day(-1),older=day(-2);
+    const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    state.items=[
+      {label:'今日の作業',priority:false,planId:null,elapsedMs:3000,running:false,startedAt:null,completed:false,showOnMonthly:false},
+      {label:'今日の完了',priority:false,planId:null,elapsedMs:60000,running:false,startedAt:null,completed:true,tasklistCompletionId:'today-done',tasklistCompletedOn:daily,showOnMonthly:false}
+    ];
+    state.completedTaskHistory=[
+      {id:'done',date:yesterday,label:'完了した作業'},
+      {id:'legacy',date:yesterday,label:'同名の旧記録'},
+      {id:'today-done',date:daily,label:'今日の完了'}
+    ];
+    const history=[
+      {date:yesterday,totalMs:900000,items:[
+        {label:'完了した作業',elapsedMs:600000,completionId:'done'},
+        {label:'未完了の作業時間',elapsedMs:240000},
+        {label:'同名の旧記録',elapsedMs:60000}
+      ],segments:[]},
+      {date:older,totalMs:120000,items:[{label:'計測だけの過去記録',elapsedMs:120000}],segments:[]}
+    ];
+    await context.addInitScript(({state,history})=>{
+      if(localStorage.getItem('merged-log-fixture'))return;
+      localStorage.setItem('merged-log-fixture','1');
+      const prefix='todoStopwatch:profile:v1:guest:todoStopwatch:';
+      localStorage.setItem(prefix+'v6',JSON.stringify(state));
+      localStorage.setItem(prefix+'history:v1',JSON.stringify(history));
+      localStorage.setItem('todoStopwatch:lastPage:v1','5'); // previous release's log page
+    },{state,history});
+    await page.reload();
+    await page.locator('.tab-tasklist.active').waitFor();
+    assert.equal(await page.locator('.tab-btn').count(),5);
+    assert.equal(await page.locator('#pagesTrack > .page').count(),5);
+    assert.equal(await page.locator('#tasklistTimerDetails').evaluate(e=>e.open),true);
+    assert.equal(await page.evaluate(()=>localStorage.getItem('todoStopwatch:lastPage:v1')),'1');
+    const archive=page.locator('#tasklistCompletedArchive');
+    await archive.waitFor();
+    assert.equal(await archive.locator('details').count(),2);
+    const group=archive.locator('details[data-completed-date="'+yesterday+'"]');
+    assert.equal(await group.locator('summary .tasklist-log-duration').textContent(),'00:15:00');
+    assert.match(await group.locator('summary').textContent(),/2件完了/);
+    assert.equal(await group.locator('.tasklist-archive-row').count(),2);
+    assert.equal(await group.locator('.tasklist-archive-row').filter({hasText:'完了した作業'}).locator('.tasklist-log-duration').textContent(),'00:10:00');
+    assert.equal(await group.locator('.tasklist-work-log-row').count(),2);
+    assert.equal(await group.locator('.tasklist-work-log-row').filter({hasText:'未完了の作業時間'}).evaluate(e=>getComputedStyle(e).textDecorationLine),'none');
+    // An old label-only record must not silently be assigned to a completion.
+    assert.equal(await group.locator('.tasklist-archive-row').filter({hasText:'同名の旧記録'}).locator('.tasklist-log-duration').count(),0);
+    assert.equal(await group.locator('.tasklist-work-log-row').filter({hasText:'同名の旧記録'}).count(),1);
+    const previous=archive.locator('details[data-completed-date="'+older+'"]');
+    assert.equal(await previous.evaluate(e=>e.open),false);
+    await previous.locator('summary').tap();
+    await previous.getByText('計測だけの過去記録').waitFor();
+    await chip(page,'今日の完了').waitFor();
+    assert.equal(await chip(page,'今日の完了').locator('.cal-unplanned-chip-label').evaluate(e=>getComputedStyle(e).textDecorationStyle),'double');
+    assert.equal(await archive.locator('details[data-completed-date="'+daily+'"]').count(),0);
+    await switchTab(page,'task');
+    await page.locator('#openHistoryBtn').tap();
+    await page.locator('#historyModal').waitFor();
+    await page.locator('#historyModalClose').tap();
+    // The whole view is still one vertical scroller, not two nested lists.
+    assert.equal(await page.locator('.list-wrap').evaluate(e=>getComputedStyle(e).overflowY),'visible');
+    await page.locator('#tasklistTimerDetails > summary').tap();
+    await page.locator('#tasklistTimerDetails:not([open])').waitFor();
+    await page.locator('#tasklistLogJumpBtn').tap();
+    await page.locator('#tasklistTimerDetails[open]').waitFor();
+    await page.locator('#list .row-input').first().waitFor();
+    // A day rollover merges newly archived timer time with the exact completed task.
+    await page.clock.setFixedTime(new Date((await page.evaluate(()=>Date.now()))+86400000));
+    const newDay=archive.locator('details[data-completed-date="'+daily+'"]');
+    await newDay.waitFor();
+    assert.equal(await newDay.locator('.tasklist-archive-row').filter({hasText:'今日の完了'}).locator('.tasklist-log-duration').textContent(),'00:01:00');
+    assert.equal(await newDay.locator('.tasklist-work-log-row').filter({hasText:'今日の作業'}).count(),1);
+    assert.equal(await chip(page,'今日の作業').count(),1);
+    assert.equal(await chip(page,'今日の完了').count(),0);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+test('unified task log merges dates and exact completion IDs, migrates the old tab and retains timer controls',async()=>{
+  await verifyUnifiedTaskLog(browser);
+});
+test('WebKit unified task log merges dates and preserves old records',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();
+  try{await verifyUnifiedTaskLog(engine);}finally{await engine.close();}
 });
 
 test('paper timeline uses a clock-aligned half-hour grid and reversible local preference',async()=>{
