@@ -3845,3 +3845,122 @@ test('WebKit manual plan time and native five-minute duration',{skip:process.env
   const engine=await webkit.launch();
   try{await verifyManualPlanTimes(engine,390);}finally{await engine.close();}
 });
+
+async function verifyWorkHours(engine,width,scheme='light') {
+  const {page,context,errors}=await open(width,844,true,scheme,[],engine);
+  try {
+    const {daily}=await todayInfo(page);
+    await page.clock.setFixedTime(new Date(daily+'T08:00:00+09:00'));
+    await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
+    const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    const plans=[
+      {id:'work-outside',label:'勤務外の予定',startMin:420,endMin:480},
+      {id:'work-early',label:'朝の予定',startMin:480,endMin:540,afterBufferMin:15},
+      {id:'work-overlap',label:'重複予定',startMin:550,endMin:600,beforeBufferMin:5,afterBufferMin:10},
+      {id:'work-green',label:'勤務中の緑タスク',startMin:660,endMin:690,plannerKind:'task'},
+      {id:'work-late',label:'退社後までの予定',startMin:1005,endMin:1080,beforeBufferMin:10}
+    ];
+    state.items=plans.map(p=>({label:p.label,elapsedMs:0,running:false,startedAt:null,planId:p.id,completed:false,showOnMonthly:false,priority:false}));
+    await context.addInitScript(({daily,plans,state})=>{
+      if(localStorage.getItem('work-hours-fixture'))return;
+      localStorage.setItem('work-hours-fixture','1');
+      const prefix='todoStopwatch:profile:v1:guest:todoStopwatch:';
+      localStorage.setItem(prefix+'v6',JSON.stringify(state));
+      localStorage.setItem(prefix+'plans:v1',JSON.stringify({[daily]:plans}));
+      localStorage.setItem(prefix+'calendarHourRange:v1',JSON.stringify({startMin:435,endMin:1380}));
+      for(const k of ['dailyArrowPlans','weeklyArrowPlans'])localStorage.setItem('todoStopwatch:'+k+':v1','1');
+      localStorage.setItem('todoStopwatch:weeklyWeekendVisible:v1','1');
+    },{daily,plans,state});
+    await page.reload();
+    const stored=()=>page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:workHours:v1')));
+    const dayGrid=page.locator('#calendarWeekGrid'), dayHours=page.locator('#calendarHours'), weekGrid=page.locator('#weeklyWeekGrid');
+    const dayFree=page.locator('#calendarWeekHeader .cdh-work-free');
+    await switchTab(page,'daily');
+    assert.equal(await dayFree.count(),0);
+    assert.equal(await dayGrid.evaluate(e=>e.classList.contains('work-hours-visible')),false);
+    const major=await dayHours.locator('.cal-hour-major').evaluateAll(es=>es.map(e=>[e.dateTime,e.style.top,getComputedStyle(e).fontWeight]));
+    assert.deepEqual(major,[['12:00','190px','700'],['18:00','430px','700']]);
+    const majorRule=await dayGrid.evaluate(e=>{
+      const s=getComputedStyle(e,'::after');
+      return [s.backgroundPositionY,s.backgroundSize,s.pointerEvents,s.backgroundImage];
+    });
+    assert.deepEqual(majorRule.slice(0,3),['-290px','100% 240px','none']);
+    assert(majorRule[3].includes('2px'));
+    await switchTab(page,'settings');
+    await page.locator('#workHoursSettings > summary').click();
+    const toggle=page.locator('#workHoursEnabled');
+    assert.equal(await toggle.isChecked(),false);
+    await toggle.check();
+    assert.deepEqual(await stored(),{enabled:true,startMin:540,endMin:1080});
+    await page.locator('#workHoursStartHour').selectOption('8');
+    await page.locator('#workHoursStartMinute').selectOption('30');
+    await page.locator('#workHoursEndHour').selectOption('17');
+    await page.locator('#workHoursEndMinute').selectOption('30');
+    assert.deepEqual(await stored(),{enabled:true,startMin:510,endMin:1050});
+    await switchTab(page,'daily');
+    assert.equal(await dayFree.locator('.cdh-work-range').textContent(),'08:30〜17:30');
+    assert.equal(await dayFree.locator('.cdh-work-minutes').textContent(),'355分');
+    const band=locator=>locator.evaluate(e=>{
+      const s=getComputedStyle(e,'::before');
+      return {top:s.top,height:s.height,pointer:s.pointerEvents,start:e.classList.contains('work-hours-start-visible'),end:e.classList.contains('work-hours-end-visible')};
+    });
+    const expectedBand={top:'50px',height:'360px',pointer:'none',start:true,end:true};
+    assert.deepEqual(await band(dayGrid),expectedBand);
+    assert.deepEqual(await band(dayHours),expectedBand);
+    const plan=dayGrid.locator('.cal-plan-block[title="勤務中の緑タスク"]');
+    await plan.locator('.plan-arrow-label').click();
+    await page.locator('#calendarDetail').getByRole('combobox',{name:'所要時間'}).selectOption('45');
+    assert.equal(await dayFree.locator('.cdh-work-minutes').textContent(),'340分');
+    await switchTab(page,'weekly');
+    const labels=page.locator('#weeklyWeekHeader .cdh-work-free');
+    assert.equal(await labels.count(),7);
+    const today=page.locator('#weeklyWeekHeader .calendar-day-header[data-date="'+daily+'"] .cdh-work-minutes');
+    assert.equal(await today.textContent(),'340分');
+    assert.equal((await labels.locator('.cdh-work-minutes').allTextContents()).filter(t=>t==='540分').length,6);
+    assert.deepEqual(await band(weekGrid),expectedBand);
+    const overflow=await labels.evaluateAll(es=>es.map(e=>{
+      const r=e.getBoundingClientRect(),p=e.parentElement.getBoundingClientRect();
+      return {left:r.left,right:r.right,parentLeft:p.left,parentRight:p.right,width:e.clientWidth,scroll:e.scrollWidth};
+    }));
+    assert(overflow.every(r=>r.left>=r.parentLeft-.5&&r.right<=r.parentRight+.5&&r.scroll<=r.width+1),JSON.stringify(overflow));
+    await page.locator('#weeklyWeekendVisibilityBtn').click();
+    assert.equal(await labels.count(),5);
+    await page.locator('#weeklyWeekendVisibilityBtn').click();
+    await page.reload();
+    await page.locator('.tab-weekly.active').waitFor();
+    assert.equal(await labels.count(),7);
+    assert.deepEqual(await stored(),{enabled:true,startMin:510,endMin:1050});
+    await switchTab(page,'settings');
+    await page.getByText('表示時間帯',{exact:true}).click();
+    await page.locator('#calendarHourRangeStartHour').selectOption('10');
+    await page.locator('#calendarHourRangeEndHour').selectOption('16');
+    await switchTab(page,'daily');
+    assert.equal(await dayFree.locator('.cdh-work-minutes').textContent(),'340分');
+    assert.deepEqual(await band(dayGrid),{top:'0px',height:'230px',pointer:'none',start:false,end:false});
+    // Invalid endpoint edits do not write any broken range. 24:00 works.
+    await switchTab(page,'settings');
+    if(!await toggle.isVisible())await page.locator('#workHoursSettings > summary').click();
+    await page.locator('#workHoursStartHour').selectOption('23');
+    assert.equal(await page.locator('#workHoursError').isVisible(),true);
+    assert.deepEqual(await stored(),{enabled:true,startMin:510,endMin:1050});
+    await page.locator('#workHoursEndHour').selectOption('24');
+    assert.equal(await page.locator('#workHoursEndMinute').isDisabled(),true);
+    assert.deepEqual(await stored(),{enabled:true,startMin:1410,endMin:1440});
+    await switchTab(page,'daily');
+    assert.equal(await dayGrid.evaluate(e=>e.classList.contains('work-hours-visible')),false);
+    assert.equal(await dayFree.locator('.cdh-work-minutes').textContent(),'30分');
+    await switchTab(page,'settings');
+    if(!await toggle.isVisible())await page.locator('#workHoursSettings > summary').click();
+    await toggle.uncheck();
+    assert.deepEqual(await stored(),{enabled:false,startMin:1410,endMin:1440});
+    await switchTab(page,'daily');
+    assert.equal(await dayFree.count(),0);
+    assert.equal(await dayGrid.evaluate(e=>e.classList.contains('work-hours-visible')),false);
+    assert.deepEqual(errors,[]);
+  } finally {await context.close();}
+}
+test('work hours reserve bands, stronger clock lines and weekly free-time totals on narrow mobile',async()=>{await verifyWorkHours(browser,320);});
+test('WebKit work hours reserve bands and live free-time totals in dark mode',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();
+  try{await verifyWorkHours(engine,390,'dark');}finally{await engine.close();}
+});
