@@ -1,7 +1,7 @@
 name: Singletask smart title verification
 on:
   push:
-    branches: [chatgpt/singletask-smart-titles, chatgpt/singletask-daily-plan-display, chatgpt/singletask-arrow-spacing, chatgpt/singletask-weekly-title-density, chatgpt/singletask-live-memo-sync, chatgpt/singletask-idle-reload-fix, chatgpt/singletask-daily-arrow-layout, chatgpt/singletask-compact-daily-memo, chatgpt/singletask-compact-short-memo, chatgpt/singletask-weekend-visibility, chatgpt/singletask-precise-plan-edit, chatgpt/singletask-solid-buffer-arrow, chatgpt/singletask-task-placement-readout, chatgpt/singletask-fixed-memo, chatgpt/singletask-fixed-short-memo, chatgpt/singletask-memo-reverse, chatgpt/singletask-completion-ink, chatgpt/singletask-task-completion-archive, chatgpt/singletask-unified-task-log, chatgpt/singletask-inline-stopwatch, chatgpt/singletask-consecutive-daily-plans, chatgpt/singletask-compact-navigation, chatgpt/singletask-smooth-task-reorder, chatgpt/singletask-elapsed-appointments, chatgpt/singletask-carryover]
+    branches: [chatgpt/singletask-smart-titles, chatgpt/singletask-daily-plan-display, chatgpt/singletask-arrow-spacing, chatgpt/singletask-weekly-title-density, chatgpt/singletask-live-memo-sync, chatgpt/singletask-idle-reload-fix, chatgpt/singletask-daily-arrow-layout, chatgpt/singletask-compact-daily-memo, chatgpt/singletask-compact-short-memo, chatgpt/singletask-weekend-visibility, chatgpt/singletask-precise-plan-edit, chatgpt/singletask-solid-buffer-arrow, chatgpt/singletask-task-placement-readout, chatgpt/singletask-fixed-memo, chatgpt/singletask-fixed-short-memo, chatgpt/singletask-memo-reverse, chatgpt/singletask-completion-ink, chatgpt/singletask-task-completion-archive, chatgpt/singletask-unified-task-log, chatgpt/singletask-inline-stopwatch, chatgpt/singletask-consecutive-daily-plans, chatgpt/singletask-compact-navigation, chatgpt/singletask-smooth-task-reorder, chatgpt/singletask-elapsed-appointments, chatgpt/singletask-carryover, chatgpt/singletask-manual-plan-time]
 permissions:
   contents: read
 concurrency:
@@ -75,6 +75,12 @@ jobs:
         run: |
           export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
           node --test --test-name-pattern='carryover midnight|Today returns|empty task list offers|day and week task toggles|task page completion archive preserves|compact settings gear|all daily and weekly task trays|task tray placement readout|task page smooth reorder tracks' tests/singletask-mobile.browser.cjs
+      - name: Verify manual plan time in both browsers
+        if: github.ref_name == 'chatgpt/singletask-manual-plan-time'
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
+          export SINGLETASK_TEST_WEBKIT=1
+          node --test --test-name-pattern='manual plan time|precise plan placement|five-day weekly and daily buffered' tests/singletask-mobile.browser.cjs
       - name: Test synthetic mobile and desktop layouts
         run: |
           export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
