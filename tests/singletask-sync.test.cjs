@@ -13,7 +13,7 @@ const LOCAL = 'todoStopwatch:' + KEY;
 const META = 'todoStopwatch:syncMeta:v1';
 const ACCOUNT_B = { user: { id:'other-account', email:'other@example.invalid' } };
 const prefix = user => 'todoStopwatch:profile:v1:' + (user ? 'account:'+encodeURIComponent(user.user.id) : 'guest') + ':';
-const logicalKeys = new Set(['v6','history:v1','drafts:v1','plans:v1','someday:v1','dayTitles:v1','briefingMemo:v1','dailyNotes:v1','priorityTasks:v1','timetable:v1','periodSettings:v1','calendarHourRange:v1','thisWeekTasks:v1','displaySettings:v1','syncMeta:v1','timetableVisible:v1'].map(k=>'todoStopwatch:'+k));
+const logicalKeys = new Set(['v6','history:v1','drafts:v1','plans:v1','someday:v1','dayTitles:v1','briefingMemo:v1','dailyNotes:v1','priorityTasks:v1','timetable:v1','periodSettings:v1','calendarHourRange:v1','workHours:v1','thisWeekTasks:v1','displaySettings:v1','syncMeta:v1','timetableVisible:v1'].map(k=>'todoStopwatch:'+k));
 const old = '2020-01-01T00:00:00.000Z';
 const row = (value, key = KEY) => ({ key, value, updated_at: old });
 const deferred = () => {
@@ -1414,4 +1414,20 @@ test('legacy priority migration keeps its empty marker and never imports tasks t
   await h.tick();
   if([...h.timers.values()].some(t=>t.delay===1500))await h.runTimeout(1500);
   assert.equal(h.reloads,0);
+});
+
+test('work hours use an isolated synchronized profile key', async () => {
+  const key='workHours:v1', local='todoStopwatch:'+key;
+  const value={enabled:true,startMin:510,endMin:1080};
+  const h=harness({remote:[row(value,key)]});
+  await h.ready();
+  assert.deepEqual(JSON.parse(h.localStorage.getItem(local)),value);
+  assert.equal(h.writes.length,0);
+  const next={enabled:true,startMin:480,endMin:1200};
+  h.edit(next,key);
+  await h.runTimeout(8000);
+  assert.equal(h.writes.length,1);
+  assert.equal(h.writes[0].key,key);
+  assert.deepEqual(h.writes[0].value,next);
+  assert.deepEqual(JSON.parse(h.localStorage.getItem(local)),next);
 });
