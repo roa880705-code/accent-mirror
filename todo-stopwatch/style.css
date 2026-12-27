@@ -4878,6 +4878,12 @@ body.account-gated #printArea {
   color: var(--planner-ink, var(--planner-green)) !important;
 }
 :root[data-planner-colors="paper"] .mc-event[data-planner-ink] { color: var(--planner-ink) !important; }
+/* Elapsed appointments fade in the same ink as explicitly completed ones.
+   Keep the appointment readable at full strength during move/resize. */
+.planner-elapsed:not(.dragging):not(.armed)[data-planner-ink]:not([data-planner-ink="green"]) {
+  opacity: 0.5;
+  text-decoration: none;
+}
 /* Completed entries in paper-planner mode: appointments fade in their own
    ink, while green tasks keep their ink and get two graphite strokes over
    the name only. No strokes over the time, arrow, buffer or child-count badge. */
