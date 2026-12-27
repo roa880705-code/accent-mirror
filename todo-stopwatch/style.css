@@ -3496,6 +3496,61 @@ body {
   gap: 8px;
 }
 
+/* The unused detail column becomes a compact, native time editor only
+   when block display is OFF. It must fit even on narrow mobile screens. */
+.cal-plan-time-editor {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 50vw;
+  margin: 0 0 0 auto;
+  align-self: flex-start;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cal-plan-time-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.cal-plan-time-field input,
+.cal-plan-time-field select {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cal-plan-time-field input:focus,
+.cal-plan-time-field select:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.cal-plan-time-apply {
+  width: 100%;
+  min-height: 36px;
+  font-size: 0.78rem;
+}
+
+.cal-plan-time-error {
+  font-size: 0.7rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .cal-plan-actions {
   display: flex;
   flex-direction: column;
