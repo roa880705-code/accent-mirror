@@ -5584,6 +5584,22 @@ body.account-gated #printArea {
 #timetableSettingsBody[hidden],
 #calendarTimetableToggleBtn[hidden] { display: none !important; }
 
+/* Safari may start the native selection loupe/copy menu on a task label
+   before the long-press timer fires. Disable it from touch-down, including
+   timer text, completed tasks and group headings, but not in editors. */
+#tasklistUnifiedList,
+#tasklistUnifiedList *,
+.tasklist-drag-preview,
+.tasklist-drag-preview * {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+#tasklistUnifiedList button.tasklist-reorder-handle {
+  touch-action: none;
+}
+
 /* Task-page drag: a live insertion slot and a fixed, finger-anchored card.
    The original family stays in the list so no task or child is detached. */
 .tasklist-drag-preview {
@@ -5593,7 +5609,7 @@ body.account-gated #printArea {
   top: 0;
   pointer-events: none;
   gap: 0;
-  opacity: .96;
+  opacity: 1;
   will-change: transform;
   border-radius: 10px;
   box-shadow: 0 6px 18px rgba(0,0,0,.20);

@@ -21,7 +21,7 @@ const expected = family.slice(0, 6).map(t => t.label);
 
 before(async () => {
   server = http.createServer((req, res) => {
-    const files = {'/':'index.html','/privacy.html':'privacy.html','/support.html':'support.html','/support.js':'support.js','/style.css':'style.css','/script.js':'script.js','/sync.js':'sync.js'};
+    const files = {'/':'index.html','/privacy.html':'privacy.html','/support.html':'support.html','/support.js':'support.js','/style.css':'style.css','/script.js':'script.js','/sync.js':'sync.js','/tasklist-gesture-guard.js':'tasklist-gesture-guard.js'};
     const file = files[req.url];
     if (!file) return res.writeHead(404).end();
     res.setHeader('Content-Type', file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'application/javascript' : 'text/html; charset=UTF-8');
@@ -3331,10 +3331,89 @@ async function verifySmoothTaskReordering(engine, useTouch) {
   }finally{await context.close();}
 }
 
+async function verifyTasklistSelectionGuard(engine, useTouch) {
+  const {page,context,errors}=await open(390,740,true,'light',[],engine);
+  try {
+    await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
+    const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    state.items=[
+      ...['優先の一番','優先の二番','優先の三番','今日中の一番'].map((label,i)=>({
+        label,priority:i<3,planId:null,elapsedMs:0,running:false,startedAt:null,completed:false,showOnMonthly:false
+      })),
+      {label:'完了した優先',priority:false,wasPriorityBeforeCompleted:true,planId:null,elapsedMs:0,running:false,
+        startedAt:null,completed:true,tasklistCompletedOn:state.day,tasklistCompletedIndex:3,showOnMonthly:false}
+    ];
+    await context.addInitScript(s=>{
+      if(localStorage.getItem('selection-guard-fixture'))return;
+      localStorage.setItem('selection-guard-fixture','1');
+      localStorage.setItem('todoStopwatch:profile:v1:guest:todoStopwatch:v6',JSON.stringify(s));
+    },state);
+    await page.reload();
+    const first=chip(page,'優先の一番'),third=chip(page,'優先の三番');
+    await first.waitFor();
+    // The native selection prevention must be in force BEFORE the drag
+    // starts, including the timer, the non-draggable completed card and
+    // group heading. A rule limited to a dragging class is too late on iOS.
+    const guard=await list(page).evaluate(el=>{
+      const nodes=[...el.querySelectorAll('.cal-unplanned-chip-label,.tasklist-stopwatch-time,.tasklist-group-heading')];
+      const styles=nodes.map(node=>getComputedStyle(node).userSelect||getComputedStyle(node).webkitUserSelect);
+      const label=el.querySelector('button.tasklist-reorder-handle .cal-unplanned-chip-label');
+      const cancelled=['selectstart','contextmenu','dragstart'].map(type=>
+        !label.dispatchEvent(new Event(type,{bubbles:true,cancelable:true})));
+      const touch=new Event('touchstart',{bubbles:true,cancelable:true});
+      Object.defineProperty(touch,'touches',{value:[{}]});
+      return {styles,cancelled,touchCancelled:!label.dispatchEvent(touch)};
+    });
+    assert(guard.styles.length>=12&&guard.styles.every(v=>v==='none'),JSON.stringify(guard));
+    assert.deepEqual(guard.cancelled,[true,true,true]);
+    assert.equal(guard.touchCancelled,true);
+
+    const cdp=useTouch?await context.newCDPSession(page):null;
+    const a=await first.locator('.cal-unplanned-chip-label').boundingBox();
+    const c=await third.locator('.cal-unplanned-chip-label').boundingBox();
+    const from={x:c.x+20,y:c.y+c.height/2},to={x:a.x+20,y:a.y+a.height/2-3};
+    const preview=page.locator('.tasklist-drag-preview');
+    if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[from]});
+    else{await page.mouse.move(from.x,from.y);await page.mouse.down();}
+    await preview.waitFor();
+    // Hold beyond Safari's native text-selection threshold, then move over
+    // neighbouring labels. A duplicate native text drag must never occur.
+    await page.waitForTimeout(600);
+    assert.equal(await preview.locator('.cal-unplanned-chip-label').evaluate(el=>getComputedStyle(el).userSelect||getComputedStyle(el).webkitUserSelect),'none');
+    if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[to]});
+    else await page.mouse.move(to.x,to.y,{steps:8});
+    assert.equal(await page.evaluate(()=>window.getSelection().toString()),'');
+    if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    else await page.mouse.up();
+    await preview.waitFor({state:'hidden'});
+    const priority=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')).items
+      .filter(t=>t.priority&&!t.completed).map(t=>t.label));
+    assert.deepEqual(priority,['優先の三番','優先の一番','優先の二番']);
+    assert.equal(await page.evaluate(()=>window.getSelection().toString()),'');
+    await third.tap();
+    await modal(page).waitFor();
+    await page.locator('#somedayChoiceEditBtn').click();
+    const input=page.locator('#nameModalInput');
+    await input.waitFor();
+    const editable=await input.evaluate(el=>{
+      el.focus();el.setSelectionRange(0,el.value.length);
+      return el.selectionEnd>el.selectionStart &&
+        el.dispatchEvent(new Event('selectstart',{bubbles:true,cancelable:true}));
+    });
+    assert.equal(editable,true);
+    await page.locator('#nameModalCancel').click();
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+
 test('task page smooth reorder tracks touch, animates family slots and auto-scrolls',async()=>{
   await verifySmoothTaskReordering(browser,true);
+  await verifyTasklistSelectionGuard(browser,true);
 });
 test('WebKit task page smooth reorder retains family, cancels and auto-scrolls',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();
-  try{await verifySmoothTaskReordering(engine,false);}finally{await engine.close();}
+  try{
+    await verifySmoothTaskReordering(engine,false);
+    await verifyTasklistSelectionGuard(engine,false);
+  }finally{await engine.close();}
 });
