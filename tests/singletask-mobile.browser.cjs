@@ -1021,12 +1021,8 @@ test('day and week task toggles reclaim vertical space, keep data local and pres
       const root=page.locator('#'+prefix+'UnplannedList [data-someday-id="r"]');
       await root.tap();
       await page.locator('#'+prefix+'SubtaskBox').waitFor();
-      const expand=page.locator('#'+prefix+'SomedayExpandAllBtn');
-      await expand.tap();
-      assert.equal(await expand.textContent(),'すべて閉じる');
-      assert.equal(await page.locator('#'+prefix+'SomedayTree [data-someday-id]').count(),family.length);
-      await expand.tap();
-      assert.equal(await expand.textContent(),'すべて展開');
+      assert.equal(await page.locator('#'+prefix+'SomedayExpandAllBtn').count(),0);
+      await root.tap();
       assert.equal(await page.locator('#'+prefix+'SubtaskBox').isVisible(),false);
       assert.equal(await page.locator('#'+prefix+'SomedayTree').isVisible(),false);
       await button.tap();
@@ -1195,7 +1191,7 @@ test('WebKit mobile: task tray placement readout follows time and day and clears
   try{await verifyTaskTrayPlacementReadout(engine);}finally{await engine.close();}
 });
 
-test('expand and collapse weekly tree changes only that category, closing earlier individual drilldown',async()=>{
+test('weekly task parents expand and collapse individually without global controls',async()=>{
   const {page,context,errors}=await open(390,844,true);
   try{
     const {weekly}=await todayInfo(page);
@@ -1212,14 +1208,11 @@ test('expand and collapse weekly tree changes only that category, closing earlie
     await page.locator('#weeklyTaskVisibilityBtn').tap();
     await page.locator('#weeklyThisWeekList').getByText('今週の親',{exact:true}).tap();
     await page.locator('#weeklyThisWeekDrilldown').waitFor();
-    const expand=page.locator('#weeklyThisWeekExpandAllBtn');
-    await expand.tap();
-    assert.equal(await expand.textContent(),'すべて閉じる');
+    assert.equal(await page.locator('#weeklyThisWeekExpandAllBtn').count(),0);
     assert.equal(await page.locator('#weeklyUnplannedBox').isVisible(),true);
-    await page.locator('#weeklyThisWeekList').getByText('今週の孫',{exact:true}).waitFor();
-    await expand.tap();
-    assert.equal(await expand.textContent(),'すべて展開');
-    assert.equal(await page.locator('#weeklyThisWeekDrilldown').isVisible(),false);
+    await page.locator('#weeklyThisWeekDrilldown').getByText('今週の孫',{exact:true}).waitFor();
+    await page.locator('#weeklyThisWeekList').getByText('今週の親',{exact:true}).tap();
+    await page.locator('#weeklyThisWeekDrilldown').waitFor({state:'hidden'});
     assert.equal(await page.locator('#weeklyThisWeekList').getByText('今週の孫',{exact:true}).count(),0);
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
@@ -2050,9 +2043,20 @@ test('period badges follow per-date timetable switches without altering the regi
     };
     const weekToggle=i=>page.locator('#weeklyWeekHeader .cdh-timetable-toggle').nth(i);
 
-    // Set one real timetable subject through the existing settings UI.
+    // Fresh accounts see no timetable controls until explicitly enabled.
+    await switchTab(page,'weekly');
+    assert.equal(await page.locator('#weeklyWeekHeader .cdh-timetable-toggle').count(),0);
+    await assertAxis('weekly',false);
+    await switchTab(page,'daily');
+    await page.locator('#calendarMoreBtn').tap();
+    assert.equal(await page.locator('#calendarTimetableToggleBtn').isVisible(),false);
+    await page.locator('#calendarMoreBtn').tap();
     await switchTab(page,'settings');
     await page.locator('summary.settings-section-title').filter({hasText:/^時間割$/}).tap();
+    assert.equal(await page.locator('#timetableFeatureToggle').isChecked(),false);
+    assert.equal(await page.locator('#timetableSettingsBody').isVisible(),false);
+    await page.locator('#timetableFeatureToggle').check();
+    assert.equal(await page.locator('#timetableSettingsBody').isVisible(),true);
     const input=page.locator('#timetablePeriodList .timetable-subject-input').nth(1);
     await input.fill(subject);
     await input.press('Tab');
@@ -2099,6 +2103,7 @@ test('period badges follow per-date timetable switches without altering the regi
     // The existing global setting remains an additional opt-out, and the
     // classic timeline follows the same date-based rule as paper mode.
     await switchTab(page,'settings');
+    if(!await page.locator('#timetableFeatureToggle').isVisible()) await page.locator('summary.settings-section-title').filter({hasText:/^時間割$/}).tap();
     await page.getByText('時限表示',{exact:true}).tap();
     await page.locator('#periodEnabledToggle').uncheck();
     await switchTab(page,'daily');
@@ -2108,6 +2113,25 @@ test('period badges follow per-date timetable switches without altering the regi
     const timeline=page.locator('#plannerTimelineToggle');
     if(!await timeline.isVisible()) await page.getByText('表示設定',{exact:true}).tap();
     await timeline.uncheck();
+    await switchTab(page,'daily');
+    await assertAxis('calendar',true);
+    // Feature-level disable is purely a visibility setting: existing plans,
+    // registered subjects and day-on flags remain intact.
+    const readPlans=()=>page.evaluate(()=>window.AppDataStorage.getItem('todoStopwatch:plans:v1'));
+    const before=await readPlans();
+    await switchTab(page,'settings');
+    await page.locator('#timetableFeatureToggle').uncheck();
+    await switchTab(page,'daily');
+    await assertAxis('calendar',false);
+    assert.equal(await readPlans(),before);
+    assert.equal(await readTimetable(),saved);
+    await page.reload();
+    await page.locator('.tab-daily.active').waitFor();
+    await assertAxis('calendar',false);
+    await switchTab(page,'settings');
+    await page.locator('summary.settings-section-title').filter({hasText:/^時間割$/}).tap();
+    assert.equal(await page.locator('#timetableFeatureToggle').isChecked(),false);
+    await page.locator('#timetableFeatureToggle').check();
     await switchTab(page,'daily');
     await assertAxis('calendar',true);
     await setDaily(false);
@@ -3182,4 +3206,45 @@ async function verifyDailyConsecutivePlans(engine, widths) {
 test('daily consecutive 30-minute plans align while actual buffered overlaps separate',async()=>{await verifyDailyConsecutivePlans(browser,[320,390,430]);});
 test('WebKit daily consecutive 30-minute plans align in both title modes',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();try{await verifyDailyConsecutivePlans(engine,[320,390]);}finally{await engine.close();}
+});
+
+test('compact settings gear and task group headings preserve dates, task order and timers',async()=>{
+  const {page,context,errors}=await open(320,844,true);
+  try{
+    const {daily,weekly}=await todayInfo(page);
+    await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
+    const tomorrow=await page.evaluate(()=>{const d=new Date();d.setDate(d.getDate()+1);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');});
+    const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    const item=(label,priority=false,planId=null)=>({label,priority,planId,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false});
+    state.items=[item('優先タスク',true),item('予定タスク',false,'p1'),item('今日タスク')];
+    await context.addInitScript(({state,daily,weekly,tomorrow})=>{
+      if(localStorage.getItem('group-fixture'))return;
+      localStorage.setItem('group-fixture','1');
+      const p='todoStopwatch:profile:v1:guest:todoStopwatch:';
+      localStorage.setItem(p+'v6',JSON.stringify(state));
+      localStorage.setItem(p+'plans:v1',JSON.stringify({[daily]:[{id:'p1',label:'予定タスク',startMin:540,endMin:570,ink:'green',children:[{id:'c1',label:'予定の子',parentId:null}]}]}));
+      localStorage.setItem(p+'drafts:v1',JSON.stringify({[tomorrow]:[{label:'未来の今日中',priority:false,elapsedMs:0,running:false}]}));
+      localStorage.setItem(p+'thisWeekTasks:v1',JSON.stringify({[weekly]:[{label:'週タスク'}]}));
+    },{state,daily,weekly,tomorrow});
+    await page.reload();
+    await page.locator('.tab-tasklist.active').waitFor();
+    const nav=await page.locator('#tabs .tab-btn').evaluateAll(els=>els.map(e=>({cls:e.className,w:e.getBoundingClientRect().width,x:e.getBoundingClientRect().x})));
+    assert.match(nav.at(-1).cls,/tab-settings/);
+    assert(nav.at(-1).w<nav[0].w);
+    assert(nav.at(-1).x>nav[3].x);
+    assert.equal(await page.locator('#settingsTabBtn').getAttribute('aria-label'),'設定');
+    const groups=await list(page).locator('.tasklist-group').evaluateAll(els=>els.map(el=>({heading:el.querySelector('h2').firstChild.textContent,date:el.querySelector('.tasklist-group-date')?.textContent||'',labels:[...el.querySelectorAll('.cal-unplanned-chip-label')].map(e=>e.textContent)})));
+    assert.deepEqual(groups.slice(0,3).map(g=>g.heading),['最優先','スケジュール内','今日中']);
+    assert(groups.some(g=>g.date&&g.labels.includes('未来の今日中')));
+    assert.equal(groups.at(-1).heading,'いつか');
+    assert(groups.some(g=>g.heading==='今週中'&&g.labels.includes('週タスク')));
+    assert.equal(await list(page).locator('.tasklist-stopwatch').count()>0,true);
+    assert.equal(await page.locator('button.someday-expand-all-btn').count(),0);
+    await switchTab(page,'settings');
+    await page.reload();
+    await page.locator('.tab-settings.active').waitFor();
+    await switchTab(page,'tasklist');
+    assert.equal(await list(page).locator('.tasklist-group').count(),groups.length);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
 });

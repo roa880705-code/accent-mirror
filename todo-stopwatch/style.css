@@ -5545,3 +5545,41 @@ body.account-gated #printArea {
 #calendarWeekGrid .arrow-plan-block[data-arrow-label-mode="inline"]:not(.armed):not(.dragging) .cal-plan-block-extra {
   display: none !important;
 }
+
+/* Compact settings affordance; nav tab mappings retain legacy page IDs. */
+.tab-btn.tab-settings {
+  flex: 0 0 44px;
+  min-width: 44px;
+  display: grid;
+  place-items: center;
+}
+.settings-gear {
+  font-size: 1.35rem;
+  line-height: 1;
+}
+.tasklist-group {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.tasklist-group-heading {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 8px 3px 2px;
+  border-bottom: 1px solid var(--panel-line);
+  color: var(--muted);
+  font-size: .75rem;
+  font-weight: 650;
+}
+.tasklist-group-date {
+  font-size: .7rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+#timetableSettingsBody[hidden],
+#calendarTimetableToggleBtn[hidden] { display: none !important; }

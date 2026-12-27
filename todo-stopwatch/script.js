@@ -51,6 +51,7 @@
   // ごとの表示設定として同期しない(時限表示のenabledと同じ扱い)。
   const TIMETABLE_KEY = "todoStopwatch:timetable:v1";
   const TIMETABLE_VISIBLE_KEY = "todoStopwatch:timetableVisible:v1";
+  const TIMETABLE_FEATURE_KEY = "todoStopwatch:timetableFeature:v1";
   // 端末ローカルの表示設定(今のところ同期はしない)。
   const PERIOD_SETTINGS_KEY = "todoStopwatch:periodSettings:v1";
   // ウィークリー/デイリーの時間軸に表示する時間帯(例: 7:00〜21:00のみ)。
@@ -537,6 +538,17 @@
   let periodSettings = loadPeriodSettings();
   let timetable = loadTimetable();
   let timetableVisibleDates = loadTimetableVisibleDates();
+  // New users opt in; existing timetable users keep their configured workflow.
+  // Feature visibility is a browser display preference, not schedule data.
+  function timetableFeatureDefault(saved, timetableData, visibleDates) {
+    if (saved === "1" || saved === "0") return saved === "1";
+    return Object.values(visibleDates).some(Boolean) ||
+      Object.values(timetableData).some(day => day && typeof day === "object" &&
+        Object.values(day).some(subject => typeof subject === "string" && subject.trim()));
+  }
+  let timetableFeatureEnabled = timetableFeatureDefault(
+    localStorage.getItem(TIMETABLE_FEATURE_KEY), timetable, timetableVisibleDates);
+
   let displaySettings = loadDisplaySettings();
   let calendarHourRange = loadCalendarHourRange();
 
@@ -625,7 +637,7 @@
   }
 
   function isTimetableVisibleForDate(dateStr) {
-    return !!timetableVisibleDates[dateStr];
+    return timetableFeatureEnabled && !!timetableVisibleDates[dateStr];
   }
 
   // 時間割は「今日は午前のみ」「短縮日課」「木曜だけど月曜時間割」のような
@@ -686,6 +698,7 @@
   }
 
   function toggleTimetableVisibleForDate(dateStr) {
+    if (!timetableFeatureEnabled) return;
     captureUndoSnapshot();
     if (timetableVisibleDates[dateStr]) {
       delete timetableVisibleDates[dateStr];
@@ -1230,10 +1243,8 @@
   // (swap不要 — レンダリング側でどちらにも同じ内容を書き込む)。
   const weeklyThisWeekList = document.getElementById("weeklyThisWeekList");
   const weeklyThisWeekAddBtn = document.getElementById("weeklyThisWeekAddBtn");
-  const weeklyThisWeekExpandAllBtn = document.getElementById("weeklyThisWeekExpandAllBtn");
   const dailyThisWeekList = document.getElementById("calendarThisWeekList");
   const dailyThisWeekAddBtn = document.getElementById("calendarThisWeekAddBtn");
-  const dailyThisWeekExpandAllBtn = document.getElementById("calendarThisWeekExpandAllBtn");
   // 予定をドラッグして今週中欄へ落とせるようにするための当たり判定
   // (onPlanDragMove等)は、いつか同様「現在アクティブな方の箱」だけが
   // 画面上に存在する側なので、こちらはcalendarUnplannedBoxと同じくswapする。
@@ -1277,7 +1288,6 @@
   let calendarThisWeekBox = dailyThisWeekBoxEl;
   const calendarUnplannedList = document.getElementById("calendarUnplannedList");
   const calendarSomedayAddBtn = document.getElementById("calendarSomedayAddBtn");
-  const calendarSomedayExpandAllBtn = document.getElementById("calendarSomedayExpandAllBtn");
   const calendarSomedayTree = document.getElementById("calendarSomedayTree");
   // 最優先タスク欄(デイリーページ限定、階層を持たないフラットなトレイ)
   const calendarPriorityBox = document.getElementById("calendarPriorityBox");
@@ -1294,7 +1304,6 @@
   const weeklyUnplannedBoxEl = document.getElementById("weeklyUnplannedBox");
   const weeklyUnplannedList = document.getElementById("weeklyUnplannedList");
   const weeklySomedayAddBtn = document.getElementById("weeklySomedayAddBtn");
-  const weeklySomedayExpandAllBtn = document.getElementById("weeklySomedayExpandAllBtn");
   const weeklySomedayTree = document.getElementById("weeklySomedayTree");
   const weeklySubtaskBox = document.getElementById("weeklySubtaskBox");
   const weeklySubtaskList = document.getElementById("weeklySubtaskList");
@@ -1311,7 +1320,6 @@
   const monthlyNextBtn = document.getElementById("monthlyNextBtn");
   const monthlyUnplannedList = document.getElementById("monthlyUnplannedList");
   const monthlySomedayAddBtn = document.getElementById("monthlySomedayAddBtn");
-  const monthlySomedayExpandAllBtn = document.getElementById("monthlySomedayExpandAllBtn");
   const monthlySomedayTree = document.getElementById("monthlySomedayTree");
   const monthlySubtaskBox = document.getElementById("monthlySubtaskBox");
   const monthlySubtaskList = document.getElementById("monthlySubtaskList");
@@ -2740,6 +2748,7 @@
   // ものが上に来るよう配列の先頭に足す。ユーザー側で編集する仕組みでは
   // なく、開発側が更新を伝えるための一方向の掲示板。
   const ANNOUNCEMENTS = [
+    { date: "2026-12-27", text: "タスク群に小見出しを追加し、設定を歯車に変更しました。時間割は設定から有効にでき、カレンダーの子タスクは親をタップして個別に確認できます。" },
     { date: "2026-12-27", text: "緑色の各タスクから直接、右端の▶／■で時間を計測できるようになりました。計測は同時に1タスクだけです。以前の計測記録は内訳・履歴に残ります。" },
     { date: "2026-10-05", text: "しばらく間を置いて開いた際に、設定タブから一切操作できなくなってしまう不具合を修正しました。原因は、クラウド同期(Google同期)のセッション確認がネットワークや内部処理の都合で止まってしまうと、アプリ本体の描画自体がそれを待ち続けて固まってしまう作りだったことでした。今後は一定時間で諦めて描画を進めるため、同期側に問題が起きても画面が固まったままになることはありません。" },
     { date: "2026-09-26", text: "印刷レイアウトの「予定」欄を、縦軸+時間帯を面積で示す箱の見た目から、他の欄(最優先/今日中など)と同じ時刻順のテキスト一覧に変更しました(例: 「09:00〜09:30 朝会」)。子タスクがある場合はその下に箇条書きで続けて表示します。" },
@@ -2844,7 +2853,7 @@
     { q: "子タスクはどうやって追加しますか?", a: "いつか欄や予定詳細のタスクを長押しせずに軽くタップすると、変更・削除に加えて「子タスクを追加」の選択肢が出ます。子タスク・孫タスク・ひ孫タスクまで階層を持たせられます。" },
     { q: "タスクの並び順はどうやって変えますか?", a: "チップを長押しして保持してから、横方向にドラッグすると並べ替えられます。保持後は指が多少上下にぶれても並べ替えのまま続けられ、トレイの端まで持っていくと自動でスクロールして見えていなかった項目も並べ替え対象にできます。" },
     { q: "バッファ(移動時間)とは何ですか?どう設定しますか?", a: "予定の前後に確保しておきたい移動時間などの余白です。予定をタップして詳細を開くと「バッファ」欄があり、前後それぞれ何分か入力できます。不要になったら「クリア」で一括で外せます。" },
-    { q: "時限・時間割の設定はどこでしますか?", a: "設定ページの「時限表示」でコマ(時限)ごとの時刻・記号・表示位置を登録し、「時間割」で曜日ごとの科目名を入力します。ウィークリー/デイリーの「時間割」ボタンで、その日の表示オン/オフを切り替えられます。" },
+    { q: "時限・時間割の設定はどこでしますか?", a: "歯車の設定から「時間割」を開き、「時間割を利用する」をオンにします。時限表示で各コマの時刻・記号を設定し、曜日ごとに科目名を入力できます。週の日付欄・日の「…」内で、その日の時間割を切り替えられます。" },
     { q: "他の端末でも同じデータを見られますか?", a: "「設定」の「アカウント」からGoogleでログインすると、同じアカウントのデータを他の端末でも確認できます。ログイン前のゲスト領域のデータは別に保存され、自動でアカウントに移行しません。複数端末で使うなら、大切な予定を登録する前にログインしましょう。" },
     { q: "Googleカレンダーの予定を読み込めますか?", a: "現在はGoogleログインを本人確認と端末間の同期にのみ使用します。GoogleカレンダーやGmailの内容は読み込みません。" },
     { q: "ログインしないと使えませんか?", a: "ログインなしでも使えます。データはこのブラウザ内に保存されます。ブラウザのデータを削除すると失われる場合があります。ゲストとログイン後のデータは別々で、自動移行しません。" },
@@ -3398,6 +3407,22 @@
   }
 
   renderTimetableSettingsUI();
+
+  const timetableFeatureToggle = document.getElementById("timetableFeatureToggle");
+  const timetableSettingsBody = document.getElementById("timetableSettingsBody");
+  function updateTimetableFeatureUI() {
+    timetableFeatureToggle.checked = timetableFeatureEnabled;
+    timetableSettingsBody.hidden = !timetableFeatureEnabled;
+    calendarTimetableToggleBtn.hidden = !timetableFeatureEnabled;
+  }
+  updateTimetableFeatureUI();
+  timetableFeatureToggle.addEventListener("change", () => {
+    timetableFeatureEnabled = timetableFeatureToggle.checked;
+    localStorage.setItem(TIMETABLE_FEATURE_KEY, timetableFeatureEnabled ? "1" : "0");
+    updateTimetableFeatureUI();
+    refreshCalendarHours();
+    renderCalendar();
+  });
 
   // デイリーは常に1日だけを表示するので、ヘッダーのボタン1つでそのまま
   // 「今表示中の日付」を切り替えられる(weekAnchorがCAL_DAYS===1の間、
@@ -6094,21 +6119,9 @@
   // depth-(i+1) tray; e.g. activeSomedayIds[0] drives 子タスク's contents.
   let activeSomedayIds = [null, null, null];
 
-  // 「全展開」: オフの間は上のactiveSomedayIdsに従い、各階層で選んだ1つの
-  // 親の子だけを表示する。オンの間は列構成(いつか|子|孫|ひ孫)自体は
-  // 変えず、各列の中身を「その階層で子を持つ全ての親」の子(親ごとの
-  // 見出しで区切ってまとめたもの)に差し替える — 5ページ共通の1つの
-  // グローバルな状態(同じいつかデータを見ているだけなので、ページごとに
-  // 独立させる理由が無い)。
-  let somedayExpandAll = false;
-
-  // 「今週中」の全展開: いつかと同じ考え方で、オフの間は各アイテムを
-  // チップ1つ(子数バッジのみ)で表示し、オンの間は子タスクもその場で
-  // 並べて見せる。今週中はいつかと違い1階層(親→子)しか持たないので、
-  // いつかのような列構成(子/孫/ひ孫)は不要 — ウィークリー/デイリー
-  // 両方のトレイが同じ今週中データを見ているだけなので、いつか同様
-  // ページ間で共有する1つのグローバルな状態にする。
-  let thisWeekExpandAll = false;
+  // Calendar trays expand a single parent; the task page still shows all descendants.
+  const somedayExpandAll = false;
+  const thisWeekExpandAll = false;
 
   // Every tray level, across all three pages it's duplicated onto — used to
   // drive rendering/visibility generically instead of hand-listing every
@@ -6617,9 +6630,6 @@
   }
 
   function renderSomedayList() {
-    const hasChildren = topLevelSomeday().some((task) => childrenOf(task.id).length > 0);
-    if (!hasChildren) somedayExpandAll = false;
-    updateSomedayExpandAllBtns(hasChildren);
 
     // ウィークリー/デイリーだけ、全展開ツリー(.someday-tree)が欄本体
     // (.calendar-unplanned)の中に直接入っている(今週中と同じ配置)ため、
@@ -7549,9 +7559,6 @@
     // ドリルダウン中のアイテムが週の切り替え等で今の一覧に無くなったら
     // 状態を捨てる(いつかのstale activeSomedayId処理と同じ考え方)。
     if (activeThisWeekItem && !items.includes(activeThisWeekItem)) activeThisWeekItem = null;
-    const hasChildren = items.some((item) => item.children?.some((child) => !child.parentId));
-    if (!hasChildren) thisWeekExpandAll = false;
-    updateThisWeekExpandAllBtns(hasChildren);
 
 
     // 全展開中だけ、今週中の行自体を「1行だけの横スクロール」から
@@ -7927,6 +7934,23 @@
   }
 
   // 「タスクの一覧+末尾の＋ボタン」1本を作る(旧来のカテゴリ見出しは無い)。
+  function appendTasklistGroup(container, label, dateLabel = "") {
+    const group = document.createElement("section");
+    group.className = "tasklist-group";
+    const heading = document.createElement("h2");
+    heading.className = "tasklist-group-heading";
+    heading.textContent = label;
+    if (dateLabel) {
+      const date = document.createElement("span");
+      date.className = "tasklist-group-date";
+      date.textContent = dateLabel;
+      heading.appendChild(date);
+    }
+    group.appendChild(heading);
+    container.appendChild(group);
+    return group;
+  }
+
   function createTasklistList() {
     const list = document.createElement("div");
     list.className = "calendar-unplanned-list tasklist-list";
@@ -7988,8 +8012,9 @@
   }
 
   // 最優先/今日中(その日限定・子を持たないフラットなタスク)1欄分。
-  function appendTasklistFlatCluster(container, dateStr, items, { fallbackLabel }) {
+  function appendTasklistFlatCluster(container, dateStr, items, { fallbackLabel, heading }) {
     if (!items.length) return;
+    container = appendTasklistGroup(container, heading, dateStr === state.day ? "" : formatDateLabel(dateStr));
     const list = createTasklistList();
     items.forEach((item) => {
       // 最優先/今日中は子タスクを持ち得ないが、常に子を持たない「親
@@ -8179,20 +8204,23 @@
   // →今日中)を、渡されたcontainerへ直接積む。
   function appendTasklistDayRows(container, dateStr) {
     const priorityTasks = tasklistDayFlatItems(dateStr, true);
-    appendTasklistFlatCluster(container, dateStr, priorityTasks, { fallbackLabel: "最優先タスク" });
+    appendTasklistFlatCluster(container, dateStr, priorityTasks, { fallbackLabel: "最優先タスク", heading: "最優先" });
 
-    plansForDate(dateStr)
+    const scheduled = plansForDate(dateStr)
       .filter(p => {
         const item = itemsArrayForDate(dateStr).find(it => it.planId === p.id);
         const hasVisibleChildren = planChildrenOf(p, null).some(child => !child.done || !completionArchived(child));
         const completedGreen = item?.completed && !completionArchived(item) && plannerInkForPlan(p) === "green";
         return hasVisibleChildren || completedGreen || (plannerInkForPlan(p) === "green" && !item?.completed);
       })
-      .sort((a, b) => a.startMin - b.startMin)
-      .forEach((plan) => container.appendChild(buildTasklistPlanFamilyTree(plan, dateStr)));
+      .sort((a, b) => a.startMin - b.startMin);
+    if (scheduled.length) {
+      const group = appendTasklistGroup(container, "スケジュール内", dateStr === state.day ? "" : formatDateLabel(dateStr));
+      scheduled.forEach(plan => group.appendChild(buildTasklistPlanFamilyTree(plan, dateStr)));
+    }
 
     const todayTasks = tasklistDayFlatItems(dateStr, false);
-    appendTasklistFlatCluster(container, dateStr, todayTasks, { fallbackLabel: "今日中タスク" });
+    appendTasklistFlatCluster(container, dateStr, todayTasks, { fallbackLabel: "今日中タスク", heading: "今日中" });
   }
 
   // 今週中(その週限定・子を持ち得るタスク)1件ぶんの樹形図を、長押し
@@ -8233,6 +8261,7 @@
     const completed = completedSourceItems("weekly").filter(it => it.tasklistSource.weekStart === weekStart);
     const items = insertCompletedAtOriginalSlots(itemsArrayForWeek(weekStart), completed, it => it.tasklistSource.index);
     if (!items.length && !emptyOk) return;
+    container = appendTasklistGroup(container, "今週中", emptyOk ? "" : formatDateLabel(weekStart) + "の週");
     const list = createTasklistList();
     items.forEach(item => {
       if (completed.includes(item)) {
@@ -8311,6 +8340,7 @@
   // いつかタスク一式。並び順全体の一番最後、常に(空でも)リスト+＋を出す
   // (他ページ同様、いつかへ新規追加する入り口は常にあるべきため)。
   function appendTasklistSomedayCluster(container) {
+    container = appendTasklistGroup(container, "いつか");
     const completed = completedSourceItems("someday");
     const completedById = new Map(completed.map(it => [it.tasklistSource.task.id, it]));
     const copies = completed.map(it => ({ ...it.tasklistSource.task, label: it.label }));
@@ -8490,7 +8520,7 @@
   //   [今週、今日から残りの曜日まで、曜日ごとに最優先→スケジュール内→
   //   今日中]→[今週の今週中]→[来週、月曜から日曜まで同じ順]→[来週の
   //   今週中]→…(内容がある週だけ繰り返す)→[いつか]
-  // カテゴリの見出しは一切出さない — 並び順そのものが「時系列順」を表す。
+  // カテゴリごとに小見出しを付け、日時順の並びはそのままにする。
   function renderTasklistUnifiedList() {
     reconcileTaskTimers();
     tasklistUnifiedList.innerHTML = "";
@@ -10494,20 +10524,22 @@
         // calendarTimetableToggleBtn参照)。headerが<button>要素なので
         // 入れ子は<button>ではなく<span role="button">にし、タップ時は
         // stopPropagationでヘッダー自体の日付ジャンプに伝播させない。
-        const timetableToggle = document.createElement("span");
-        timetableToggle.className = "cdh-timetable-toggle";
-        timetableToggle.setAttribute("role", "button");
-        timetableToggle.setAttribute("tabindex", "0");
-        timetableToggle.textContent = "時間割";
-        timetableToggle.title = "この日の時間割の表示切替";
-        timetableToggle.classList.toggle("active", isTimetableVisibleForDate(dateStr));
-        timetableToggle.setAttribute("aria-pressed", String(isTimetableVisibleForDate(dateStr)));
-        timetableToggle.addEventListener("click", (e) => {
-          e.stopPropagation();
-          toggleTimetableVisibleForDate(dateStr);
-          renderCalendar();
-        });
-        header.appendChild(timetableToggle);
+        if (timetableFeatureEnabled) {
+          const timetableToggle = document.createElement("span");
+          timetableToggle.className = "cdh-timetable-toggle";
+          timetableToggle.setAttribute("role", "button");
+          timetableToggle.setAttribute("tabindex", "0");
+          timetableToggle.textContent = "時間割";
+          timetableToggle.title = "この日の時間割の表示切替";
+          timetableToggle.classList.toggle("active", isTimetableVisibleForDate(dateStr));
+          timetableToggle.setAttribute("aria-pressed", String(isTimetableVisibleForDate(dateStr)));
+          timetableToggle.addEventListener("click", (e) => {
+            e.stopPropagation();
+            toggleTimetableVisibleForDate(dateStr);
+            renderCalendar();
+          });
+          header.appendChild(timetableToggle);
+        }
 
         const draft = drafts[dateStr];
         if (dateStr > state.day && draft && draft.length) {
@@ -11308,45 +11340,6 @@
   // 参照)になったため、ここでの静的な要素参照は不要になった。ログには
   // そもそも「いつか」欄自体が無い。
 
-  const somedayExpandAllBtns = [calendarSomedayExpandAllBtn, weeklySomedayExpandAllBtn, monthlySomedayExpandAllBtn];
-  function updateSomedayExpandAllBtns(hasChildren) {
-    [calendarSomedayExpandAllBtn, weeklySomedayExpandAllBtn, monthlySomedayExpandAllBtn].forEach((btn) => {
-      btn.textContent = somedayExpandAll ? "すべて閉じる" : "すべて展開";
-      btn.classList.toggle("active", somedayExpandAll);
-      btn.setAttribute("aria-pressed", String(somedayExpandAll));
-      btn.title = somedayExpandAll ? "いつかの子孫タスクをすべて閉じる" : "いつかの子孫タスクをすべて展開する";
-      btn.hidden = !hasChildren;
-    });
-  }
-  somedayExpandAllBtns.forEach((btn) =>
-    btn.addEventListener("click", () => {
-      somedayExpandAll = !somedayExpandAll;
-      // 全展開を解除しても、以前の個別展開へ戻さない。
-      activeSomedayIds = activeSomedayIds.map(() => null);
-      renderSomedayList();
-      applyCalendarPlanEditingVisibility();
-    })
-  );
-
-  const thisWeekExpandAllBtns = [dailyThisWeekExpandAllBtn, weeklyThisWeekExpandAllBtn];
-  function updateThisWeekExpandAllBtns(hasChildren) {
-    [dailyThisWeekExpandAllBtn, weeklyThisWeekExpandAllBtn].forEach((btn) => {
-      btn.textContent = thisWeekExpandAll ? "すべて閉じる" : "すべて展開";
-      btn.classList.toggle("active", thisWeekExpandAll);
-      btn.setAttribute("aria-pressed", String(thisWeekExpandAll));
-      btn.title = thisWeekExpandAll ? "今週中の子孫タスクをすべて閉じる" : "今週中の子孫タスクをすべて展開する";
-      btn.hidden = !hasChildren;
-    });
-  }
-  thisWeekExpandAllBtns.forEach((btn) =>
-    btn.addEventListener("click", () => {
-      thisWeekExpandAll = !thisWeekExpandAll;
-      activeThisWeekItem = null;
-      renderThisWeekTray();
-      applyCalendarPlanEditingVisibility();
-    })
-  );
-
   // a connector line tracks its parent chip's real on-screen position, so
   // it needs to move along whenever the tray holding that chip is scrolled
   // horizontally — no listener on the ひ孫タスク lists, since nothing ever
@@ -11432,7 +11425,7 @@
   const LEGACY_LOG_PAGE = 5;
   let restoreLegacyLogPage = false;
   const pagesTrack = document.getElementById("pagesTrack");
-  const tabBtns = Array.from(document.querySelectorAll(".tab-btn"));
+  const tabBtns = ["settings", "tasklist", "monthly", "weekly", "daily"].map(name => document.querySelector(".tab-" + name));
   const monthlyUndoBadge = document.getElementById("monthlyUndoBadge");
   const weeklyUndoBadge = document.getElementById("weeklyUndoBadge");
   const dailyUndoBadge = document.getElementById("dailyUndoBadge");

@@ -17,11 +17,11 @@
 </section>
 <div class="wrap">
   <nav class="tabs" id="tabs" aria-label="画面の切り替え">
-    <button class="tab-btn tab-settings" type="button" id="settingsTabBtn">設定<span class="tab-sync-badge" id="settingsSyncBadge" hidden></span></button>
     <button class="tab-btn tab-tasklist" type="button">タスク</button>
     <button class="tab-btn tab-monthly" type="button">月<span class="tab-undo-badge" id="monthlyUndoBadge" hidden>↺</span><span class="tab-redo-badge" id="monthlyRedoBadge" role="button" tabindex="0" hidden>↷</span></button>
     <button class="tab-btn tab-weekly" type="button">週<span class="tab-undo-badge" id="weeklyUndoBadge" hidden>↺</span><span class="tab-redo-badge" id="weeklyRedoBadge" role="button" tabindex="0" hidden>↷</span></button>
     <button class="tab-btn tab-daily" type="button">日<span class="tab-undo-badge" id="dailyUndoBadge" hidden>↺</span><span class="tab-redo-badge" id="dailyRedoBadge" role="button" tabindex="0" hidden>↷</span></button>
+    <button class="tab-btn tab-settings" type="button" id="settingsTabBtn" aria-label="設定" aria-describedby="settingsSyncBadge" title="設定"><span class="settings-gear" aria-hidden="true">⚙︎</span><span class="tab-sync-badge" id="settingsSyncBadge" hidden></span></button>
   </nav>
 
   <aside class="beginner-guide-intro" id="beginnerGuideIntro" hidden aria-label="はじめての使い方">
@@ -89,19 +89,25 @@
             </div>
           </details>
           <details class="settings-section">
-            <summary class="settings-section-title">時限表示</summary>
-            <label class="settings-toggle-row">
-              <input type="checkbox" id="periodEnabledToggle">
-              <span>時間割がオンの日（週は1日以上オン）に時限マークを表示する</span>
-            </label>
-            <div id="periodSettingsList" class="period-settings-list"></div>
-            <button type="button" id="periodAddBtn" class="btn btn-modal-ok">時限を追加</button>
-          </details>
-          <details class="settings-section">
             <summary class="settings-section-title">時間割</summary>
-            <p class="settings-section-note">曜日ごとに、時限表示に登録した各時限の科目名を入力できます。ウィークリー/デイリーの「…」内の「時間割」で表示のオン/オフができます。</p>
-            <div class="timetable-day-tabs" id="timetableDayTabs"></div>
-            <div id="timetablePeriodList" class="timetable-period-list"></div>
+            <label class="settings-toggle-row">
+              <input type="checkbox" id="timetableFeatureToggle">
+              <span>時間割を利用する</span>
+            </label>
+            <div id="timetableSettingsBody" hidden>
+              <details class="settings-section">
+                <summary class="settings-section-title">時限表示</summary>
+                <label class="settings-toggle-row">
+                  <input type="checkbox" id="periodEnabledToggle">
+                  <span>時間割がオンの日（週は1日以上オン）に時限マークを表示する</span>
+                </label>
+                <div id="periodSettingsList" class="period-settings-list"></div>
+                <button type="button" id="periodAddBtn" class="btn btn-modal-ok">時限を追加</button>
+              </details>
+              <p class="settings-section-note">曜日ごとに科目名を入力できます。週の日付欄・日の「…」内で、その日の時間割を切り替えられます。</p>
+              <div class="timetable-day-tabs" id="timetableDayTabs"></div>
+              <div id="timetablePeriodList" class="timetable-period-list"></div>
+            </div>
           </details>
           <details class="settings-section">
             <summary class="settings-section-title">表示設定</summary>
@@ -178,12 +184,7 @@
       </section>
       <section class="page">
         <div class="tasklist-page">
-          <!-- タスクページ: カテゴリ(最優先/スケジュール内/今日中/今週中/いつか)の
-               くくりを見出しとしては出さず、日時が決まっているものから時系列順に
-               1列の縦並びで並べる。中身はJS(renderTasklistUnifiedList)が組み立てる。
-               実際にスクロールするのは#tasklistScrollArea(この.tasklist-page自体は
-               スクロールしない) — 右側の#tasklistScrollbarをスクロールに巻き込まず
-               常に同じ位置に重ねて表示するため。 -->
+          <!-- 日時順のタスク群に小見出しを付け、縦スクロールで表示する。 -->
           <div class="tasklist-scroll-area" id="tasklistScrollArea">
             <div class="tasklist-log-shortcut"><button type="button" id="tasklistLogJumpBtn">履歴 ↓</button></div>
             <section class="empty-start-panel tasklist-empty-panel" id="tasklistEmptyPanel" hidden aria-labelledby="tasklistEmptyTitle">
@@ -272,7 +273,6 @@
           <div class="calendar-unplanned" id="monthlyUnplannedBox">
             <span class="calendar-unplanned-title">いつか</span>
             <div class="calendar-unplanned-list" id="monthlyUnplannedList"></div>
-            <button type="button" class="someday-expand-all-btn" id="monthlySomedayExpandAllBtn">すべて展開</button>
             <button type="button" class="calendar-someday-add" id="monthlySomedayAddBtn" aria-label="いつかを追加">＋</button>
           </div>
           <div class="someday-tree" id="monthlySomedayTree" hidden></div>
@@ -331,7 +331,6 @@
           <div class="calendar-unplanned" id="weeklyThisWeekBox">
             <span class="calendar-unplanned-title">今週中</span>
             <div class="calendar-unplanned-list" id="weeklyThisWeekList"></div>
-            <button type="button" class="someday-expand-all-btn" id="weeklyThisWeekExpandAllBtn">すべて展開</button>
             <button type="button" class="calendar-someday-add" id="weeklyThisWeekAddBtn" aria-label="今週中のタスクを追加">＋</button>
           </div>
           <div class="cal-thisweek-drilldown" id="weeklyThisWeekDrilldown" hidden>
@@ -342,7 +341,6 @@
             <span class="calendar-unplanned-title">いつか</span>
             <div class="calendar-unplanned-list" id="weeklyUnplannedList"></div>
             <div class="someday-tree" id="weeklySomedayTree" hidden></div>
-            <button type="button" class="someday-expand-all-btn" id="weeklySomedayExpandAllBtn">すべて展開</button>
             <button type="button" class="calendar-someday-add" id="weeklySomedayAddBtn" aria-label="いつかを追加">＋</button>
           </div>
           <div class="someday-branch" id="weeklySubtaskConnector" hidden></div>
@@ -377,7 +375,7 @@
               <button type="button" class="timetable-toggle-btn box-toggle-btn task-visibility-btn" id="calendarTaskVisibilityBtn" aria-pressed="false" title="予定以外のタスク欄の表示切替">タスク OFF</button>
               <button type="button" class="timetable-toggle-btn calendar-more-btn" id="calendarMoreBtn" aria-label="日のその他の操作" aria-expanded="false" aria-controls="calendarMorePanel">…</button>
               <div class="calendar-more-panel" id="calendarMorePanel" hidden>
-              <button type="button" class="timetable-toggle-btn" id="calendarTimetableToggleBtn" title="時間割の表示切替">時間割</button>
+              <button type="button" class="timetable-toggle-btn" id="calendarTimetableToggleBtn" hidden title="時間割の表示切替">時間割</button>
               <button type="button" class="timetable-toggle-btn box-toggle-btn" id="calendarThisWeekToggleBtn" title="今週中欄の表示切替">今週中</button>
               <button type="button" class="timetable-toggle-btn box-toggle-btn" id="calendarSomedayToggleBtn" title="いつか欄の表示切替">いつか</button>
               <button type="button" class="timetable-toggle-btn print-toggle-btn" id="dailyPrintBtn" title="この日をA4縦向きで印刷">印刷</button>
@@ -437,7 +435,6 @@
           <div class="calendar-unplanned" id="calendarThisWeekBox">
             <span class="calendar-unplanned-title">今週中</span>
             <div class="calendar-unplanned-list" id="calendarThisWeekList"></div>
-            <button type="button" class="someday-expand-all-btn" id="calendarThisWeekExpandAllBtn">すべて展開</button>
             <button type="button" class="calendar-someday-add" id="calendarThisWeekAddBtn" aria-label="今週中のタスクを追加">＋</button>
           </div>
           <div class="cal-thisweek-drilldown" id="calendarThisWeekDrilldown" hidden>
@@ -448,7 +445,6 @@
             <span class="calendar-unplanned-title">いつか</span>
             <div class="calendar-unplanned-list" id="calendarUnplannedList"></div>
             <div class="someday-tree" id="calendarSomedayTree" hidden></div>
-            <button type="button" class="someday-expand-all-btn" id="calendarSomedayExpandAllBtn">すべて展開</button>
             <button type="button" class="calendar-someday-add" id="calendarSomedayAddBtn" aria-label="いつかを追加">＋</button>
           </div>
           <div class="someday-branch" id="calendarSubtaskConnector" hidden></div>
