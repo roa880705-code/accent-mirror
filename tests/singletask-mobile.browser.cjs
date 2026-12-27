@@ -3279,8 +3279,8 @@ async function verifySmoothTaskReordering(engine, useTouch) {
     const before=await roots();
     // A longer family is lifted as a single slot; moving its root above
     // another task shows the animation while the data remains uncommitted.
-    const head=await pos('先頭');
     const p=await start('親タスク');
+    const head=await pos('先頭');
     const initial=await preview.boundingBox();
     await move({x:p.x,y:head.y-2});
     const moved=await preview.boundingBox();
@@ -3296,8 +3296,8 @@ async function verifySmoothTaskReordering(engine, useTouch) {
     assert.equal(after.find(t=>t.id==='grandchild').parentId,'child');
     // Cancel after changing the visible slot: no persistence, no modal.
     const order=await roots();
-    const h=await pos('親タスク');
     const a=await start('先頭');
+    const h=await pos('親タスク');
     await move({x:a.x,y:h.y-2});
     await cancelDrag();await preview.waitFor({state:'hidden'});
     assert.deepEqual(await roots(),order);
@@ -3319,12 +3319,11 @@ async function verifySmoothTaskReordering(engine, useTouch) {
     await page.reload();
     await page.locator('.tab-tasklist.active').waitFor();
     assert.deepEqual(await roots(),scrolledOrder);
-    // Lifting a leaf and dropping into a different group must restore its
-    // position and never change category. No change to any parent IDs.
+    // Lifting a family and dropping outside the task area must restore it.
     await page.locator('#tasklistScrollArea').evaluate(el=>el.scrollTop=0);
-    const different=await page.locator('.tasklist-group-heading').filter({hasText:/^今週中$/}).boundingBox();
     const rootPoint=await start('親タスク');
-    await move({x:rootPoint.x,y:different.y+different.height/2});
+    const navRect=await page.locator('#tabs').boundingBox();
+    await move({x:rootPoint.x,y:navRect.y+navRect.height/2});
     await up();await preview.waitFor({state:'hidden'});
     assert.deepEqual(await roots(),scrolledOrder);
     assert.deepEqual(errors,[]);
@@ -3406,14 +3405,130 @@ async function verifyTasklistSelectionGuard(engine, useTouch) {
   }finally{await context.close();}
 }
 
+async function verifyTasklistCrossCategory(engine,useTouch) {
+  const tasks=[
+    {id:'sroot',label:'いつかの親',parentId:null,memo:'親メモ'},
+    {id:'sc',label:'いつかの子',parentId:'sroot',memo:'子メモ',taskTimerId:'child-timer'},
+    {id:'leaf',label:'いつかの単独',parentId:null}
+  ];
+  const {page,context,errors}=await open(390,930,true,'light',tasks,engine);
+  try {
+    await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
+    const {daily,weekly}=await todayInfo(page);
+    const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    const item=(label,priority=false,extra={})=>({label,priority,planId:null,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false,...extra});
+    state.items=[
+      item('優先A',true),item('優先B',true),item('予定のタスク',false,{planId:'fixed-plan'}),
+      item('今日タスク',false,{memo:'移動するメモ',taskTimerId:'moving-timer'}),
+      item('完了済み',false,{completed:true,wasPriorityBeforeCompleted:true,tasklistCompletedIndex:1,tasklistCompletionId:'complete-fixture',tasklistCompletedOn:daily})
+    ];
+    state.completedTaskHistory=[{id:'complete-fixture',date:daily,label:'完了済み'}];
+    state.taskTimers=[item('今日タスク',false,{id:'moving-timer',elapsedMs:12345}),item('いつかの子',false,{id:'child-timer',elapsedMs:6789})];
+    await context.addInitScript(({state,daily,weekly})=>{
+      if(localStorage.getItem('cross-category-fixture'))return;
+      localStorage.setItem('cross-category-fixture','1');
+      const p='todoStopwatch:profile:v1:guest:todoStopwatch:';
+      localStorage.setItem(p+'v6',JSON.stringify(state));
+      localStorage.setItem(p+'plans:v1',JSON.stringify({[daily]:[{id:'fixed-plan',label:'予定のタスク',startMin:600,endMin:630,plannerKind:'task'}]}));
+      localStorage.setItem(p+'thisWeekTasks:v1',JSON.stringify({[weekly]:[{label:'週タスク'}]}));
+    },{state,daily,weekly});
+    await page.reload();
+    const cdp=useTouch?await context.newCDPSession(page):null;
+    const down=async p=>{if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[p]});else{await page.mouse.move(p.x,p.y);await page.mouse.down();}};
+    const move=async p=>{if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[p]});else await page.mouse.move(p.x,p.y,{steps:6});};
+    const up=async()=>{if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});else await page.mouse.up();};
+    const getState=()=>page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    const getWeeks=()=>page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:thisWeekTasks:v1')||'{}'));
+    const getSomeday=()=>page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:someday:v1')||'[]'));
+    const group=(kind,key)=>list(page).locator('.tasklist-list[data-tasklist-kind="'+kind+'"][data-tasklist-key="'+key+'"]');
+    const displayed=target=>target.locator(':scope > .tasklist-family-block').evaluateAll(els=>els.map(e=>e.querySelector('button.cal-unplanned-chip').getAttribute('aria-label')));
+    const preview=page.locator('.tasklist-drag-preview'),slot=page.locator('.tasklist-cross-slot');
+    const start=async label=>{
+      const el=chip(page,label);await el.scrollIntoViewIfNeeded();
+      const r=await el.locator('.cal-unplanned-chip-label').boundingBox();
+      const p={x:r.x+20,y:r.y+r.height/2};
+      await down(p);await preview.waitFor();return p;
+    };
+    const go=async (p,target,fraction=.3)=>{
+      const r=await target.boundingBox();
+      await move({x:p.x,y:r.y+r.height*fraction});
+    };
+    const priority=group('priority',daily),today=group('today',daily),week=group('weekly',weekly),someday=group('someday','');
+    await chip(page,'今日タスク').waitFor();
+    assert.deepEqual(await displayed(priority),['優先A','完了済み','優先B']);
+    const startState=await getState();
+    let p=await start('今日タスク');
+    await go(p,priority.locator(':scope > .tasklist-family-block').filter({hasText:'完了済み'}),.2);
+    await slot.waitFor();
+    assert.equal(await priority.locator('.tasklist-cross-slot').count(),1);
+    const next=await slot.evaluate(e=>e.nextElementSibling?.querySelector('button.cal-unplanned-chip')?.getAttribute('aria-label'));
+    assert.equal(next,'完了済み');
+    assert.deepEqual((await getState()).items,startState.items); // preview, not a save
+    await up();await preview.waitFor({state:'hidden'});
+    assert.deepEqual(await displayed(priority),['優先A','今日タスク','完了済み','優先B']);
+    let saved=await getState();
+    assert.equal(saved.items.find(t=>t.label==='今日タスク').priority,true);
+    assert.equal(saved.items.find(t=>t.label==='今日タスク').memo,'移動するメモ');
+    assert.equal(saved.taskTimers.find(t=>t.id==='moving-timer').elapsedMs,12345);
+    assert.equal(await today.isVisible(),false);
+
+    // Scheduled tasks are not a drop area, even though a green task is visible there.
+    p=await start('今日タスク');
+    await go(p,chip(page,'予定のタスク'),.5);
+    await page.locator('.tasklist-group.tasklist-drop-blocked').waitFor();
+    assert.equal(await slot.count(),0);
+    await up();await preview.waitFor({state:'hidden'});
+    assert.deepEqual(await displayed(priority),['優先A','今日タスク','完了済み','優先B']);
+    assert.deepEqual((await getState()).items,saved.items);
+
+    // The empty today category appears only during the drag and receives
+    // the task at the indicated slot without losing the linked stopwatch.
+    p=await start('今日タスク');
+    assert.equal(await today.isVisible(),true);
+    await go(p,today,.5);await slot.waitFor();
+    assert.equal(await today.locator('.tasklist-cross-slot').count(),1);
+    await up();await preview.waitFor({state:'hidden'});
+    assert.deepEqual(await displayed(today),['今日タスク']);
+    assert.equal((await getState()).items.find(t=>t.label==='今日タスク').priority,false);
+
+    // A parent can cross between hierarchical categories with its child,
+    // memo and timer. It cannot be sent to a flat daily group.
+    await page.locator('#tasklistScrollArea').evaluate(e=>e.scrollTop=e.scrollHeight);
+    p=await start('いつかの親');
+    await go(p,week.locator(':scope > .tasklist-family-block').first(),.2);
+    await slot.waitFor();assert.equal(await week.locator('.tasklist-cross-slot').count(),1);
+    await up();await preview.waitFor({state:'hidden'});
+    const weeklyItems=(await getWeeks())[weekly];
+    assert.deepEqual(weeklyItems.map(t=>t.label),['いつかの親','週タスク']);
+    assert.equal(weeklyItems[0].memo,'親メモ');
+    assert.equal(weeklyItems[0].children[0].memo,'子メモ');
+    assert.equal(weeklyItems[0].children[0].taskTimerId,'child-timer');
+    assert(!(await getSomeday()).some(t=>t.id==='sroot'||t.id==='sc'));
+    p=await start('いつかの親');
+    await go(p,someday.locator(':scope > .tasklist-family-block').first(),.2);
+    await slot.waitFor();
+    await up();await preview.waitFor({state:'hidden'});
+    const tree=await getSomeday();
+    const parent=tree.find(t=>t.label==='いつかの親'),child=tree.find(t=>t.label==='いつかの子');
+    assert.equal(child.parentId,parent.id);
+    assert.equal(child.taskTimerId,'child-timer');
+    assert.deepEqual((await getWeeks())[weekly].map(t=>t.label),['週タスク']);
+    await page.reload();await chip(page,'いつかの親').waitFor();
+    assert.deepEqual(await displayed(today),['今日タスク']);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+
 test('task page smooth reorder tracks touch, animates family slots and auto-scrolls',async()=>{
   await verifySmoothTaskReordering(browser,true);
   await verifyTasklistSelectionGuard(browser,true);
+  await verifyTasklistCrossCategory(browser,true);
 });
 test('WebKit task page smooth reorder retains family, cancels and auto-scrolls',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();
   try{
     await verifySmoothTaskReordering(engine,false);
     await verifyTasklistSelectionGuard(engine,false);
+    await verifyTasklistCrossCategory(engine,false);
   }finally{await engine.close();}
 });

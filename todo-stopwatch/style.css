@@ -5637,3 +5637,42 @@ body.account-gated #printArea {
 .tasklist-reorder-active .tasklist-family-block {
   user-select: none;
 }
+
+/* A category without tasks is a valid target only during a drag; keep the
+   normal compact task page unchanged. */
+#tasklistUnifiedList:not(.tasklist-cross-dragging) .tasklist-empty-drop-group {
+  display: none;
+}
+.tasklist-cross-dragging .tasklist-empty-drop-group .tasklist-list {
+  min-height: 40px;
+  border: 1px dashed var(--panel-line);
+  border-radius: 8px;
+}
+.tasklist-cross-dragging .tasklist-empty-drop-group .tasklist-list:empty::after {
+  content: "ここに移動";
+  color: var(--muted);
+  font-size: .72rem;
+  text-align: center;
+  padding: 6px;
+}
+.tasklist-cross-slot {
+  flex: none;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 34px;
+  border: 2px dashed var(--planner-green, #307547);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--planner-green, #307547) 9%, transparent);
+  pointer-events: none;
+}
+.tasklist-drop-target > .tasklist-group-heading {
+  border-bottom: 2px solid var(--planner-green, #307547);
+  color: var(--planner-green, #307547);
+}
+.tasklist-drop-blocked > .tasklist-group-heading {
+  opacity: .6;
+}
+.tasklist-drag-preview.tasklist-drag-disallowed {
+  opacity: .60;
+  cursor: not-allowed;
+}
