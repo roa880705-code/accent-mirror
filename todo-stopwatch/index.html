@@ -185,7 +185,7 @@
                スクロールしない) — 右側の#tasklistScrollbarをスクロールに巻き込まず
                常に同じ位置に重ねて表示するため。 -->
           <div class="tasklist-scroll-area" id="tasklistScrollArea">
-            <div class="tasklist-log-shortcut"><button type="button" id="tasklistLogJumpBtn">計測・ログ ↓</button></div>
+            <div class="tasklist-log-shortcut"><button type="button" id="tasklistLogJumpBtn">履歴 ↓</button></div>
             <section class="empty-start-panel tasklist-empty-panel" id="tasklistEmptyPanel" hidden aria-labelledby="tasklistEmptyTitle">
               <h2 id="tasklistEmptyTitle">表示するタスクがありません</h2>
               <p>まず今日やることを登録してみましょう。</p>
@@ -204,7 +204,8 @@
           <button type="button" class="tab-round-btn tab-round-history" id="openHistoryBtn">履歴</button>
         </div>
               </div>
-              <details class="tasklist-timer-details" id="tasklistTimerDetails">
+              <div class="tasklist-today-total"><span>今日の計測合計</span><span id="tasklistInlineTotal" class="tasklist-log-duration">00:00:00</span></div>
+              <details class="tasklist-timer-details" id="tasklistTimerDetails" hidden inert aria-hidden="true">
                 <summary><span id="tasklistTimerLabel">今日の計測</span><span id="tasklistTimerTotal" class="tasklist-log-duration">00:00:00</span></summary>
                 <div class="tasklist-timer-body">
   <header class="app-header">
@@ -525,7 +526,7 @@
         <p class="beginner-guide-tip">まずは、最優先のタスクに30分など、取り組む時間を1つだけ確保してみましょう。</p>
       </section>
       <section data-guide-step="取り組んだ時間を記録する" hidden>
-        <p>「タスク」の「計測・ログ」から「＋ タスクの追加」でタスクを作り、「開始」「停止」で実際に取り組んだ時間を記録できます。</p>
+        <p>「タスク」の各緑色のタスクの右端にある▶で開始、■で停止し、実際に取り組んだ時間を記録できます。</p>
         <div class="beginner-guide-demo beginner-guide-timer-demo">
           <p class="beginner-guide-note">練習用タイマー（実際の記録には残りません）</p>
           <div class="beginner-guide-log-demo" aria-label="練習用の計測画面">

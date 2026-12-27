@@ -26,6 +26,7 @@ function harness(mobile=true){
     requestAnimationFrame:fn=>frames.push(fn),drawSomedayTreeConnectorLines:()=>{},startTasklistChipDrag:(...args)=>drags.push(args)};
   const code=[
     section('  function bindTasklistReorderChip(', '  function createTasklistFamilyWrapper('),
+    section('  function wrapTasklistStopwatch(', '  function tickTasklistStopwatches('),
     section('  function appendTasklistAddBtn(', '  // 最優先/今日中'),
     section('  const TASKLIST_TREE_DEPTH_LABELS =', '  // 今週中タスク・予定はどちらも')
   ].join('\n');

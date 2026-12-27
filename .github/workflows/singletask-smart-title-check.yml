@@ -1,7 +1,7 @@
 name: Singletask smart title verification
 on:
   push:
-    branches: [chatgpt/singletask-smart-titles, chatgpt/singletask-daily-plan-display, chatgpt/singletask-arrow-spacing, chatgpt/singletask-weekly-title-density, chatgpt/singletask-live-memo-sync, chatgpt/singletask-idle-reload-fix, chatgpt/singletask-daily-arrow-layout, chatgpt/singletask-compact-daily-memo, chatgpt/singletask-compact-short-memo, chatgpt/singletask-weekend-visibility, chatgpt/singletask-precise-plan-edit, chatgpt/singletask-solid-buffer-arrow, chatgpt/singletask-task-placement-readout, chatgpt/singletask-fixed-memo, chatgpt/singletask-fixed-short-memo, chatgpt/singletask-memo-reverse, chatgpt/singletask-completion-ink, chatgpt/singletask-task-completion-archive, chatgpt/singletask-unified-task-log]
+    branches: [chatgpt/singletask-smart-titles, chatgpt/singletask-daily-plan-display, chatgpt/singletask-arrow-spacing, chatgpt/singletask-weekly-title-density, chatgpt/singletask-live-memo-sync, chatgpt/singletask-idle-reload-fix, chatgpt/singletask-daily-arrow-layout, chatgpt/singletask-compact-daily-memo, chatgpt/singletask-compact-short-memo, chatgpt/singletask-weekend-visibility, chatgpt/singletask-precise-plan-edit, chatgpt/singletask-solid-buffer-arrow, chatgpt/singletask-task-placement-readout, chatgpt/singletask-fixed-memo, chatgpt/singletask-fixed-short-memo, chatgpt/singletask-memo-reverse, chatgpt/singletask-completion-ink, chatgpt/singletask-task-completion-archive, chatgpt/singletask-unified-task-log, chatgpt/singletask-inline-stopwatch]
 permissions:
   contents: read
 concurrency:
@@ -41,6 +41,12 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
           export SINGLETASK_TEST_WEBKIT=1
           node --test --test-name-pattern='unified task log|task page completion archive|running timer strip|all five tabs|log empty hint|paper completion fades appointments|all daily and weekly task trays use green ink|release journey' tests/singletask-mobile.browser.cjs
+      - name: Verify inline stopwatches and task history
+        if: github.ref_name == 'chatgpt/singletask-inline-stopwatch'
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
+          export SINGLETASK_TEST_WEBKIT=1
+          node --test --test-name-pattern='inline stopwatch|running timer strip|unified task log|empty task hint|release journey|compact mobile layout|desktop four-column|task page completion archive|task tray placement|task tray placement readout' tests/singletask-mobile.browser.cjs
       - name: Test synthetic mobile and desktop layouts
         run: |
           export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"

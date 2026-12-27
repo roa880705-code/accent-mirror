@@ -119,6 +119,7 @@
         ) {
           if (!Array.isArray(parsed.segments)) parsed.segments = [];
           if (!Array.isArray(parsed.completedTaskHistory)) parsed.completedTaskHistory = [];
+          if (!Array.isArray(parsed.taskTimers)) parsed.taskTimers = [];
           // Items with no linked plan (old free-typed rows, or ones added via
           // the + button) are kept as-is; sortItemsByPlan() groups them after
           // all planned items whenever the list is sorted.
@@ -146,6 +147,7 @@
       chore: freshItem("予定外"),
       segments: [],
       completedTaskHistory: [],
+      taskTimers: [],
     };
   }
 
@@ -834,9 +836,102 @@
     return `${pad2(h)}:${pad2(m)}:${pad2(s)}`;
   }
 
+  function taskTimerFor(task) {
+    return task?.taskTimerId ? state.taskTimers.find(timer => timer.id === task.taskTimerId) : undefined;
+  }
+
+  function taskTimerLink(task) {
+    return task?.taskTimerId ? { taskTimerId: task.taskTimerId } : {};
+  }
+
+  // The timer is kept in v6, with a durable ID that follows the task across
+  // lists, dates and child-tree transformations. Legacy item time is adopted
+  // only when the user actually uses its inline stopwatch or moves the item.
+  function ensureTaskTimer(task) {
+    if (!task.taskTimerId) task.taskTimerId = `timer_${Date.now()}_${Math.random().toString(36).slice(2, 14)}`;
+    let timer = taskTimerFor(task);
+    if (!timer) {
+      timer = { ...freshItem(task.label), id: task.taskTimerId };
+      state.taskTimers.push(timer);
+    }
+    if (task.elapsedMs > 0 || task.running) {
+      timer.elapsedMs += Number(task.elapsedMs) || 0;
+      if (task.running && task.startedAt) {
+        timer.running = true;
+        timer.startedAt = task.startedAt;
+      }
+      task.elapsedMs = 0;
+      task.running = false;
+      task.startedAt = null;
+    }
+    timer.label = task.label;
+    return timer;
+  }
+
+  // Preserve a native (pre-upgrade) daily timer when a task is moved into
+  // another kind of list. An already-linked task needs no conversion.
+  function adoptLegacyTaskTimer(task) {
+    if (task?.elapsedMs > 0 || task?.running) {
+      ensureTaskTimer(task);
+      saveState();
+    }
+    return taskTimerLink(task);
+  }
+
+  // A timer survives deletion as today's work record, but cannot keep
+  // running for a task that no longer exists or is complete. Metadata is
+  // refreshed by ID, never by a possibly duplicated title.
+  function reconcileTaskTimers() {
+    if (!state.taskTimers.length) return;
+    const sources = new Map();
+    const add = (task, completed = !!(task.completed || task.done), allowed = true) => {
+      if (!task.taskTimerId) return;
+      sources.set(task.taskTimerId, { task, completed, allowed });
+    };
+    for (const [date, items] of [[state.day, state.items], ...Object.entries(drafts)]) {
+      if (date < state.day) continue;
+      for (const item of items) add(item, !!item.completed, greenTaskItem(date, item));
+    }
+    for (const [date, datedPlans] of Object.entries(plans)) {
+      if (date < state.day) continue;
+      for (const plan of datedPlans) {
+        const item = itemsArrayForDate(date).find(it => it.planId === plan.id);
+        if (!item) add(plan, false, plannerInkForPlan(plan) === "green");
+        for (const child of plan.children || []) add(child);
+      }
+    }
+    for (const tasks of Object.values(thisWeekTasks)) {
+      for (const task of tasks) {
+        add(task);
+        for (const child of task.children || []) add(child);
+      }
+    }
+    for (const task of someday) add(task);
+    let dirty = false;
+    for (const timer of state.taskTimers) {
+      const source = sources.get(timer.id);
+      if (source) {
+        const { task, completed, allowed } = source;
+        if (timer.label !== task.label) { timer.label = task.label; dirty = true; }
+        const completionId = completed && task.tasklistCompletionId || null;
+        if (timer.tasklistCompletionId !== completionId || !!timer.completed !== completed) {
+          timer.tasklistCompletionId = completionId;
+          timer.completed = completed;
+          dirty = true;
+        }
+        if ((completed || !allowed) && timer.running) { stopIfRunning(timer); dirty = true; }
+      } else if (timer.running) {
+        stopIfRunning(timer);
+        dirty = true;
+      }
+    }
+    if (dirty) saveState();
+  }
+
   function allTrackedEntries() {
     return [
       ...state.items.map((it, i) => ({ item: it, fallback: `タスク${i + 1}` })),
+      ...state.taskTimers.map(item => ({ item, fallback: "タスク" })),
       { item: state.sidework, fallback: "割込" },
       { item: state.interrupt, fallback: "割込対応" },
       { item: state.chore, fallback: "予定外" },
@@ -864,7 +959,7 @@
   }
 
   function resetAllTracking() {
-    state.items.forEach((item) => {
+    [...state.items, ...state.taskTimers].forEach((item) => {
       item.elapsedMs = 0;
       item.running = false;
       item.startedAt = null;
@@ -887,6 +982,12 @@
       target.tasklistCompletionId = `completion_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
       target.tasklistCompletedOn = date;
     }
+    const timer = taskTimerFor(target);
+    if (timer) {
+      stopIfRunning(timer);
+      timer.completed = true;
+      timer.tasklistCompletionId = target.tasklistCompletionId;
+    }
     const existing = state.completedTaskHistory.find(entry => entry.id === target.tasklistCompletionId);
     if (!existing) state.completedTaskHistory.push({
       id: target.tasklistCompletionId,
@@ -904,6 +1005,11 @@
   function forgetTasklistCompletion(target) {
     if (target.tasklistCompletionId) {
       state.completedTaskHistory = state.completedTaskHistory.filter(entry => entry.id !== target.tasklistCompletionId);
+    }
+    const timer = taskTimerFor(target);
+    if (timer) {
+      timer.completed = false;
+      timer.tasklistCompletionId = null;
     }
     delete target.tasklistCompletionId;
     delete target.tasklistCompletedOn;
@@ -960,9 +1066,12 @@
     const weekAnchorWasFollowingToday =
       activePage === WEEKLY_PAGE ? weekAnchor === mondayOfWeek(state.day) : weekAnchor === state.day;
     const now = Date.now();
+    const midnight = parseDateStr(addDaysStr(state.day, 1)).getTime();
+    state.taskTimers.forEach(timer => stopIfRunning(timer, Math.min(now, midnight)));
     closeRunningSegments(now);
     archiveRolloverCompletions();
     archiveDay(state.day);
+    state.taskTimers = [];
     // Undo is local to the day: yesterday's snapshots must not replace today's
     // active items or newly archived completion records after midnight.
     for (const page of [MONTHLY_PAGE, WEEKLY_PAGE, DAILY_PAGE]) {
@@ -981,7 +1090,7 @@
       if (it.completed || !it.planId) return;
       const plan = (plans[state.day] || []).find((p) => p.id === it.planId);
       if (!plan || !plan.children || !plan.children.length) return;
-      restorePlanToSomeday(plan, somedayRestoreParentId(plan.somedayParentId));
+      restorePlanToSomeday(plan, somedayRestoreParentId(plan.somedayParentId), it);
       restoredAnyToSomeday = true;
     });
     if (restoredAnyToSomeday) saveSomeday();
@@ -1376,11 +1485,12 @@
     return idx >= 0 ? `タスク${idx + 1}` : "無題";
   }
 
-  function stopIfRunning(item) {
+  function stopIfRunning(item, endMs = Date.now()) {
     if (!item.running) return;
-    const endMs = Date.now();
-    state.segments.push({ label: labelOf(item, fallbackLabelFor(item)), startMs: item.startedAt, endMs });
-    item.elapsedMs += endMs - item.startedAt;
+    if (Number.isFinite(item.startedAt) && endMs > item.startedAt) {
+      state.segments.push({ label: labelOf(item, fallbackLabelFor(item)), startMs: item.startedAt, endMs });
+      item.elapsedMs += endMs - item.startedAt;
+    }
     item.running = false;
     item.startedAt = null;
   }
@@ -1399,7 +1509,7 @@
   }
 
   function exclusiveGroup() {
-    return [...state.items, state.chore];
+    return [...state.items, ...state.taskTimers, state.chore];
   }
 
   function toggleExclusive(target) {
@@ -2630,6 +2740,7 @@
   // ものが上に来るよう配列の先頭に足す。ユーザー側で編集する仕組みでは
   // なく、開発側が更新を伝えるための一方向の掲示板。
   const ANNOUNCEMENTS = [
+    { date: "2026-12-27", text: "緑色の各タスクから直接、右端の▶／■で時間を計測できるようになりました。計測は同時に1タスクだけです。以前の計測記録は内訳・履歴に残ります。" },
     { date: "2026-10-05", text: "しばらく間を置いて開いた際に、設定タブから一切操作できなくなってしまう不具合を修正しました。原因は、クラウド同期(Google同期)のセッション確認がネットワークや内部処理の都合で止まってしまうと、アプリ本体の描画自体がそれを待ち続けて固まってしまう作りだったことでした。今後は一定時間で諦めて描画を進めるため、同期側に問題が起きても画面が固まったままになることはありません。" },
     { date: "2026-09-26", text: "印刷レイアウトの「予定」欄を、縦軸+時間帯を面積で示す箱の見た目から、他の欄(最優先/今日中など)と同じ時刻順のテキスト一覧に変更しました(例: 「09:00〜09:30 朝会」)。子タスクがある場合はその下に箇条書きで続けて表示します。" },
     { date: "2026-09-17", text: "印刷(マンスリー/ウィークリー)で、印刷画面内で用紙の向きを手動で横向きに切り替えると、内容が真っ白になってしまう不具合を修正しました。原因は、印刷表示の切り替えをJSが付けるクラスに頼っていたため、向きの切り替えでプレビューが再計算された際にそのクラスが失われることがあった点でした。今後はどちらの向きを選んでも正しく表示されます(用紙の向きの初期選択が「横」に自動でならない場合があるのは、端末側の仕様のためこちらでは制御できません。お手数ですが手動で切り替えてください)。" },
@@ -2800,7 +2911,7 @@
   // からは一切書き込まない)で日々の控えを残しておく。
 
   const SNAPSHOT_KEY_LABELS = {
-    "v6": "タイマー(最優先/今日中/割込/予定外)",
+    "v6": "タスクと計測記録",
     "history:v1": "履歴",
     "drafts:v1": "下書き",
     "plans:v1": "予定",
@@ -4073,7 +4184,7 @@
     function walk(task, parentPlanId) {
       childrenOf(task.id).forEach((child) => {
         const newId = `planchild_${stamp}_${counter++}_${Math.random().toString(36).slice(2, 7)}`;
-        result.push({ id: newId, label: child.label, parentId: parentPlanId, done: false });
+        result.push({ id: newId, label: child.label, parentId: parentPlanId, done: false, ...taskTimerLink(child) });
         walk(child, newId);
       });
     }
@@ -4092,7 +4203,7 @@
       planChildrenOf(plan, planParentId).forEach((child) => {
         if (child.done) return; // スケジュール中に完了した子タスクは戻さない
         const newId = `someday_${stamp}_${counter++}_${Math.random().toString(36).slice(2, 7)}`;
-        someday.push({ id: newId, label: child.label, parentId: somedayParentId });
+        someday.push({ id: newId, label: child.label, parentId: somedayParentId, ...taskTimerLink(child) });
         walk(child.id, newId);
       });
     }
@@ -4117,7 +4228,7 @@
   // 子タスクを新たに抱えていた場合、元の親(孫)の下へそのまま戻すと
   // いつかツリーの上限(ひ孫まで)を超えてしまう — その時は元の親には
   // 戻さず、収まるようトップレベルへ戻す(子タスクを失わせないため)。
-  function restorePlanToSomeday(plan, parentId) {
+  function restorePlanToSomeday(plan, parentId, linkedItem = plan) {
     let targetParentId = parentId;
     if (targetParentId) {
       const parentDepth = somedayTaskDepth(someday.find((t) => t.id === targetParentId));
@@ -4125,7 +4236,7 @@
       if (parentDepth + 1 + childDepth > SOMEDAY_MAX_DEPTH) targetParentId = null;
     }
     const rootId = `someday_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    someday.push({ id: rootId, label: plan.label, parentId: targetParentId });
+    someday.push({ id: rootId, label: plan.label, parentId: targetParentId, ...taskTimerLink(linkedItem) });
     if (plan.children && plan.children.length) restorePlanChildrenToSomeday(plan, rootId);
   }
 
@@ -4140,7 +4251,7 @@
     function walk(planParentId) {
       planChildrenOf(plan, planParentId).forEach((child) => {
         if (child.done) return;
-        result.push({ id: child.id, label: child.label, parentId: child.parentId || null, done: false });
+        result.push({ id: child.id, label: child.label, parentId: child.parentId || null, done: false, ...taskTimerLink(child) });
         walk(child.id);
       });
     }
@@ -4151,8 +4262,8 @@
   // 予定を今週中トレイへドロップした時の入口。最優先/今日中と違い今週中
   // はいつかと同じく階層を許容するので、子タスクを抱えた予定もそのまま
   // 1チップ(子数バッジ付き)としてまとめて運べる。
-  function restorePlanToThisWeek(weekStart, plan) {
-    const item = { label: plan.label };
+  function restorePlanToThisWeek(weekStart, plan, linkedItem = plan) {
+    const item = { label: plan.label, ...taskTimerLink(linkedItem) };
     if (plan.children && plan.children.length) {
       const children = planChildrenSubtreeForThisWeek(plan);
       if (children.length) item.children = children;
@@ -5448,7 +5559,7 @@
         items[idx].priority = true;
       } else {
         // a plan with no linked item becomes a fresh 最優先 item
-        const item = freshItem(plan.label);
+        const item = Object.assign(freshItem(plan.label), taskTimerLink(plan));
         item.priority = true;
         items.push(item);
       }
@@ -5481,17 +5592,15 @@
       const items = itemsArrayForDate(dateStr);
       const idx = items.findIndex((it) => it.planId === plan.id);
       if (idx >= 0) {
-        if (items[idx].elapsedMs > 0 || items[idx].running) {
-          // real recorded time exists: keep the item, just unlink it from the removed plan
-          items[idx].planId = null;
+        const linked = items[idx];
+        if (dateStr !== state.day && (linked.elapsedMs > 0 || linked.running)) {
+          linked.planId = null;
           sortItemsByPlan(dateStr);
         } else {
-          // nothing was ever tracked: drop the item and send it back to the
-          // いつか backlog — restoring it under its original 子/孫/ひ孫
-          // parent if it had one and that parent is still around
-          const restoreParentId = somedayRestoreParentId(items[idx].somedayParentId);
+          adoptLegacyTaskTimer(linked);
+          const restoreParentId = somedayRestoreParentId(linked.somedayParentId);
           items.splice(idx, 1);
-          restorePlanToSomeday(plan, restoreParentId);
+          restorePlanToSomeday(plan, restoreParentId, linked);
           saveSomeday();
         }
         persistItemsForDate(dateStr);
@@ -5514,13 +5623,14 @@
       const items = itemsArrayForDate(dateStr);
       const idx = items.findIndex((it) => it.planId === plan.id);
       if (idx >= 0) {
-        if (items[idx].elapsedMs > 0 || items[idx].running) {
-          // real recorded time exists: keep the item, just unlink it from the removed plan
-          items[idx].planId = null;
+        const linked = items[idx];
+        if (dateStr !== state.day && (linked.elapsedMs > 0 || linked.running)) {
+          linked.planId = null;
           sortItemsByPlan(dateStr);
         } else {
+          adoptLegacyTaskTimer(linked);
           items.splice(idx, 1);
-          restorePlanToThisWeek(currentWeekStartKey(), plan);
+          restorePlanToThisWeek(currentWeekStartKey(), plan, linked);
         }
         persistItemsForDate(dateStr);
         refreshTimerIfShowing(dateStr);
@@ -5558,10 +5668,10 @@
       const sourceItems = itemsArrayForDate(dateStr);
       const idx = sourceItems.findIndex((it) => it.planId === movedPlan.id);
       const item = idx >= 0 ? sourceItems[idx] : freshItem(movedPlan.label);
-      if (idx >= 0 && (item.elapsedMs > 0 || item.running)) {
-        // real recorded time exists: keep it on its original date, just unlink it
+      if (dateStr !== state.day && (item.elapsedMs > 0 || item.running)) {
         item.planId = null;
       } else {
+        adoptLegacyTaskTimer(item);
         if (idx >= 0) sourceItems.splice(idx, 1);
         item.planId = movedPlan.id;
         ensureItemsArrayForDate(hoverDate).push(item);
@@ -6877,7 +6987,7 @@
     const parent = task.parentId && someday.find(t => t.id === task.parentId);
     someday = someday.filter((t) => t.id !== task.id);
     saveSomeday();
-    const item = freshItem(task.label);
+    const item = Object.assign(freshItem(task.label), taskTimerLink(task));
     item.completed = true;
     item.tasklistSource = { kind: "someday", index: sourceIndex, task: sourceTask };
     recordTasklistCompletion(item, todayStr(), parent?.label || "");
@@ -7285,7 +7395,7 @@
       vibrate(10);
       openTasklistPlanChildEdit(dateStr, plan, child, depth);
     });
-    return chip;
+    return attachTasklistStopwatch(chip, child, savePlans, !!child.done);
   }
 
   // タスクページの今週中の樹形図専用(上のcreateTasklistPlanDescendantChip
@@ -7297,7 +7407,7 @@
       vibrate(10);
       promptTasklistThisWeekChildEdit(weekStart, item, child, depth);
     });
-    return chip;
+    return attachTasklistStopwatch(chip, child, () => persistItemsForWeek(weekStart), !!child.done);
   }
 
   // 展開中のアイテム1つ分、子/孫/ひ孫を階層ごとの行に分けて並べる
@@ -7735,6 +7845,78 @@
     return chip;
   }
 
+  function attachTasklistStopwatch(chip, task, persist, completed = false) {
+    chip.stopwatchBinding = { task, persist, completed };
+    return chip;
+  }
+
+  function updateTasklistStopwatch(control) {
+    const { task, completed } = control.stopwatchBinding;
+    const timer = taskTimerFor(task) || task;
+    const elapsed = Math.max(0, Number(currentElapsed(timer)) || 0);
+    const running = !completed && !!timer.running;
+    const time = formatTime(elapsed);
+    control.querySelector(".tasklist-stopwatch-time").textContent = time.startsWith("00:") ? time.slice(3) : time;
+    control.classList.toggle("running", running);
+    const glyph = control.querySelector(".tasklist-stopwatch-icon");
+    if (glyph) glyph.textContent = running ? "■" : "▶";
+    if (!completed) {
+      control.setAttribute("aria-label", labelOf(task, "タスク") + (running ? "の計測を停止" : "の計測を開始"));
+      control.setAttribute("aria-pressed", String(running));
+    }
+  }
+
+  function wrapTasklistStopwatch(chip) {
+    const binding = chip.stopwatchBinding;
+    if (!binding) return chip;
+    const { task, persist, completed } = binding;
+    const row = document.createElement("div");
+    row.className = "tasklist-timed-chip";
+    const control = document.createElement(completed ? "span" : "button");
+    control.className = "tasklist-stopwatch";
+    control.stopwatchBinding = binding;
+    if (!completed) {
+      control.type = "button";
+      const glyph = document.createElement("span");
+      glyph.className = "tasklist-stopwatch-icon";
+      glyph.setAttribute("aria-hidden", "true");
+      control.appendChild(glyph);
+      control.addEventListener("click", e => {
+        e.stopPropagation();
+        if (task.completed || task.done || rolloverIfNeeded()) {
+          buildRows();
+          render();
+          return;
+        }
+        const timer = ensureTaskTimer(task);
+        if (timer.running) stopIfRunning(timer);
+        else {
+          for (const { item } of allTrackedEntries()) {
+            if (item !== timer) stopIfRunning(item);
+          }
+          timer.running = true;
+          timer.startedAt = Date.now();
+        }
+        persist();
+        saveState();
+        render();
+      });
+    } else {
+      control.classList.add("completed");
+      control.setAttribute("aria-label", "所要時間");
+    }
+    const time = document.createElement("span");
+    time.className = "tasklist-stopwatch-time";
+    control.appendChild(time);
+    updateTasklistStopwatch(control);
+    row.append(chip, control);
+    return row;
+  }
+
+  function tickTasklistStopwatches() {
+    tasklistUnifiedList.querySelectorAll(".tasklist-stopwatch").forEach(updateTasklistStopwatch);
+  }
+
   function appendTasklistChildCountBadge(chip, count) {
     const badge = document.createElement("span");
     badge.className = "cal-child-count-badge";
@@ -7802,7 +7984,7 @@
   function completedSourceChip(item, depth = 0, hasChildren = false) {
     const chip = markTasklistCompleted(createTasklistRowChip(labelOf(item, "タスク"), depth, { hasChildren }));
     chip.addEventListener("click", () => promptRegularTaskEdit(state.day, item));
-    return chip;
+    return attachTasklistStopwatch(chip, item, saveState, true);
   }
 
   // 最優先/今日中(その日限定・子を持たないフラットなタスク)1欄分。
@@ -7822,7 +8004,8 @@
         () => [],
         PLAN_CHILD_MAX_DEPTH,
         () => {
-          const chip = createTasklistRowChip(labelOf(item, fallbackLabel), 0);
+          const chip = attachTasklistStopwatch(createTasklistRowChip(labelOf(item, fallbackLabel), 0),
+            item, () => persistItemsForDate(dateStr), !!item.completed);
           if (item.completed) {
             markTasklistCompleted(chip);
             chip.addEventListener("click", () => promptRegularTaskEdit(dateStr, item));
@@ -7879,7 +8062,7 @@
       const item = document.createElement("li");
       const chip = createChipFn(task, depth);
       chip.dataset.somedayId = getId(task);
-      item.appendChild(chip);
+      item.appendChild(wrapTasklistStopwatch(chip));
       list.appendChild(item);
 
       const children = depth < maxDepth ? getChildren(task) : [];
@@ -7936,7 +8119,7 @@
       tasksAtDepth.forEach((task) => {
         const chip = createChipFn(task, depth);
         chip.dataset.somedayId = getId(task);
-        cell.appendChild(chip);
+        cell.appendChild(wrapTasklistStopwatch(chip));
       });
       col.appendChild(cell);
 
@@ -7974,7 +8157,12 @@
       if (depth === 0) {
         const rootChip = createTasklistRowChip(labelOf(plan, "予定"), 0, { hasChildren: directChildCount > 0 });
         rootChip.dataset.plannerInk = plannerInkForPlan(plan);
-        rootChip.classList.toggle("planner-completed", !!itemsArrayForDate(dateStr).find(it => it.planId === plan.id)?.completed);
+        const linkedItem = itemsArrayForDate(dateStr).find(it => it.planId === plan.id);
+        rootChip.classList.toggle("planner-completed", !!linkedItem?.completed);
+        if (rootChip.dataset.plannerInk === "green") {
+          attachTasklistStopwatch(rootChip, linkedItem || plan,
+            linkedItem ? () => persistItemsForDate(dateStr) : savePlans, !!linkedItem?.completed);
+        }
         if (directChildCount > 0) appendTasklistChildCountBadge(rootChip, directChildCount);
         rootChip.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -7998,7 +8186,7 @@
         const item = itemsArrayForDate(dateStr).find(it => it.planId === p.id);
         const hasVisibleChildren = planChildrenOf(p, null).some(child => !child.done || !completionArchived(child));
         const completedGreen = item?.completed && !completionArchived(item) && plannerInkForPlan(p) === "green";
-        return hasVisibleChildren || completedGreen;
+        return hasVisibleChildren || completedGreen || (plannerInkForPlan(p) === "green" && !item?.completed);
       })
       .sort((a, b) => a.startMin - b.startMin)
       .forEach((plan) => container.appendChild(buildTasklistPlanFamilyTree(plan, dateStr)));
@@ -8019,7 +8207,7 @@
 
     const grid = buildTasklistTreeGrid(item, getChildren, PLAN_CHILD_MAX_DEPTH, (task, depth) => {
       if (depth === 0) {
-        const rootChip = createTasklistRowChip(labelOf(item, "今週中タスク"), 0, { hasChildren: directChildCount > 0 });
+        const rootChip = attachTasklistStopwatch(createTasklistRowChip(labelOf(item, "今週中タスク"), 0, { hasChildren: directChildCount > 0 }), item, () => persistItemsForWeek(weekStart));
         if (directChildCount > 0) appendTasklistChildCountBadge(rootChip, directChildCount);
         bindTasklistReorderChip(rootChip, wrapper, listEl, () => promptWeeklyTaskEdit(weekStart, item), () => {
           captureUndoSnapshot();
@@ -8076,7 +8264,7 @@
     const childCount = childrenOf(task.id).length;
     if (depth < SOMEDAY_MAX_DEPTH && childCount > 0) appendTasklistChildCountBadge(chip, childCount);
     chip.addEventListener("click", () => handleSomedayChipTap(task, true));
-    return chip;
+    return attachTasklistStopwatch(chip, task, saveSomeday);
   }
 
   // いつかタスク1件ぶんの樹形図を、長押しドラッグでルートごと(子孫を
@@ -8093,7 +8281,7 @@
       const completed = completedById.get(t.id);
       if (completed) return completedSourceChip(completed, depth, getChildren(t).length > 0);
       if (depth === 0) {
-        const rootChip = createTasklistRowChip(t.label, 0, { hasChildren: isParent });
+        const rootChip = attachTasklistStopwatch(createTasklistRowChip(t.label, 0, { hasChildren: isParent }), t, saveSomeday);
         if (isParent) {
           const base = ensureParentColor(rootSomedayTask(t));
           rootChip.style.borderColor = base;
@@ -8162,6 +8350,8 @@
   const tasklistArchiveOpenDates = new Map();
   const tasklistArchiveHost = document.getElementById("tasklistArchiveHost");
   const tasklistTimerDetails = document.getElementById("tasklistTimerDetails");
+  tasklistTimerDetails.hidden = true;
+  tasklistTimerDetails.inert = true;
   const tasklistLogSection = document.getElementById("tasklistLogSection");
   const tasklistTimerLabel = document.getElementById("tasklistTimerLabel");
   const tasklistTimerTotal = document.getElementById("tasklistTimerTotal");
@@ -8286,9 +8476,8 @@
   function openTasklistLog() {
     if (activePage !== TASKLIST_PAGE) goToPage(TASKLIST_PAGE);
     if (!isLive()) goToDate(state.day);
-    tasklistTimerDetails.open = true;
     requestAnimationFrame(() => {
-      if (activePage === TASKLIST_PAGE && tasklistTimerDetails.open) scrollTasklistLogIntoView();
+      if (activePage === TASKLIST_PAGE) scrollTasklistLogIntoView();
     });
   }
   document.getElementById("tasklistLogJumpBtn").addEventListener("click", openTasklistLog);
@@ -8303,6 +8492,7 @@
   //   今週中]→…(内容がある週だけ繰り返す)→[いつか]
   // カテゴリの見出しは一切出さない — 並び順そのものが「時系列順」を表す。
   function renderTasklistUnifiedList() {
+    reconcileTaskTimers();
     tasklistUnifiedList.innerHTML = "";
     const currentWeekStart = mondayOfWeek(state.day);
 
@@ -8424,7 +8614,7 @@
   // vibrate/renderCalendarを行うこと。
   function addSomedayTaskToThisWeek(weekStart, task) {
     const taskIsParent = isParentTask(task.id);
-    const item = { label: task.label };
+    const item = { label: task.label, ...taskTimerLink(task) };
     if (taskIsParent) {
       const children = buildPlanChildrenFromSomedayTask(task);
       if (children.length) item.children = children;
@@ -8464,7 +8654,7 @@
     const idx = items.indexOf(item);
     if (idx >= 0) items.splice(idx, 1);
     persistItemsForWeek(weekStart);
-    const logItem = freshItem(item.label);
+    const logItem = Object.assign(freshItem(item.label), taskTimerLink(item));
     logItem.completed = true;
     logItem.tasklistSource = { kind: "weekly", weekStart, index: idx, task: JSON.parse(JSON.stringify(item)) };
     recordTasklistCompletion(logItem);
@@ -9020,7 +9210,7 @@
           if (idxForRestore >= 0) weekItemsForRestore.splice(idxForRestore, 1);
           persistItemsForWeek(weekStartForRestore);
           const rootId = `someday_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-          someday.push({ id: rootId, label: labelOf(item, fallbackLabel), parentId: null });
+          someday.push({ id: rootId, label: labelOf(item, fallbackLabel), parentId: null, ...taskTimerLink(item) });
           if (item.children && item.children.length) restorePlanChildrenToSomeday({ children: item.children }, rootId);
           saveSomeday();
           vibrate(20);
@@ -9039,7 +9229,7 @@
           if (idxForZone >= 0) weekItemsForZone.splice(idxForZone, 1);
           persistItemsForWeek(weekStartForZone);
           const zoneDate = targetCol.dataset.date;
-          const zoneItem = freshItem(labelOf(item, fallbackLabel));
+          const zoneItem = Object.assign(freshItem(labelOf(item, fallbackLabel)), taskTimerLink(item));
           if (item.memo) zoneItem.memo = item.memo;
           ensureItemsArrayForDate(zoneDate).push(zoneItem);
           sortItemsByPlan(zoneDate);
@@ -9085,7 +9275,7 @@
         if (item.children && item.children.length) newPlan.children = item.children.map((c) => ({ ...c }));
         if (item.memo) newPlan.memo = item.memo;
         addPlan(targetDate, newPlan);
-        const newItem = freshItem(labelOf(item, fallbackLabel));
+        const newItem = Object.assign(freshItem(labelOf(item, fallbackLabel)), taskTimerLink(item));
         newItem.planId = planId;
         ensureItemsArrayForDate(targetDate).push(newItem);
         sortItemsByPlan(targetDate);
@@ -9103,17 +9293,12 @@
       }
 
       if (overUnplannedBox) {
-        if (item.elapsedMs > 0 || item.running) {
-          // real recorded time exists: refuse the move so it isn't lost,
-          // いつか entries carry no time fields to hold it
-          vibrate([10, 30, 10]);
-          return;
-        }
         captureUndoSnapshot();
+        adoptLegacyTaskTimer(item);
         const items = itemsArrayForDate(dateStr);
         const idx = items.indexOf(item);
         if (idx >= 0) items.splice(idx, 1);
-        someday.push({ id: `someday_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, label: labelOf(item, fallbackLabel), parentId: somedayRestoreParentId(item.somedayParentId) });
+        someday.push({ id: `someday_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, label: labelOf(item, fallbackLabel), parentId: somedayRestoreParentId(item.somedayParentId), ...taskTimerLink(item) });
         saveSomeday();
         persistItemsForDate(dateStr);
         refreshTimerIfShowing(dateStr);
@@ -9123,19 +9308,13 @@
       }
 
       if (overThisWeekBox) {
-        if (item.elapsedMs > 0 || item.running) {
-          // real recorded time exists: refuse the move so it isn't lost,
-          // 今週中 entries carry no time fields to hold it (same guard as
-          // the いつか restore above)
-          vibrate([10, 30, 10]);
-          return;
-        }
         captureUndoSnapshot();
+        adoptLegacyTaskTimer(item);
         const items = itemsArrayForDate(dateStr);
         const idx = items.indexOf(item);
         if (idx >= 0) items.splice(idx, 1);
         const weekStart = currentWeekStartKey();
-        const weekItem = { label: labelOf(item, fallbackLabel) };
+        const weekItem = { label: labelOf(item, fallbackLabel), ...taskTimerLink(item) };
         if (item.memo) weekItem.memo = item.memo;
         ensureItemsArrayForWeek(weekStart).push(weekItem);
         persistItemsForWeek(weekStart);
@@ -9609,7 +9788,7 @@
         // マンスリーの日付セルへ直接ドロップした場合だけ、そのままマンス
         // リーにも表示する(タスクは原則マンスリーに出さない方針の例外)。
         const dateStr = targetMonthlyCell.dataset.date;
-        const item = freshItem(task.label);
+        const item = Object.assign(freshItem(task.label), taskTimerLink(task));
         item.somedayParentId = task.parentId || null;
         item.showOnMonthly = true;
         ensureItemsArrayForDate(dateStr).push(item);
@@ -9627,7 +9806,7 @@
         // ログのタスク一覧に落とした場合も、時間は決めず現在表示中の日付の
         // タスクとして追加する
         const dateStr = viewingDate;
-        const item = freshItem(task.label);
+        const item = Object.assign(freshItem(task.label), taskTimerLink(task));
         item.somedayParentId = task.parentId || null;
         ensureItemsArrayForDate(dateStr).push(item);
         sortItemsByPlan(dateStr);
@@ -9645,7 +9824,7 @@
         // (priority:trueのフラグ付き)として移る(子タスクがあれば通常の
         // 昇格処理で救う)。
         const dateStr = weekAnchor;
-        const item = freshItem(task.label);
+        const item = Object.assign(freshItem(task.label), taskTimerLink(task));
         item.priority = true;
         item.somedayParentId = task.parentId || null;
         ensureItemsArrayForDate(dateStr).push(item);
@@ -9664,7 +9843,7 @@
       const dateStr = targetCol.dataset.date;
 
       if (overZone) {
-        const item = freshItem(task.label);
+        const item = Object.assign(freshItem(task.label), taskTimerLink(task));
         item.somedayParentId = task.parentId || null;
         ensureItemsArrayForDate(dateStr).push(item);
         sortItemsByPlan(dateStr);
@@ -9688,7 +9867,7 @@
       const taskIsParent = isParentTask(task.id);
       if (taskIsParent) newPlan.children = buildPlanChildrenFromSomedayTask(task);
       addPlan(dateStr, newPlan);
-      const item = freshItem(task.label);
+      const item = Object.assign(freshItem(task.label), taskTimerLink(task));
       item.planId = id;
       item.somedayParentId = task.parentId || null;
       ensureItemsArrayForDate(dateStr).push(item);
@@ -10149,6 +10328,7 @@
   const updateWeeklyCalScrollbar = makeCalScrollbarController(weeklyWeekBodyEl, weeklyCalScrollbarEl, weeklyCalScrollbarThumbEl);
 
   function renderCalendar() {
+    reconcileTaskTimers();
     clearLongPress(); // the grid is about to be torn down and rebuilt
     if (planDrawCtx) onPlanRangeDrawEnd({ type: "pointercancel" });
     if (planDragCtx) onPlanDragEnd({ type: "pointercancel" });
@@ -11520,7 +11700,7 @@
     weeklyWeekAnchor = saved?.weekly || mondayOfWeek(today);
     monthAnchor = saved?.month || firstOfMonthStr(today);
     weekAnchor = dailyWeekAnchor; // initial calendar pointers are daily
-    const showLog = lastPage === TASKLIST_PAGE && (restoreLegacyLogPage || saved?.logOpen === true);
+    const showLog = false;
     tasklistTimerDetails.open = showLog;
     viewingDate = showLog ? (saved?.logDate || today) : today;
     viewScroll = saved?.scroll || { daily: null, weekly: null, tasklist: null, log: null };
@@ -11775,7 +11955,13 @@
         time.className = "active-timer-time";
         link.append(status, label, time);
         link.addEventListener("click", () => {
-          openTasklistLog();
+          if (activePage !== TASKLIST_PAGE) goToPage(TASKLIST_PAGE);
+          requestAnimationFrame(() => {
+            const control = [...tasklistUnifiedList.querySelectorAll(".tasklist-stopwatch")].find(el =>
+              (taskTimerFor(el.stopwatchBinding.task) || el.stopwatchBinding.task) === item);
+            if (control) control.scrollIntoView({block: "center", inline: "nearest"});
+            else scrollTasklistLogIntoView();
+          });
         });
         const stop = document.createElement("button");
         stop.type = "button";
@@ -11798,7 +11984,7 @@
       const formatted = formatTime(Math.max(0, currentElapsed(item)));
       if (row.label.textContent !== name) {
         row.label.textContent = name;
-        row.link.setAttribute("aria-label", name + "の計測中のログを開く");
+        row.link.setAttribute("aria-label", name + "のタスクを表示");
         row.stop.setAttribute("aria-label", name + "の計測を停止");
       }
       if (row.time.textContent !== formatted) row.time.textContent = formatted;
@@ -11811,8 +11997,9 @@
   function render(opts) {
     const tickOnly = !!(opts && opts.tickOnly);
     renderActiveTimerBar();
+    tickTasklistStopwatches();
     let total = 0;
-    state.items.forEach((item) => {
+    [...state.items, ...state.taskTimers].forEach((item) => {
       total += currentElapsed(item);
     });
 
@@ -11844,7 +12031,9 @@
 
     totalTimeEl.textContent = formatTime(total);
     const timerLabel = isLive() ? "今日の計測" : "今日の計測・日付変更中";
-    const timerTotal = formatTime(total + choreElapsed);
+    const timerTotal = formatTime(total);
+    const inlineTotal = document.getElementById("tasklistInlineTotal");
+    if (inlineTotal && inlineTotal.textContent !== timerTotal) inlineTotal.textContent = timerTotal;
     if (tasklistTimerLabel.textContent !== timerLabel) tasklistTimerLabel.textContent = timerLabel;
     if (tasklistTimerTotal.textContent !== timerTotal) tasklistTimerTotal.textContent = timerTotal;
     renderBreakdown();
@@ -12010,6 +12199,17 @@
   migratePriorityTasksToItems();
   unlinkOrphanedPlanIds();
   rolloverIfNeeded();
+  reconcileTaskTimers();
+  // The old interruption/chore controls are retired. Keep existing recorded
+  // time, but do not let a now-hidden special timer continue indefinitely.
+  let retiredTimer = false;
+  for (const item of [state.sidework, state.interrupt, state.chore, ...state.items.filter(it => !greenTaskItem(state.day, it))]) {
+    if (item.running) { stopIfRunning(item); retiredTimer = true; }
+  }
+  const activeTasks = allTrackedEntries().map(entry => entry.item)
+    .filter(item => item.running).sort((a,b) => b.startedAt - a.startedAt);
+  activeTasks.slice(1).forEach(item => { stopIfRunning(item); retiredTimer = true; });
+  if (retiredTimer) saveState();
   const initialPage = loadLastPage();
   restoreViewMemoryForBoot(initialPage);
   sortItemsByPlan(state.day);

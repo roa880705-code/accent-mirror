@@ -197,11 +197,7 @@ async function switchTab(page, tab, touch=true) {
     const v = document.getElementById('pages').getBoundingClientRect();
     return Math.abs(p.left-v.left)<1 && Math.abs(p.width-v.width)<1;
   });
-  if(timer){
-    const jump=page.locator('#tasklistLogJumpBtn');
-    if(touch)await jump.tap();else await jump.click();
-    await page.locator('#tasklistTimerDetails[open] summary').waitFor();
-  }
+
 }
 const readView = page => page.evaluate(()=>JSON.parse(localStorage.getItem('todoStopwatch:viewMemory:v1')));
 const todayInfo = page => page.evaluate(()=>{
@@ -262,48 +258,36 @@ test('Today returns only the active date range; compact headers fit 320px',async
   }finally{await context.close();}
 });
 
-test('running timer strip tracks independent regular and interruption timers, survives reload, stops the correct timer',async()=>{
-  const {page,context,errors}=await open(390,740,true,'dark',[]);
+test('running timer strip tracks one task, survives reload, and focuses the correct task',async()=>{
+  const {page,context,errors}=await open(390,740,true,'dark',family);
   try{
     const bar=page.locator('#activeTimerBar');
+    const timer=label=>list(page).getByRole('button',{name:label+'の計測を開始',exact:true});
     await bar.waitFor({state:'hidden'});
-    await switchTab(page,'task');
-    await page.locator('#list .add-row').tap();
-    await page.locator('#list .row-input').fill('資料を作る');
-    await page.locator('#list .row-toggle').tap();
-    await bar.getByRole('button',{name:'資料を作るの計測を停止'}).waitFor();
-    await page.locator('#sideworkCircle').tap();
-    assert.equal(await bar.locator('.active-timer-row').count(),2);
-    const first=await bar.locator('.active-timer-time').first().textContent();
+    await timer(family[0].label).tap();
+    await bar.getByRole('button',{name:family[0].label+'の計測を停止'}).waitFor();
+    const first=await bar.locator('.active-timer-time').textContent();
     await page.waitForFunction(time=>document.querySelector('.active-timer-time').textContent!==time,first);
+    await timer(family[1].label).tap();
+    assert.equal(await bar.locator('.active-timer-row').count(),1);
+    const stop=bar.getByRole('button',{name:family[1].label+'の計測を停止'});
+    await stop.waitFor();
     for(const tab of ['settings','tasklist','monthly','weekly','daily']){
       await switchTab(page,tab);
-      assert.equal(await bar.locator('.active-timer-row').count(),2);
+      assert.equal(await bar.locator('.active-timer-row').count(),1);
       assert(await bar.evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<innerHeight&&r.left>=0&&r.right<=innerWidth}));
     }
     await page.reload();
     await page.locator('.tab-daily.active').waitFor();
-    assert.equal(await bar.locator('.active-timer-row').count(),2);
-    await bar.getByRole('button',{name:'資料を作るの計測を停止'}).tap();
-    assert.equal(await bar.locator('.active-timer-row').count(),1);
-    assert.equal(await page.locator('.tab-daily.active').count(),1);
-    const saved=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
-    assert.equal(saved.items[0].running,false);
-    assert.equal(saved.sidework.running,true);
-    assert(saved.segments.some(s=>s.label==='資料を作る'));
-    await bar.getByRole('button',{name:'割込の計測中のログを開く'}).tap();
+    await stop.waitFor();
+    await bar.getByRole('button',{name:family[1].label+'のタスクを表示'}).tap();
     await page.locator('.tab-tasklist.active').waitFor();
-    // A live timer can be stopped while viewing a historical date; no draft timer changes.
-    const date=await todayInfo(page);
-    const past=await page.evaluate(()=>{const d=new Date();d.setDate(d.getDate()-1);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')});
-    await page.locator('#dayPicker').fill(past);
-    await bar.getByRole('button',{name:'割込の計測を停止'}).tap();
+    await list(page).getByRole('button',{name:family[1].label+'の計測を停止',exact:true}).tap();
     await bar.waitFor({state:'hidden'});
-    assert.equal(await page.locator('#dayPicker').inputValue(),past);
-    const end=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
-    assert.equal(end.day,date.daily);
-    assert.equal(end.sidework.running,false);
-    assert(end.segments.some(s=>s.label==='割込'));
+    const saved=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    assert(saved.taskTimers.some(t=>t.label===family[0].label&&t.elapsedMs>0&&!t.running));
+    assert(saved.taskTimers.some(t=>t.label===family[1].label&&t.elapsedMs>0&&!t.running));
+    assert(saved.segments.some(t=>t.label===family[0].label));
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 });
@@ -576,31 +560,20 @@ test('calendar hints disappear after learning, preserve gestures and keep the mo
   }finally{await context.close();}
 });
 
-test('log empty hint guides explicit add and naming; populated lists stay uncluttered',async()=>{
+test('empty task hint guides creation; inline timer starts and stops without a second list',async()=>{
   const {page,context,errors}=await open(390,740,true,'light',[]);
   try {
-    await switchTab(page,'task');
-    const hint=page.locator('#logEmptyHint');
-    await hint.waitFor({state:'visible'});
-    assert((await hint.textContent()).includes('開始'));
-    const today=await todayInfo(page);
-    const future=await page.evaluate(()=>{const d=new Date();d.setDate(d.getDate()+1);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')});
-    await page.locator('#dayPicker').fill(future);
-    assert((await hint.textContent()).includes('今日の画面'));
-    await page.locator('#dayPicker').fill(today.daily);
-    assert((await hint.textContent()).includes('開始'));
-    await page.locator('#list .add-row').tap();
-    await hint.waitFor({state:'detached'});
-    const name=page.locator('#list .row-input');
-    assert.equal(await name.evaluate(e=>e===document.activeElement),true);
-    await name.fill('初めての計測');
-    await page.locator('#list .row-toggle').tap();
+    await page.locator('#tasklistEmptyPanel').waitFor();
+    await page.locator('#emptyAddTodayBtn').tap();
+    await page.locator('#nameModalInput').fill('初めての計測');
+    await page.locator('#nameModalOk').tap();
+    await chip(page,'初めての計測').waitFor();
+    await list(page).getByRole('button',{name:'初めての計測の計測を開始',exact:true}).tap();
     await page.locator('#activeTimerBar').getByRole('button',{name:'初めての計測の計測を停止'}).waitFor();
-    await page.locator('#list .row-toggle').tap();
-    await switchTab(page,'tasklist');
+    await list(page).getByRole('button',{name:'初めての計測の計測を停止',exact:true}).tap();
+    await page.locator('#activeTimerBar').waitFor({state:'hidden'});
     assert.equal(await page.locator('#tasklistEmptyPanel').isVisible(),false);
-    await switchTab(page,'task');
-    assert.equal(await hint.count(),0);
+    assert.equal(await page.locator('#tasklistTimerDetails').isVisible(),false);
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 });
@@ -796,9 +769,7 @@ test('release journey: guest and login retry, task/plan/timer, two-device sync, 
     await enterFirstTask(p,task);
     await makePlanInDaily(p);
     await switchTab(p,'task');
-    const rowIndex=await p.locator('#list .row-input').evaluateAll((els,label)=>els.findIndex(e=>e.value===label),task);
-    assert(rowIndex>=0);
-    await p.locator('#list .row').nth(rowIndex).locator('.row-toggle').tap();
+    await list(p).getByRole('button',{name:task+'の計測を開始',exact:true}).tap();
     const stop=p.locator('#activeTimerBar').getByRole('button',{name:task+'の計測を停止'});
     await stop.waitFor();
     await switchTab(p,'daily');
@@ -807,7 +778,7 @@ test('release journey: guest and login retry, task/plan/timer, two-device sync, 
     await syncFixture(p);
     await fixtureEventually(()=>{
       const s=cloud.rows('fixture-a').get('v6')?.value;
-      return !!s?.items?.some(t=>t.label===task&&t.elapsedMs>0&&!t.running)&&
+      return !!s?.taskTimers?.some(t=>t.label===task&&t.elapsedMs>0&&!t.running)&&
         !!s?.segments?.some(x=>x.label===task)&&!!cloud.rows('fixture-a').get('plans:v1');
     },'task, plan and completed timer were not synchronized');
     assert(!JSON.stringify([...cloud.rows('fixture-a').values()]).includes(guest));
@@ -821,9 +792,9 @@ test('release journey: guest and login retry, task/plan/timer, two-device sync, 
     await switchTab(q,'daily');
     assert.equal(await q.locator('#calendarWeekGrid .cal-plan-block').count(),1);
     await switchTab(q,'task');
-    assert.equal(await q.locator('#list .row-input').evaluateAll(els=>els.map(e=>e.value)).then(v=>v.includes(task)),true);
+    await list(q).getByRole('button',{name:task+'の計測を開始',exact:true}).waitFor();
     const linked=await q.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
-    assert(linked.items.some(i=>i.label===task&&i.elapsedMs>0&&!i.running));
+    assert(linked.taskTimers.some(i=>i.label===task&&i.elapsedMs>0&&!i.running));
     assert(linked.items.some(i=>!!i.planId));
     await switchTab(q,'tasklist');
     cb.failWrites=true;
@@ -1186,10 +1157,20 @@ async function verifyTaskTrayPlacementReadout(engine){
       const source=page.locator(selector).filter({hasText:label});
       await drag({prefix:'calendar',source,label,firstDate:today.daily,minute:600,checkLeave:true,cancel:true});
     }
+    await switchTab(page,'tasklist',false);
+    const startTimer=list(page).getByRole('button',{name:'日いつかの計測を開始',exact:true});
+    await startTimer.click();
+    await page.waitForTimeout(1100);
+    await list(page).getByRole('button',{name:'日いつかの計測を停止',exact:true}).click();
+    const timerBefore=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')).taskTimers.find(t=>t.label==='日いつか'));
+    await switchTab(page,'daily',false);
     for(const [selector,label] of daily){
       const source=page.locator(selector).filter({hasText:label});
       await drag({prefix:'calendar',source,label,firstDate:today.daily,minute:600});
     }
+    const stateAfter=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    assert(stateAfter.items.some(it=>it.label==='日いつか'&&it.planId&&it.taskTimerId===timerBefore.id));
+    assert.equal(stateAfter.taskTimers.find(t=>t.id===timerBefore.id).elapsedMs,timerBefore.elapsedMs);
     await switchTab(page,'weekly');
     await page.locator('#weeklyNextBtn').tap();
     await page.locator('#weeklyTaskVisibilityBtn').tap();
@@ -1548,6 +1529,70 @@ async function verifyTaskCompletionArchive(engine){
   }finally{await context.close();}
 }
 
+async function verifyInlineStopwatch(engine){
+  const {page,context,errors}=await open(390,844,true,'light',[],engine);
+  try{
+    await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
+    const {daily,weekly}=await todayInfo(page);
+    const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    const item=(label,priority=false,planId=null)=>({label,priority,planId,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false});
+    state.items=[item('優先',true),item('今日'),item('予定内',false,'green'),item('赤予定',false,'red')];
+    state.items[1].elapsedMs=3000;
+    const plans=[{id:'green',label:'予定内',plannerInk:'green',startMin:540,endMin:600,children:[{id:'pc',label:'予定内の子',parentId:null,done:false}]},
+      {id:'red',label:'赤予定',plannerInk:'red',startMin:660,endMin:720,children:[{id:'rc',label:'赤予定の子',parentId:null,done:false}]}];
+    const week=[{label:'今週',children:[{id:'wc',label:'今週の子',parentId:null,done:false}]}];
+    const someday=[{id:'s',label:'いつか',parentId:null},{id:'sc',label:'いつかの子',parentId:'s'}];
+    await context.addInitScript(({state,daily,weekly,plans,week,someday})=>{
+      if(localStorage.getItem('inline-fixture'))return;
+      localStorage.setItem('inline-fixture','1');
+      const prefix='todoStopwatch:profile:v1:guest:todoStopwatch:';
+      for(const [key,value] of Object.entries({'v6':state,'plans:v1':{[daily]:plans},'thisWeekTasks:v1':{[weekly]:week},'someday:v1':someday}))localStorage.setItem(prefix+key,JSON.stringify(value));
+    },{state,daily,weekly,plans,week,someday});
+    await page.reload();
+    const start=label=>list(page).getByRole('button',{name:label+'の計測を開始',exact:true});
+    const stop=label=>list(page).getByRole('button',{name:label+'の計測を停止',exact:true});
+    const read=()=>page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    const labels=['優先','今日','予定内','予定内の子','赤予定の子','今週','今週の子','いつか','いつかの子'];
+    for(const label of labels)await start(label).waitFor();
+    assert.equal(await start('赤予定').count(),0);
+    assert.equal(await page.locator('#tasklistTimerDetails').isVisible(),false);
+    assert.equal(await start('今日').locator('.tasklist-stopwatch-time').textContent(),'00:03');
+    for(const label of labels){
+      await start(label).tap();
+      await stop(label).waitFor();
+      assert.equal((await read()).taskTimers.filter(t=>t.running).length,1);
+    }
+    const timerId=(await read()).taskTimers.find(t=>t.label==='いつかの子').id;
+    await page.waitForTimeout(1100);
+    await stop('いつかの子').tap();
+    const before=(await read()).taskTimers.find(t=>t.id===timerId).elapsedMs;
+    assert(before>=1000);
+    await start('いつかの子').tap();
+    await page.waitForTimeout(1100);
+    await chip(page,'いつかの子').tap();
+    await modal(page).waitFor();
+    await page.locator('#somedayChoiceCompleteBtn').tap();
+    assert.equal(await start('いつかの子').count(),0);
+    assert.equal(await stop('いつかの子').count(),0);
+    const done=chip(page,'いつかの子').locator('..').locator('.tasklist-stopwatch-time');
+    assert.notEqual(await done.textContent(),'00:00');
+    const record=(await read()).taskTimers.find(t=>t.id===timerId);
+    assert(record.completed&&!record.running&&record.elapsedMs>before&&record.tasklistCompletionId);
+    await page.reload();
+    assert.equal(await chip(page,'いつかの子').locator('..').locator('.tasklist-stopwatch.completed').count(),1);
+    await page.clock.setFixedTime(new Date((await page.evaluate(()=>Date.now()))+86400000));
+    const group=page.locator('#tasklistCompletedArchive details[data-completed-date="'+daily+'"]');
+    await group.waitFor();
+    assert.equal(await group.locator('.tasklist-archive-row').filter({hasText:'いつかの子'}).locator('.tasklist-log-duration').count(),1);
+    assert.equal((await read()).taskTimers.length,0);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+test('inline stopwatch supports every green task, exclusive running, completion and midnight history',async()=>{await verifyInlineStopwatch(browser);});
+test('WebKit inline stopwatch supports every green task and midnight history',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();try{await verifyInlineStopwatch(engine);}finally{await engine.close();}
+});
+
 test('task page completion archive preserves source placement, undo and midnight rollover',async()=>{
   await verifyTaskCompletionArchive(browser);
 });
@@ -1593,7 +1638,7 @@ async function verifyUnifiedTaskLog(engine){
     await page.locator('.tab-tasklist.active').waitFor();
     assert.equal(await page.locator('.tab-btn').count(),5);
     assert.equal(await page.locator('#pagesTrack > .page').count(),5);
-    assert.equal(await page.locator('#tasklistTimerDetails').evaluate(e=>e.open),true);
+    assert.equal(await page.locator('#tasklistTimerDetails').isVisible(),false);
     assert.equal(await page.evaluate(()=>localStorage.getItem('todoStopwatch:lastPage:v1')),'1');
     const archive=page.locator('#tasklistCompletedArchive');
     await archive.waitFor();
@@ -1619,18 +1664,18 @@ async function verifyUnifiedTaskLog(engine){
     await page.locator('#openHistoryBtn').tap();
     await page.locator('#historyModal').waitFor();
     await page.locator('#historyModalClose').tap();
-    // The whole view is still one vertical scroller, not two nested lists.
-    assert.equal(await page.locator('.list-wrap').evaluate(e=>getComputedStyle(e).overflowY),'visible');
-    await page.locator('#tasklistTimerDetails > summary').tap();
-    await page.locator('#tasklistTimerDetails:not([open])').waitFor();
+    // The entire view has no duplicate timer list.
+    assert.equal(await page.locator('#tasklistTimerDetails').isVisible(),false);
     await page.locator('#tasklistLogJumpBtn').tap();
-    await page.locator('#tasklistTimerDetails[open]').waitFor();
-    const edit=page.locator('#list .row-input').first();
-    await edit.waitFor();
-    await edit.fill('今日の作業・変更');
+    await chip(page,'今日の作業').tap();
+    await page.locator('#somedayChoiceEditBtn').tap();
+    await page.locator('#nameModalInput').fill('今日の作業・変更');
+    await page.locator('#nameModalOk').tap();
     await chip(page,'今日の作業・変更').waitFor();
-    assert.equal(await edit.evaluate(e=>e===document.activeElement),true);
-    await edit.fill('今日の作業');
+    await chip(page,'今日の作業・変更').tap();
+    await page.locator('#somedayChoiceEditBtn').tap();
+    await page.locator('#nameModalInput').fill('今日の作業');
+    await page.locator('#nameModalOk').tap();
     await chip(page,'今日の作業').waitFor();
     // A day rollover merges newly archived timer time with the exact completed task.
     await page.clock.setFixedTime(new Date((await page.evaluate(()=>Date.now()))+86400000));
@@ -1643,7 +1688,7 @@ async function verifyUnifiedTaskLog(engine){
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 }
-test('unified task log merges dates and exact completion IDs, migrates the old tab and retains timer controls',async()=>{
+test('unified task log merges dates and exact completion IDs, migrates the old tab and retires standalone controls',async()=>{
   await verifyUnifiedTaskLog(browser);
 });
 test('WebKit unified task log merges dates and preserves old records',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{

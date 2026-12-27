@@ -46,15 +46,15 @@ function harness({raw=JSON.stringify(fixture()),today=TODAY,throwStorage=false}=
   return {sandbox,rows,writes,frames,timers,windowEvents,docEvents,calls,plain,
     flushFrames(){while(frames.length)frames.shift()();},stored:()=>JSON.parse(rows.get(KEY))};
 }
-test('same-day boot restores independent calendar dates and the log date when reopening the log',()=>{
+test('same-day boot restores independent calendar dates without reopening the retired timer editor',()=>{
   const h=harness();h.sandbox.restoreViewMemoryForBoot(1);
   assert.equal(h.sandbox.dailyWeekAnchor,'2026-12-26');
   assert.equal(h.sandbox.weekAnchor,'2026-12-26');
   assert.equal(h.sandbox.weeklyWeekAnchor,'2027-01-04');
   assert.equal(h.sandbox.monthAnchor,'2027-02-01');
-  assert.equal(h.sandbox.viewingDate,'2026-12-21');
+  assert.equal(h.sandbox.viewingDate,TODAY);
   assert.deepEqual(h.plain(h.sandbox.viewScroll),{...fixture().scroll,log:null});
-  assert.equal(h.sandbox.tasklistTimerDetails.open,true);
+  assert.equal(h.sandbox.tasklistTimerDetails.open,false);
   assert.deepEqual(h.calls,['month']);
 });
 test('a fresh launch on a new date resets date, week, month, log and offsets to today',()=>{
@@ -163,14 +163,14 @@ test('jumping to a date updates an already-open daily screen and persists it',()
   assert.ok(h.calls.includes('calendar'));
 });
 
-test('legacy log page migrates to task page and restores its date without leaking view data into sync',()=>{
+test('legacy log page migrates to task page history without opening the retired timer editor',()=>{
   const h=harness();
   h.rows.set('todoStopwatch:lastPage:v1','5');
   assert.equal(h.sandbox.loadLastPage(),1);
   assert.equal(h.sandbox.restoreLegacyLogPage,true);
   h.sandbox.restoreViewMemoryForBoot(1);
-  assert.equal(h.sandbox.tasklistTimerDetails.open,true);
-  assert.equal(h.sandbox.viewingDate,'2026-12-21');
+  assert.equal(h.sandbox.tasklistTimerDetails.open,false);
+  assert.equal(h.sandbox.viewingDate,TODAY);
   h.sandbox.setupViewMemoryEvents(1);h.flushFrames();
   assert(h.calls.includes('log-scroll'));
 });

@@ -326,7 +326,7 @@
 
   function runningTimer(value) {
     if (!value || typeof value !== "object") return false;
-    return [value.sidework, value.interrupt, value.chore, ...(Array.isArray(value.items) ? value.items : [])]
+    return [value.sidework, value.interrupt, value.chore, ...(Array.isArray(value.items) ? value.items : []), ...(Array.isArray(value.taskTimers) ? value.taskTimers : [])]
       .some(item => item?.running === true);
   }
 

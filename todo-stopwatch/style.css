@@ -5423,3 +5423,77 @@ body.account-gated #printArea {
   font-size: .72rem;
 }
 .tasklist-work-log-row { padding: 5px 12px 9px; font-size: .82rem; color: var(--ink); }
+
+
+/* Inline task stopwatch: one card, two independent touch targets. The
+   label keeps the existing drag/edit behavior; the timer never drags.
+   On the narrow desktop tree columns, allow a second line instead of
+   compressing a long title into a handful of characters. */
+.tasklist-timed-chip {
+  position: relative;
+  min-width: 0;
+  width: 100%;
+  container-type: inline-size;
+}
+.tasklist-timed-chip > button.cal-unplanned-chip {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding-right: 92px;
+}
+.tasklist-timed-chip > button.cal-unplanned-chip .cal-unplanned-chip-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tasklist-stopwatch {
+  position: absolute;
+  z-index: 1;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  min-width: 79px;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  padding: 4px 6px;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  font: inherit;
+  font-size: .76rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--planner-green, #307547);
+  cursor: pointer;
+  touch-action: manipulation;
+  white-space: nowrap;
+}
+.tasklist-stopwatch-icon { font-size: .75rem; }
+.tasklist-stopwatch-time { font-family: ui-monospace, "SF Mono", Consolas, monospace; }
+.tasklist-stopwatch.running { background: color-mix(in srgb, var(--planner-green, #307547) 14%, var(--card-bg)); font-weight: 700; }
+.tasklist-timed-chip:has(> button.parent) > .tasklist-stopwatch:not(.running):not(.completed) {
+  color: #fff;
+}
+:root[data-planner-colors="paper"] .tasklist-timed-chip:has(> button.parent) > .tasklist-stopwatch:not(.completed):not(.running) {
+  color: var(--planner-on-fill);
+}
+:root[data-planner-colors="paper"] .tasklist-timed-chip:has(> button.parent:is([data-depth="1"],[data-depth="2"],[data-depth="3"],[data-planner-ink])) > .tasklist-stopwatch:not(.completed):not(.running) {
+  color: var(--planner-green);
+}
+.tasklist-stopwatch.completed { color: var(--muted); cursor: default; }
+.tasklist-stopwatch:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+@container (max-width: 185px) {
+  .tasklist-timed-chip > button.cal-unplanned-chip { min-height: 92px; padding: 8px 8px 44px; }
+  .tasklist-stopwatch { top: auto; bottom: 0; transform: none; min-height: 44px; }
+}
+.tasklist-timer-details[hidden] { display: none !important; }
+.tasklist-today-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  color: var(--muted);
+  font-size: .82rem;
+}
