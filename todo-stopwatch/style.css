@@ -4605,7 +4605,7 @@ body.account-gated #printArea {
 }
 .tasklist-empty-panel h2 { font-size: 1rem; margin: 0; }
 .tasklist-empty-panel p { margin: 0; }
-.empty-start-actions { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }
+.empty-start-actions { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; }
 .empty-start-primary, .empty-start-secondary {
   appearance: none;
   min-height: 44px;
