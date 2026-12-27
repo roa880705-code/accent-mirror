@@ -88,6 +88,33 @@
               <select id="calendarHourRangeEndMinute" class="period-minute-select" aria-label="表示終了時刻(分・5分刻み)"></select>
             </div>
           </details>
+          <details class="settings-section" id="workHoursSettings">
+            <summary class="settings-section-title">勤務時間</summary>
+            <label class="settings-toggle-row">
+              <input type="checkbox" id="workHoursEnabled">
+              <span>勤務時間と空き時間を表示する</span>
+            </label>
+            <div id="workHoursFields" class="work-hours-fields" hidden>
+              <div class="work-hours-fields-row">
+                <span class="work-hours-field-label">出社定時</span>
+                <div class="period-row-time">
+                  <select id="workHoursStartHour" class="period-hour-select" aria-label="出社定時（時）"></select>
+                  <span class="period-row-time-sep">:</span>
+                  <select id="workHoursStartMinute" class="period-minute-select" aria-label="出社定時（分）"></select>
+                </div>
+              </div>
+              <div class="work-hours-fields-row">
+                <span class="work-hours-field-label">退社定時</span>
+                <div class="period-row-time">
+                  <select id="workHoursEndHour" class="period-hour-select" aria-label="退社定時（時）"></select>
+                  <span class="period-row-time-sep">:</span>
+                  <select id="workHoursEndMinute" class="period-minute-select" aria-label="退社定時（分）"></select>
+                </div>
+              </div>
+              <p class="settings-section-note work-hours-error" id="workHoursError" role="alert" hidden>退社定時は出社定時より後に設定してください。</p>
+              <p class="settings-section-note">全曜日共通。勤務時間から予定・時間指定タスク・前後のバッファを差し引いた空き時間を表示します。</p>
+            </div>
+          </details>
           <details class="settings-section">
             <summary class="settings-section-title">時間割</summary>
             <label class="settings-toggle-row">
