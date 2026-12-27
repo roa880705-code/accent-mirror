@@ -3782,9 +3782,9 @@ async function verifyManualPlanTimes(engine, width) {
     assert.equal(await duration.inputValue(),'30');
     const bounds=await editor.evaluate(e=>{
       const r=e.getBoundingClientRect(),left=e.parentElement.firstElementChild.getBoundingClientRect();
-      return {left:r.left,right:r.right,leftRight:left.right,fields:[...e.querySelectorAll('input,select')].map(x=>({width:x.getBoundingClientRect().width,height:x.getBoundingClientRect().height,font:getComputedStyle(x).fontSize}))};
+      return {left:r.left,right:r.right,leftRight:left.right,paired:Math.abs(e.children[0].getBoundingClientRect().top-e.children[1].getBoundingClientRect().top)<1,fields:[...e.querySelectorAll('input,select')].map(x=>({width:x.getBoundingClientRect().width,height:x.getBoundingClientRect().height,font:getComputedStyle(x).fontSize}))};
     });
-    assert(bounds.left>=bounds.leftRight&&bounds.right<=width&&bounds.fields.every(f=>f.width>75&&f.height>=44&&parseFloat(f.font)>=16),JSON.stringify(bounds));
+    assert(bounds.left>=bounds.leftRight&&bounds.right<=width&&bounds.paired&&bounds.fields.every(f=>f.width>53&&f.height>=44&&parseFloat(f.font)>=16),JSON.stringify(bounds));
     const choices=await duration.locator('option').evaluateAll(os=>os.map(o=>o.value).filter(Boolean).map(Number));
     assert(choices.every((m,i)=>m===5*(i+1))&&choices.includes(65)&&choices.at(-1)===900);
     await duration.selectOption('65');
