@@ -1412,6 +1412,78 @@ test('paper completion fades appointments and keeps green task ink under graphit
   }
 });
 
+test('elapsed appointments fade at end time without completing green tasks or rebuilding the grid', async()=>{
+  const {page,context,errors}=await open(390,844,true,'light',[]);
+  try {
+    const {daily}=await todayInfo(page);
+    await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
+    const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    const plans=[
+      {id:'elapsed-pencil',label:'終了境界の予定',plannerInk:'pencil',startMin:570,endMin:600,afterBufferMin:15},
+      {id:'elapsed-red',label:'過ぎた赤い予定',plannerInk:'red',startMin:480,endMin:540},
+      {id:'elapsed-blue',label:'これからの青い予定',plannerInk:'blue',startMin:615,endMin:645},
+      {id:'elapsed-green',label:'未完了の緑タスク',plannerInk:'green',startMin:480,endMin:510}
+    ];
+    state.items=plans.map(p=>({label:p.label,elapsedMs:0,running:false,startedAt:null,planId:p.id,
+      showOnMonthly:p.plannerInk==='pencil',priority:false,completed:false}));
+    await context.addInitScript(({daily,plans,state})=>{
+      if(localStorage.getItem('elapsed-fixture-initialized'))return;
+      localStorage.setItem('elapsed-fixture-initialized','1');
+      localStorage.setItem('todoStopwatch:profile:v1:guest:todoStopwatch:v6',JSON.stringify(state));
+      localStorage.setItem('todoStopwatch:profile:v1:guest:todoStopwatch:plans:v1',JSON.stringify({[daily]:plans}));
+      for(const k of ['dailyArrowPlans','weeklyArrowPlans','dailySmartPlanTitles','smartPlanTitles'])localStorage.setItem('todoStopwatch:'+k+':v1','0');
+    },{daily,plans,state});
+    await page.clock.setFixedTime(new Date(daily+'T09:59:59+09:00'));
+    await page.reload();
+    await switchTab(page,'daily');
+    const grid=page.locator('#calendarWeekGrid');
+    const plan=(ink,g=grid)=>g.locator('.cal-plan-block[data-planner-ink="'+ink+'"]');
+    const details=loc=>loc.evaluate(el=>({elapsed:el.classList.contains('planner-elapsed'),completed:el.classList.contains('cal-plan-completed'),
+      opacity:getComputedStyle(el).opacity,line:getComputedStyle(el).textDecorationLine}));
+    const faded={elapsed:true,completed:false,opacity:'0.5',line:'none'};
+    const active={elapsed:false,completed:false,opacity:'1',line:'none'};
+    assert.deepEqual(await details(plan('pencil')),active);
+    assert.deepEqual(await details(plan('red')),faded);
+    assert.deepEqual(await details(plan('blue')),active);
+    assert.deepEqual(await details(plan('green')),active);
+    await plan('pencil').evaluate(e=>{window.elapsedFixtureNode=e;});
+    await page.clock.setFixedTime(new Date(daily+'T10:00:00+09:00'));
+    await page.waitForFunction(()=>document.querySelector('#calendarWeekGrid .cal-plan-block[data-planner-ink="pencil"]').classList.contains('planner-elapsed'));
+    assert.deepEqual(await details(plan('pencil')),faded);
+    assert.equal(await plan('pencil').evaluate(e=>e===window.elapsedFixtureNode),true,'keep the existing plan node at the clock boundary');
+    const spines=grid.locator('.cal-plan-buffer-spine[data-planner-ink="pencil"]');
+    assert.equal(await spines.count(),2);
+    assert((await spines.evaluateAll(es=>es.map(e=>getComputedStyle(e).opacity))).every(v=>v==='0.5'));
+    assert.deepEqual(await details(plan('green')),active);
+    // A display-only change must never complete an item or add a history entry.
+    const saved=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    assert(saved.items.filter(i=>i.planId?.startsWith('elapsed-')).every(i=>!i.completed));
+    assert(!saved.completedTaskHistory?.some(i=>i.label==='終了境界の予定'));
+    await switchTab(page,'weekly');
+    const weekGrid=page.locator('#weeklyWeekGrid');
+    assert.deepEqual(await details(plan('pencil',weekGrid)),faded);
+    assert.deepEqual(await details(plan('green',weekGrid)),active);
+    await switchTab(page,'monthly');
+    const monthEvent=page.locator('#monthlyWeeks .monthly-cell[data-date="'+daily+'"] .mc-event[data-planner-ink="pencil"]');
+    assert.equal(await monthEvent.evaluate(e=>e.classList.contains('planner-elapsed')&&getComputedStyle(e).opacity==='0.5'),true);
+    // Re-render after moving a plan back into the future; no completion flag
+    // survives because it was never stored. Arrow mode fades the whole arrow.
+    await page.evaluate(()=>{
+      for(const k of ['dailyArrowPlans','weeklyArrowPlans'])localStorage.setItem('todoStopwatch:'+k+':v1','1');
+    });
+    await page.clock.setFixedTime(new Date(daily+'T09:59:59+09:00'));
+    await page.reload();
+    await switchTab(page,'daily');
+    assert.deepEqual(await details(plan('pencil')),active);
+    assert.equal(await plan('pencil').locator('.plan-buffer-arrow').count(),1);
+    await page.clock.setFixedTime(new Date(daily+'T10:00:00+09:00'));
+    await page.waitForFunction(()=>document.querySelector('#calendarWeekGrid .cal-plan-block[data-planner-ink="pencil"]').classList.contains('planner-elapsed'));
+    assert.deepEqual(await details(plan('pencil')),faded);
+    assert.deepEqual(await details(plan('green')),active);
+    assert.deepEqual(errors,[]);
+  } finally { await context.close(); }
+});
+
 async function verifyTaskCompletionArchive(engine){
   const {page,context,errors}=await open(390,844,true,'light',[],engine);
   try{
