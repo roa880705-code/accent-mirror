@@ -83,3 +83,21 @@ test('add buttons retain handler and accessible label, and supply a visible-labe
   assert.equal(btn.children[0].textContent,'いつかを追加');
   btn.events.click();assert.equal(added,1);
 });
+
+test('task reorder uses the pointer instead of the height of the moved family',()=>{
+  const sandbox={TASKLIST_REORDER_EDGE_PX:68,TASKLIST_REORDER_MAX_PX_PER_MS:.85};
+  vm.runInNewContext(section('  function tasklistReorderTarget(', '  function startTasklistChipDrag('),sandbox);
+  const row=(top,height)=>({getBoundingClientRect:()=>({top,height})});
+  const a=row(0,55),parent=row(60,350),b=row(415,50),c=row(470,58);
+  const target=y=>sandbox.tasklistReorderTarget([a,parent,b,c],parent,y);
+  assert.equal(target(80),null);
+  assert.equal(target(20).node,a);
+  assert.equal(target(20).after,false);
+  assert.equal(target(442).node,b);
+  assert.equal(target(442).after,true);
+  assert.equal(target(510).node,c);
+  assert.equal(sandbox.tasklistReorderScrollVelocity(300,100,600),0);
+  assert(sandbox.tasklistReorderScrollVelocity(105,100,600)<0);
+  assert(sandbox.tasklistReorderScrollVelocity(595,100,600)>0);
+  assert.equal(sandbox.tasklistReorderScrollVelocity(999,100,600),.85);
+});

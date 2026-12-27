@@ -5583,3 +5583,41 @@ body.account-gated #printArea {
 }
 #timetableSettingsBody[hidden],
 #calendarTimetableToggleBtn[hidden] { display: none !important; }
+
+/* Task-page drag: a live insertion slot and a fixed, finger-anchored card.
+   The original family stays in the list so no task or child is detached. */
+.tasklist-drag-preview {
+  position: fixed;
+  z-index: 1000;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  gap: 0;
+  opacity: .96;
+  will-change: transform;
+  border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(0,0,0,.20);
+}
+.tasklist-drag-preview .cal-unplanned-chip {
+  background: var(--panel);
+  box-sizing: border-box;
+  cursor: grabbing;
+}
+.tasklist-drag-preview .cal-unplanned-chip.parent {
+  background: var(--planner-green, #307547);
+}
+.tasklist-reorder-slot {
+  opacity: .20;
+  outline: 1px dashed var(--muted);
+  outline-offset: 1px;
+  border-radius: 10px;
+}
+.tasklist-reorder-active {
+  overflow-anchor: none;
+}
+.tasklist-reorder-list-active {
+  overflow-anchor: none;
+}
+.tasklist-reorder-active .tasklist-family-block {
+  user-select: none;
+}

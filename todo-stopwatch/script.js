@@ -2748,6 +2748,7 @@
   // ものが上に来るよう配列の先頭に足す。ユーザー側で編集する仕組みでは
   // なく、開発側が更新を伝えるための一方向の掲示板。
   const ANNOUNCEMENTS = [
+    { date: "2026-12-27", text: "タスクページの長押し並べ替えを滑らかにしました。指にタスクが追従し、上下端で自動スクロールします。同じ区分の中で並べ替えられます。" },
     { date: "2026-12-27", text: "タスク群に小見出しを追加し、設定を歯車に変更しました。時間割は設定から有効にでき、カレンダーの子タスクは親をタップして個別に確認できます。" },
     { date: "2026-12-27", text: "緑色の各タスクから直接、右端の▶／■で時間を計測できるようになりました。計測は同時に1タスクだけです。以前の計測記録は内訳・履歴に残ります。" },
     { date: "2026-10-05", text: "しばらく間を置いて開いた際に、設定タブから一切操作できなくなってしまう不具合を修正しました。原因は、クラウド同期(Google同期)のセッション確認がネットワークや内部処理の都合で止まってしまうと、アプリ本体の描画自体がそれを待ち続けて固まってしまう作りだったことでした。今後は一定時間で諦めて描画を進めるため、同期側に問題が起きても画面が固まったままになることはありません。" },
@@ -7608,186 +7609,273 @@
     });
   }
 
-  // タスクページ専用: 最優先/今日中(今日分)と今週中(今週分)を、いつかの
-  // 上に縦積みで一覧表示する。このページには時間軸グリッドが無いので、
-  // 他のページのようなドラッグでの並べ替え/スケジュール化は持たず、
-  // タップで既存の選択肢モーダルを開くだけのシンプルな表示にする。
-  // タスクページの縦一覧(最優先/今日中/今週中/いつかの各リスト)向けの、
-  // 長押し→上下ドラッグでの並べ替え。横トレイ用のstartTrayItemDrag/
-  // startSomedayChipDragとは別に、この専用の縦版を用意する — スケジュール
-  // への持ち上げや配置転換(reparent)は無く、同じ一覧内での並べ替えだけを
-  // サポートする(タスクの洗い出しに使う一覧としての、シンプルな管理)。
-  // タップだけの場合はonTapLikeRelease、実際に並べ替えた場合は
-  // onReorderCommitを呼ぶ(どちらもclick経由ではなくここが直接呼ぶ)。
+  // タスクページ専用: Task-page reorder: the floating root follows the pointer, while its
+  // entire family occupies one moving slot. Never change category/date.
   let tasklistReorderCtx = null;
-  // タスクページのチップは(startTrayItemDrag系の横トレイと同じ理由で)
-  // touch-action:noneを持つため、長押しへ倒れなかった時にJS側が何もせず
-  // 追跡を打ち切るだけだと、ブラウザのネイティブなページスクロールは
-  // 二度と始まらない(タスクページ全体が動かせなくなる不具合の原因)。
-  // 横トレイのtrayDragCtxの"scroll"フェーズと同じ考え方で、ここでも
-  // listEl(実質.tasklist-page)のscrollTopをJS側で直接動かす。
   let tasklistScrollMomentumCancel = null;
   let tasklistLayoutRefreshPending = false;
+  const TASKLIST_REORDER_EDGE_PX = 68;
+  const TASKLIST_REORDER_MAX_PX_PER_MS = 0.85;
+
+  function tasklistReorderRows(listEl) {
+    return Array.from(listEl.children).filter(node => node.classList.contains("cal-unplanned-chip"));
+  }
+
+  // Return the appropriate neighbouring row to cross. Use the pointer,
+  // not the centre of the dragged family (which may be several screens tall).
+  function tasklistReorderTarget(rows, dragged, pointerY) {
+    const index = rows.indexOf(dragged);
+    if (index < 0) return null;
+    for (let i = 0; i < index; i++) {
+      const rect = rows[i].getBoundingClientRect();
+      if (pointerY < rect.top + rect.height / 2) return { node: rows[i], after: false };
+    }
+    for (let i = rows.length - 1; i > index; i--) {
+      const rect = rows[i].getBoundingClientRect();
+      if (pointerY > rect.top + rect.height / 2) return { node: rows[i], after: true };
+    }
+    return null;
+  }
+
+  function tasklistReorderScrollVelocity(y, top, bottom) {
+    const band = Math.min(TASKLIST_REORDER_EDGE_PX, Math.max(1, (bottom - top) / 3));
+    const strength = y < top + band ? -Math.min(1, (top + band - y) / band)
+      : y > bottom - band ? Math.min(1, (y - bottom + band) / band) : 0;
+    return strength * Math.abs(strength) * TASKLIST_REORDER_MAX_PX_PER_MS;
+  }
 
   function startTasklistChipDrag(e, chip, listEl, onTapLikeRelease, onReorderCommit) {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (tasklistReorderCtx || e.isPrimary === false || (e.button !== undefined && e.button !== 0)) return;
     e.stopPropagation();
-    // A touch release opens the editor itself. Suppress compatibility mouse
-    // events that could hit the newly opened backdrop rather than this chip.
+    // Prevent a touch-release compatibility click from hitting a new modal.
     if (e.pointerType === "touch") e.preventDefault();
     if (tasklistScrollMomentumCancel) {
       tasklistScrollMomentumCancel();
       tasklistScrollMomentumCancel = null;
     }
     const scrollEl = chip.closest(".tasklist-scroll-area") || listEl;
-    tasklistReorderCtx = {
-      chip,
-      listEl,
-      scrollEl,
-      onTapLikeRelease,
-      onReorderCommit,
-      phase: "pending", // "pending" -> "reorder" | "scroll"
-      heldLongEnough: false,
+    const root = e.currentTarget;
+    const ctx = tasklistReorderCtx = {
+      chip, root, listEl, scrollEl, onTapLikeRelease, onReorderCommit,
+      pointerId: e.pointerId,
+      phase: "pending",
+      startClientX: e.clientX,
       startClientY: e.clientY,
-      startTop: chip.offsetTop,
       startScrollTop: scrollEl.scrollTop,
       lastClientY: e.clientY,
+      lastClientX: e.clientX,
       lastMoveTime: null,
       lastScrollTopSample: scrollEl.scrollTop,
       scrollVelocity: 0,
       scrollRafId: null,
+      reorderRafId: null,
+      lastFrameTime: null,
       longPressTimer: null,
+      preview: null,
+      originalNextSibling: chip.nextSibling,
+      originalOrder: tasklistReorderRows(listEl),
+      animations: new Map(),
     };
-    tasklistReorderCtx.longPressTimer = setTimeout(() => {
-      if (!tasklistReorderCtx || tasklistReorderCtx.phase !== "pending") return;
-      tasklistReorderCtx.longPressTimer = null;
-      tasklistReorderCtx.heldLongEnough = true;
-      tasklistReorderCtx.chip.classList.add("armed");
-      vibrate(10);
+    ctx.longPressTimer = setTimeout(() => {
+      if (tasklistReorderCtx !== ctx || ctx.phase !== "pending" || !ctx.chip.isConnected) return;
+      ctx.longPressTimer = null;
+      liftTasklistReorder(ctx);
     }, CHIP_REORDER_LONGPRESS_MS);
-    document.addEventListener("pointermove", onTasklistChipDragMove);
+    document.addEventListener("pointermove", onTasklistChipDragMove, { passive: false });
     document.addEventListener("pointerup", onTasklistChipDragEnd);
     document.addEventListener("pointercancel", onTasklistChipDragEnd);
+    window.addEventListener("blur", cancelTasklistReorder);
+  }
+
+  function liftTasklistReorder(ctx) {
+    const row = ctx.root.closest(".tasklist-timed-chip") || ctx.root;
+    const rect = row.getBoundingClientRect();
+    ctx.phase = "reorder";
+    ctx.grabOffsetX = ctx.lastClientX - rect.left;
+    ctx.grabOffsetY = ctx.lastClientY - rect.top;
+    const preview = document.createElement("div");
+    preview.className = "tasklist-unified-list tasklist-drag-preview";
+    preview.setAttribute("aria-hidden", "true");
+    preview.inert = true;
+    preview.style.width = rect.width + "px";
+    const copy = row.cloneNode(true);
+    preview.appendChild(copy);
+    document.body.appendChild(preview);
+    ctx.preview = preview;
+    ctx.chip.classList.add("tasklist-reorder-slot");
+    ctx.scrollEl.classList.add("tasklist-reorder-active");
+    ctx.listEl.classList.add("tasklist-reorder-list-active");
+    positionTasklistReorderPreview(ctx);
+    ctx.reorderRafId = requestAnimationFrame(now => tickTasklistReorder(ctx, now));
+    vibrate(10);
+  }
+
+  function positionTasklistReorderPreview(ctx) {
+    if (!ctx.preview) return;
+    const bounds = ctx.scrollEl.getBoundingClientRect();
+    const maxX = Math.max(bounds.left, bounds.right - ctx.preview.offsetWidth);
+    const x = Math.max(bounds.left, Math.min(maxX, ctx.lastClientX - ctx.grabOffsetX));
+    const y = ctx.lastClientY - ctx.grabOffsetY;
+    ctx.preview.style.transform = "translate3d(" + x + "px," + y + "px,0)";
+  }
+
+  // FLIP: animate the contents rather than the wrapper so hit-testing and
+  // slot geometry stay stable even while neighbouring rows are in flight.
+  function moveTasklistReorderSlot(ctx, target) {
+    const siblings = Array.from(ctx.listEl.children).filter(node => node !== ctx.chip && node.classList.contains("tasklist-family-block"));
+    const before = new Map(siblings.map(node => {
+      const inner = node.firstElementChild;
+      return [inner, inner?.getBoundingClientRect().top];
+    }));
+    ctx.listEl.insertBefore(ctx.chip, target.after ? target.node.nextSibling : target.node);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    for (const [inner, oldTop] of before) {
+      if (!inner || typeof inner.animate !== "function") continue;
+      ctx.animations.get(inner)?.cancel();
+      ctx.animations.delete(inner);
+      const dy = oldTop - inner.getBoundingClientRect().top;
+      if (Math.abs(dy) < 1) continue;
+      const animation = inner.animate([{ transform: "translateY(" + dy + "px)" }, { transform: "translateY(0)" }],
+        { duration: 165, easing: "cubic-bezier(.2,.75,.25,1)" });
+      ctx.animations.set(inner, animation);
+      animation.onfinish = () => {
+        if (ctx.animations.get(inner) === animation) ctx.animations.delete(inner);
+      };
+    }
+  }
+
+  function updateTasklistReorderSlot(ctx) {
+    const rect = ctx.scrollEl.getBoundingClientRect();
+    // Ignore the permanent nav and log area, and never cross into another list.
+    const listRect = ctx.listEl.getBoundingClientRect();
+    const y = Math.max(rect.top, Math.min(rect.bottom, ctx.lastClientY));
+    if (ctx.lastClientY < rect.top || ctx.lastClientY > rect.bottom ||
+        y < listRect.top - 12 || y > listRect.bottom + 12 ||
+        ctx.lastClientX < rect.left - 24 || ctx.lastClientX > rect.right + 24) return;
+    const target = tasklistReorderTarget(tasklistReorderRows(ctx.listEl), ctx.chip, y);
+    if (target) moveTasklistReorderSlot(ctx, target);
+  }
+
+  function tickTasklistReorder(ctx, now) {
+    if (tasklistReorderCtx !== ctx || ctx.phase !== "reorder") return;
+    if (!ctx.chip.isConnected) { cancelTasklistReorder(); return; }
+    const dt = ctx.lastFrameTime === null ? 16 : Math.min(40, now - ctx.lastFrameTime);
+    ctx.lastFrameTime = now;
+    const rect = ctx.scrollEl.getBoundingClientRect();
+    const listRect = ctx.listEl.getBoundingClientRect();
+    const velocity = tasklistReorderScrollVelocity(ctx.lastClientY, rect.top, rect.bottom);
+    if (velocity && ((velocity < 0 && listRect.top < rect.top + TASKLIST_REORDER_EDGE_PX) ||
+        (velocity > 0 && listRect.bottom > rect.bottom - TASKLIST_REORDER_EDGE_PX))) {
+      const before = ctx.scrollEl.scrollTop;
+      ctx.scrollEl.scrollTop = Math.max(0, Math.min(ctx.scrollEl.scrollHeight - ctx.scrollEl.clientHeight, before + velocity * dt));
+      if (before !== ctx.scrollEl.scrollTop) updateTasklistReorderSlot(ctx);
+    }
+    positionTasklistReorderPreview(ctx);
+    ctx.reorderRafId = requestAnimationFrame(next => tickTasklistReorder(ctx, next));
   }
 
   function onTasklistChipDragMove(e) {
-    if (!tasklistReorderCtx) return;
     const ctx = tasklistReorderCtx;
-
+    if (!ctx || e.pointerId !== ctx.pointerId) return;
+    ctx.lastClientX = e.clientX;
+    ctx.lastClientY = e.clientY;
     if (ctx.phase === "pending") {
-      const dy = e.clientY - ctx.startClientY;
-      if (Math.abs(dy) < PLAN_MOVE_TOLERANCE) return;
-      if (ctx.longPressTimer) {
-        clearTimeout(ctx.longPressTimer);
-        ctx.longPressTimer = null;
-      }
-      if (!ctx.heldLongEnough) {
-        // 長押しが成立する前に動いた == 並べ替えの意図ではなく、ページの
-        // 縦スクロールのつもり。チップはtouch-action:noneを持つため、
-        // ここで追跡をやめて何もしなくてもネイティブスクロールは始まらない
-        // (横トレイのstartTrayItemDrag/"scroll"フェーズと同じ理由)ので、
-        // ここでもJS側でscrollElのscrollTopを直接動かす。ここでreturnせず
-        // 下の"scroll"フェーズの処理へそのまま流し込み、しきい値を越えた
-        // このイベント自身の分もすぐ反映する(横トレイのscrollフェーズは
-        // 元々そうなっている) — returnしていると最初の一手だけ画面が
-        // 動かないまま次のpointermoveを待つことになり、指への追従が
-        // 一拍遅れて「反応が悪い」体感の原因になっていた。
-        ctx.chip.classList.remove("armed");
-        ctx.phase = "scroll";
-      } else {
-        ctx.chip.classList.remove("armed");
-        ctx.phase = "reorder";
-        ctx.chip.classList.add("reordering");
-        ctx.chip.style.transition = "none";
-        vibrate(15);
-      }
+      if (Math.hypot(e.clientX - ctx.startClientX, e.clientY - ctx.startClientY) < PLAN_MOVE_TOLERANCE) return;
+      clearTimeout(ctx.longPressTimer);
+      ctx.longPressTimer = null;
+      ctx.phase = "scroll";
     }
-
     if (ctx.phase === "scroll") {
       e.preventDefault();
-      ctx.lastClientY = e.clientY;
       if (!ctx.scrollRafId) {
         ctx.scrollRafId = requestAnimationFrame(() => {
           ctx.scrollRafId = null;
-          if (!tasklistReorderCtx || tasklistReorderCtx !== ctx || ctx.phase !== "scroll") return;
-          ctx.scrollEl.scrollTop = ctx.startScrollTop - (ctx.lastClientY - ctx.startClientY);
-          const now = performance.now();
-          if (ctx.lastMoveTime !== null) {
-            const dt = now - ctx.lastMoveTime;
-            if (dt > 0) ctx.scrollVelocity = (ctx.scrollEl.scrollTop - ctx.lastScrollTopSample) / dt;
-          }
-          ctx.lastMoveTime = now;
-          ctx.lastScrollTopSample = ctx.scrollEl.scrollTop;
+          if (tasklistReorderCtx === ctx && ctx.phase === "scroll") applyTasklistDragScroll(ctx);
         });
       }
       return;
     }
-
     if (ctx.phase === "reorder") {
       e.preventDefault();
-      const desiredTop = ctx.startTop + (e.clientY - ctx.startClientY);
-      const currentTop = ctx.chip.offsetTop;
-      ctx.chip.style.transform = `translateY(${desiredTop - currentTop}px)`;
-
-      const chipRect = ctx.chip.getBoundingClientRect();
-      const chipCenter = chipRect.top + chipRect.height / 2;
-      const siblings = Array.from(ctx.listEl.children).filter((n) => n.classList.contains("cal-unplanned-chip"));
-      const draggedIndex = siblings.indexOf(ctx.chip);
-      for (let j = 0; j < siblings.length; j++) {
-        const sib = siblings[j];
-        if (sib === ctx.chip) continue;
-        const sibRect = sib.getBoundingClientRect();
-        if (chipCenter > sibRect.top && chipCenter < sibRect.bottom) {
-          if (j < draggedIndex) ctx.listEl.insertBefore(ctx.chip, sib);
-          else ctx.listEl.insertBefore(ctx.chip, sib.nextSibling);
-          break;
-        }
-      }
+      positionTasklistReorderPreview(ctx);
+      updateTasklistReorderSlot(ctx);
     }
   }
 
+  function applyTasklistDragScroll(ctx) {
+    ctx.scrollEl.scrollTop = ctx.startScrollTop - (ctx.lastClientY - ctx.startClientY);
+    const now = performance.now();
+    if (ctx.lastMoveTime !== null && now > ctx.lastMoveTime) {
+      ctx.scrollVelocity = (ctx.scrollEl.scrollTop - ctx.lastScrollTopSample) / (now - ctx.lastMoveTime);
+    }
+    ctx.lastMoveTime = now;
+    ctx.lastScrollTopSample = ctx.scrollEl.scrollTop;
+  }
+
+  function cancelTasklistReorder() {
+    onTasklistChipDragEnd({type: "pointercancel", pointerId: tasklistReorderCtx?.pointerId});
+  }
+
   function onTasklistChipDragEnd(event) {
-    if (!tasklistReorderCtx) return;
     const ctx = tasklistReorderCtx;
+    if (!ctx || event?.pointerId !== ctx.pointerId) return;
+    const cancelled = event.type === "pointercancel";
     document.removeEventListener("pointermove", onTasklistChipDragMove);
     document.removeEventListener("pointerup", onTasklistChipDragEnd);
     document.removeEventListener("pointercancel", onTasklistChipDragEnd);
-    if (ctx.longPressTimer) clearTimeout(ctx.longPressTimer);
-    tasklistReorderCtx = null;
-    const refreshLayout = tasklistLayoutRefreshPending;
-    tasklistLayoutRefreshPending = false;
-    if (refreshLayout && ctx.phase !== "reorder") {
-      requestAnimationFrame(renderTasklistUnifiedList);
+    window.removeEventListener("blur", cancelTasklistReorder);
+    clearTimeout(ctx.longPressTimer);
+    if (ctx.scrollRafId) {
+      cancelAnimationFrame(ctx.scrollRafId);
+      if (ctx.phase === "scroll" && !cancelled) applyTasklistDragScroll(ctx);
     }
+    if (ctx.reorderRafId) cancelAnimationFrame(ctx.reorderRafId);
+    tasklistReorderCtx = null;
+    const refresh = tasklistLayoutRefreshPending;
+    tasklistLayoutRefreshPending = false;
+    const refreshIfNeeded = () => { if (refresh) requestAnimationFrame(renderTasklistUnifiedList); };
 
     if (ctx.phase === "pending") {
-      ctx.chip.classList.remove("armed");
-      if (event?.type !== "pointercancel") ctx.onTapLikeRelease();
+      refreshIfNeeded();
+      if (!cancelled) ctx.onTapLikeRelease();
       return;
     }
 
     if (ctx.phase === "scroll") {
-      // 指を離した後も勢いに応じて減速しながらスクロールを続ける(横トレイ
-      // のscrollフェーズと同じ、startMomentumScroll参照)。
-      tasklistScrollMomentumCancel = startMomentumScroll(
+      refreshIfNeeded();
+      if (!cancelled) tasklistScrollMomentumCancel = startMomentumScroll(
         () => ctx.scrollEl.scrollTop,
-        (v) => {
-          ctx.scrollEl.scrollTop = v;
-        },
+        v => { ctx.scrollEl.scrollTop = v; },
         ctx.scrollVelocity
       );
       return;
     }
 
-    ctx.chip.classList.remove("reordering");
-    ctx.chip.style.transition = "transform 0.15s ease";
-    ctx.chip.style.transform = "";
-    const chipRef = ctx.chip;
-    setTimeout(() => {
-      chipRef.style.transition = "";
-    }, 160);
-    vibrate(15);
-    ctx.onReorderCommit();
+    // A cancelled gesture, or release outside the current category, restores
+    // precisely the old slot. Never persist a transient DOM order.
+    const listRect = ctx.listEl.getBoundingClientRect();
+    const scrollRect = ctx.scrollEl.getBoundingClientRect();
+    const y = Number.isFinite(event.clientY) ? event.clientY : ctx.lastClientY;
+    const x = Number.isFinite(event.clientX) ? event.clientX : ctx.lastClientX;
+    const outside = y < Math.max(listRect.top, scrollRect.top) - 12 ||
+      y > Math.min(listRect.bottom, scrollRect.bottom) + 12 ||
+      x < scrollRect.left - 24 || x > scrollRect.right + 24;
+    if ((cancelled || outside) && ctx.chip.isConnected) {
+      ctx.listEl.insertBefore(ctx.chip, ctx.originalNextSibling);
+    }
+    ctx.animations.forEach(animation => animation.cancel());
+    ctx.animations.clear();
+    ctx.preview?.remove();
+    ctx.chip.classList.remove("tasklist-reorder-slot");
+    ctx.scrollEl.classList.remove("tasklist-reorder-active");
+    ctx.listEl.classList.remove("tasklist-reorder-list-active");
+    const order = tasklistReorderRows(ctx.listEl);
+    const changed = !cancelled && !outside && ctx.chip.isConnected &&
+      order.some((node, index) => node !== ctx.originalOrder[index]);
+    if (changed) {
+      vibrate(15);
+      ctx.onReorderCommit();
+    } else refreshIfNeeded();
   }
 
   // fullArrayのうち、表示されていた部分集合を新しい並び順(displayedNew、
@@ -8522,6 +8610,10 @@
   //   今週中]→…(内容がある週だけ繰り返す)→[いつか]
   // カテゴリごとに小見出しを付け、日時順の並びはそのままにする。
   function renderTasklistUnifiedList() {
+    if (tasklistReorderCtx) {
+      tasklistLayoutRefreshPending = true;
+      return;
+    }
     reconcileTaskTimers();
     tasklistUnifiedList.innerHTML = "";
     const currentWeekStart = mondayOfWeek(state.day);
@@ -11655,6 +11747,7 @@
   }
 
   function goToPage(i, restoring = false) {
+    if (tasklistReorderCtx) cancelTasklistReorder();
     if (!restoring) captureActiveView();
     // 初期表示だけは横スライドせず、保存されたページを即座に表示する。
     if (restoring) pagesTrack.style.transition = "none";

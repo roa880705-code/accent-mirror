@@ -3249,3 +3249,92 @@ test('compact settings gear and task group headings preserve dates, task order a
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 });
+
+async function verifySmoothTaskReordering(engine, useTouch) {
+  // Distinct roots in the same category plus a parent family and many
+  // rows below the fold. Nothing is written to an actual user account.
+  const tasks=[
+    {id:'a',label:'先頭',parentId:null},
+    {id:'p',label:'親タスク',parentId:null,colorIdx:0},
+    {id:'child',label:'子タスク',parentId:'p'},
+    {id:'grandchild',label:'孫タスク',parentId:'child'},
+    ...Array.from({length:24},(_,i)=>({id:'r'+i,label:'並べ替え確認'+i,parentId:null}))
+  ];
+  const {page,context,errors}=await open(390,740,true,'light',tasks,engine);
+  try {
+    const cdp=useTouch?await context.newCDPSession(page):null;
+    const down=async p=>{if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[p]});else{await page.mouse.move(p.x,p.y);await page.mouse.down();}};
+    const move=async p=>{if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[p]});else await page.mouse.move(p.x,p.y,{steps:6});};
+    const up=async()=>{if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});else await page.mouse.up();};
+    const cancelDrag=async()=>{if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});else{await page.evaluate(()=>document.dispatchEvent(new PointerEvent('pointercancel',{bubbles:true,pointerId:1})));await page.mouse.up();}};
+    const stored=()=>page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:someday:v1')));
+    const roots=async()=> (await stored()).filter(t=>!t.parentId).map(t=>t.id);
+    const pos=async label=>{
+      const el=chip(page,label);await el.scrollIntoViewIfNeeded();
+      const r=await el.boundingBox();return {x:r.x+Math.min(40,r.width*.27),y:r.y+r.height/2};
+    };
+    const preview=page.locator('.tasklist-drag-preview');
+    const slot=page.locator('.tasklist-reorder-slot');
+    const start=async label=>{const p=await pos(label);await down(p);await preview.waitFor({state:'visible'});return p;};
+    const before=await roots();
+    // A longer family is lifted as a single slot; moving its root above
+    // another task shows the animation while the data remains uncommitted.
+    const head=await pos('先頭');
+    const p=await start('親タスク');
+    const initial=await preview.boundingBox();
+    await move({x:p.x,y:head.y-2});
+    const moved=await preview.boundingBox();
+    assert(Math.abs((moved.y-initial.y)-(head.y-2-p.y))<3);
+    assert.equal(await slot.getByText('子タスク',{exact:true}).count(),1);
+    assert.deepEqual(await roots(),before);
+    await page.waitForFunction(()=>document.querySelector('.tasklist-reorder-slot')===document.querySelector('.tasklist-reorder-slot').parentElement.querySelector('.tasklist-family-block'));
+    await up();
+    await preview.waitFor({state:'hidden'});
+    assert.deepEqual((await roots()).slice(0,3),['p','a','r0']);
+    const after=await stored();
+    assert.equal(after.find(t=>t.id==='child').parentId,'p');
+    assert.equal(after.find(t=>t.id==='grandchild').parentId,'child');
+    // Cancel after changing the visible slot: no persistence, no modal.
+    const order=await roots();
+    const h=await pos('親タスク');
+    const a=await start('先頭');
+    await move({x:a.x,y:h.y-2});
+    await cancelDrag();await preview.waitFor({state:'hidden'});
+    assert.deepEqual(await roots(),order);
+    assert.equal(await modal(page).isVisible(),false);
+    // Move via the bottom edge. Even a stationary pointer must advance
+    // the scroll position and the insertion slot without losing its anchor.
+    const startPoint=await start('先頭');
+    const bounds=await page.locator('#tasklistScrollArea').boundingBox();
+    const scrollBefore=await page.locator('#tasklistScrollArea').evaluate(e=>e.scrollTop);
+    const bottom={x:startPoint.x,y:bounds.y+bounds.height-5};
+    await move(bottom);
+    await page.waitForFunction(top=>document.getElementById('tasklistScrollArea').scrollTop>top+95,scrollBefore);
+    const fixed=await preview.boundingBox();
+    await page.waitForTimeout(180);
+    assert(Math.abs((await preview.boundingBox()).y-fixed.y)<2);
+    await up();await preview.waitFor({state:'hidden'});
+    const scrolledOrder=await roots();
+    assert(scrolledOrder.indexOf('a')>3,JSON.stringify(scrolledOrder));
+    await page.reload();
+    await page.locator('.tab-tasklist.active').waitFor();
+    assert.deepEqual(await roots(),scrolledOrder);
+    // Lifting a leaf and dropping into a different group must restore its
+    // position and never change category. No change to any parent IDs.
+    await page.locator('#tasklistScrollArea').evaluate(el=>el.scrollTop=0);
+    const different=await page.locator('.tasklist-group-heading').filter({hasText:/^今週中$/}).boundingBox();
+    const rootPoint=await start('親タスク');
+    await move({x:rootPoint.x,y:different.y+different.height/2});
+    await up();await preview.waitFor({state:'hidden'});
+    assert.deepEqual(await roots(),scrolledOrder);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+
+test('task page smooth reorder tracks touch, animates family slots and auto-scrolls',async()=>{
+  await verifySmoothTaskReordering(browser,true);
+});
+test('WebKit task page smooth reorder retains family, cancels and auto-scrolls',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();
+  try{await verifySmoothTaskReordering(engine,false);}finally{await engine.close();}
+});

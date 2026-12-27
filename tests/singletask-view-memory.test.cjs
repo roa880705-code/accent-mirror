@@ -177,7 +177,7 @@ test('legacy log page migrates to task page history without opening the retired 
 test('reopening the unified task page does not reset its selected timer date on tab navigation',()=>{
   const calls=[];
   const sandbox={SETTINGS_PAGE:0,TASKLIST_PAGE:1,MONTHLY_PAGE:2,WEEKLY_PAGE:3,DAILY_PAGE:4,
-    activePage:0,selectedPlanId:null,planDetailTargetOverride:null,tasklistPlanDetailContent:{},
+    activePage:0,tasklistReorderCtx:null,selectedPlanId:null,planDetailTargetOverride:null,tasklistPlanDetailContent:{},
     state:{day:TODAY},isCalendarPage:i=>i===3||i===4,goToDate:date=>calls.push(date),
     tabBtns:Array.from({length:5},()=>({classList:{toggle(){}},setAttribute(k,v){this[k]=v}})),updateHeaderForTab(){},updateUndoBadges(){},
     pagesTrack:{style:{},children:Array.from({length:5},()=>({inert:false}))},LAST_PAGE_KEY:'last',localStorage:{setItem(){}},captureActiveView(){},
