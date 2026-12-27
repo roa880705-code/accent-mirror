@@ -2748,6 +2748,7 @@
   // ものが上に来るよう配列の先頭に足す。ユーザー側で編集する仕組みでは
   // なく、開発側が更新を伝えるための一方向の掲示板。
   const ANNOUNCEMENTS = [
+    { date: "2026-12-27", text: "タスクページでカテゴリーをまたいで長押し移動できるようにしました。移動先のすき間にタスクを落とすとその位置に入り、スケジュール内へのドロップはできません。" },
     { date: "2026-12-27", text: "タスクページの長押し並べ替えを滑らかにしました。指にタスクが追従し、上下端で自動スクロールします。同じ区分の中で並べ替えられます。" },
     { date: "2026-12-27", text: "タスク群に小見出しを追加し、設定を歯車に変更しました。時間割は設定から有効にでき、カレンダーの子タスクは親をタップして個別に確認できます。" },
     { date: "2026-12-27", text: "緑色の各タスクから直接、右端の▶／■で時間を計測できるようになりました。計測は同時に1タスクだけです。以前の計測記録は内訳・履歴に残ります。" },
@@ -7609,8 +7610,9 @@
     });
   }
 
-  // タスクページ専用: Task-page reorder: the floating root follows the pointer, while its
-  // entire family occupies one moving slot. Never change category/date.
+  // タスクページ専用: a floating root follows the pointer. Same-list moves
+  // use the original family slot; other task categories use a provisional
+  // insertion slot. Nothing is persisted until a valid release.
   let tasklistReorderCtx = null;
   let tasklistScrollMomentumCancel = null;
   let tasklistLayoutRefreshPending = false;
@@ -7675,6 +7677,10 @@
       originalNextSibling: chip.nextSibling,
       originalOrder: tasklistReorderRows(listEl),
       animations: new Map(),
+      dropList: listEl,
+      crossSlot: null,
+      crossList: null,
+      blockedGroup: null,
     };
     ctx.longPressTimer = setTimeout(() => {
       if (tasklistReorderCtx !== ctx || ctx.phase !== "pending" || !ctx.chip.isConnected) return;
@@ -7705,6 +7711,11 @@
     ctx.chip.classList.add("tasklist-reorder-slot");
     ctx.scrollEl.classList.add("tasklist-reorder-active");
     ctx.listEl.classList.add("tasklist-reorder-list-active");
+    // Empty categories are only exposed during a drag. Preserve the
+    // original card's viewport position when revealing an empty group above.
+    const beforeReveal = ctx.root.getBoundingClientRect().top;
+    tasklistUnifiedList.classList.add("tasklist-cross-dragging");
+    ctx.scrollEl.scrollTop += ctx.root.getBoundingClientRect().top - beforeReveal;
     positionTasklistReorderPreview(ctx);
     ctx.reorderRafId = requestAnimationFrame(now => tickTasklistReorder(ctx, now));
     vibrate(10);
@@ -7721,13 +7732,13 @@
 
   // FLIP: animate the contents rather than the wrapper so hit-testing and
   // slot geometry stay stable even while neighbouring rows are in flight.
-  function moveTasklistReorderSlot(ctx, target) {
-    const siblings = Array.from(ctx.listEl.children).filter(node => node !== ctx.chip && node.classList.contains("tasklist-family-block"));
+  function animateTasklistSlotMutation(ctx, list, mutation) {
+    const siblings = Array.from(list.children).filter(node => node !== ctx.chip && node.classList.contains("tasklist-family-block"));
     const before = new Map(siblings.map(node => {
       const inner = node.firstElementChild;
       return [inner, inner?.getBoundingClientRect().top];
     }));
-    ctx.listEl.insertBefore(ctx.chip, target.after ? target.node.nextSibling : target.node);
+    mutation();
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     for (const [inner, oldTop] of before) {
       if (!inner || typeof inner.animate !== "function") continue;
@@ -7744,16 +7755,92 @@
     }
   }
 
+  function moveTasklistReorderSlot(ctx, target) {
+    animateTasklistSlotMutation(ctx, ctx.listEl, () =>
+      ctx.listEl.insertBefore(ctx.chip, target.after ? target.node.nextSibling : target.node));
+  }
+
+  function restoreTasklistOrigin(ctx) {
+    if (ctx.chip.isConnected && ctx.chip.nextSibling !== ctx.originalNextSibling) {
+      animateTasklistSlotMutation(ctx, ctx.listEl, () =>
+        ctx.listEl.insertBefore(ctx.chip, ctx.originalNextSibling));
+    }
+  }
+
+  function clearTasklistCrossSlot(ctx) {
+    if (ctx.crossList && ctx.crossSlot) {
+      const list = ctx.crossList;
+      animateTasklistSlotMutation(ctx, list, () => ctx.crossSlot.remove());
+      list.closest(".tasklist-group")?.classList.remove("tasklist-drop-target");
+    }
+    ctx.crossList = null;
+    ctx.crossSlot = null;
+  }
+
+  function setTasklistBlockedGroup(ctx, group) {
+    ctx.blockedGroup?.classList.remove("tasklist-drop-blocked");
+    ctx.blockedGroup = group;
+    group?.classList.add("tasklist-drop-blocked");
+    ctx.preview?.classList.toggle("tasklist-drag-disallowed", !!group);
+  }
+
+  function tasklistGroupAtPointer(ctx) {
+    const bounds = ctx.scrollEl.getBoundingClientRect();
+    const { lastClientX: x, lastClientY: y } = ctx;
+    if (x < bounds.left - 12 || x > bounds.right + 12 || y < bounds.top || y > bounds.bottom) return null;
+    return Array.from(tasklistUnifiedList.children).find(group => {
+      const r = group.getBoundingClientRect();
+      return !group.hidden && r.height > 0 && y >= r.top && y <= r.bottom;
+    }) || null;
+  }
+
+  function updateTasklistCrossSlot(ctx, list) {
+    if (ctx.crossList !== list) {
+      clearTasklistCrossSlot(ctx);
+      ctx.crossList = list;
+      ctx.crossSlot = document.createElement("div");
+      ctx.crossSlot.className = "tasklist-cross-slot";
+      ctx.crossSlot.style.height = ctx.chip.getBoundingClientRect().height + "px";
+      ctx.crossSlot.setAttribute("aria-hidden", "true");
+      list.closest(".tasklist-group")?.classList.add("tasklist-drop-target");
+    }
+    const slot = ctx.crossSlot;
+    const y = ctx.lastClientY;
+    if (slot.isConnected) {
+      const r = slot.getBoundingClientRect();
+      // Keep the slot steady while the finger is over its own gap.
+      if (y >= r.top && y <= r.bottom) return;
+    }
+    const rows = Array.from(list.children).filter(node => node.classList.contains("tasklist-family-block"));
+    const next = rows.find(node => {
+      const r = node.getBoundingClientRect();
+      return y < r.top + r.height / 2;
+    }) || list.querySelector(":scope > .calendar-someday-add") || null;
+    if (!slot.isConnected || slot.nextSibling !== next) {
+      animateTasklistSlotMutation(ctx, list, () => list.insertBefore(slot, next));
+    }
+  }
+
   function updateTasklistReorderSlot(ctx) {
-    const rect = ctx.scrollEl.getBoundingClientRect();
-    // Ignore the permanent nav and log area, and never cross into another list.
-    const listRect = ctx.listEl.getBoundingClientRect();
-    const y = Math.max(rect.top, Math.min(rect.bottom, ctx.lastClientY));
-    if (ctx.lastClientY < rect.top || ctx.lastClientY > rect.bottom ||
-        y < listRect.top - 12 || y > listRect.bottom + 12 ||
-        ctx.lastClientX < rect.left - 24 || ctx.lastClientX > rect.right + 24) return;
-    const target = tasklistReorderTarget(tasklistReorderRows(ctx.listEl), ctx.chip, y);
-    if (target) moveTasklistReorderSlot(ctx, target);
+    const group = tasklistGroupAtPointer(ctx);
+    const list = group?.querySelector(":scope > .tasklist-list");
+    if (list === ctx.listEl) {
+      clearTasklistCrossSlot(ctx);
+      setTasklistBlockedGroup(ctx, null);
+      ctx.dropList = list;
+      const target = tasklistReorderTarget(tasklistReorderRows(list), ctx.chip, ctx.lastClientY);
+      if (target) moveTasklistReorderSlot(ctx, target);
+    } else if (list && canMoveTasklistCategory(ctx.chip.trayItem, ctx.listEl.tasklistCategory, list.tasklistCategory)) {
+      setTasklistBlockedGroup(ctx, null);
+      restoreTasklistOrigin(ctx);
+      ctx.dropList = list;
+      updateTasklistCrossSlot(ctx, list);
+    } else {
+      clearTasklistCrossSlot(ctx);
+      restoreTasklistOrigin(ctx);
+      ctx.dropList = null;
+      setTasklistBlockedGroup(ctx, group);
+    }
   }
 
   function tickTasklistReorder(ctx, now) {
@@ -7762,7 +7849,7 @@
     const dt = ctx.lastFrameTime === null ? 16 : Math.min(40, now - ctx.lastFrameTime);
     ctx.lastFrameTime = now;
     const rect = ctx.scrollEl.getBoundingClientRect();
-    const listRect = ctx.listEl.getBoundingClientRect();
+    const listRect = tasklistUnifiedList.getBoundingClientRect();
     const velocity = tasklistReorderScrollVelocity(ctx.lastClientY, rect.top, rect.bottom);
     if (velocity && ((velocity < 0 && listRect.top < rect.top + TASKLIST_REORDER_EDGE_PX) ||
         (velocity > 0 && listRect.bottom > rect.bottom - TASKLIST_REORDER_EDGE_PX))) {
@@ -7851,28 +7938,37 @@
       return;
     }
 
-    // A cancelled gesture, or release outside the current category, restores
-    // precisely the old slot. Never persist a transient DOM order.
-    const listRect = ctx.listEl.getBoundingClientRect();
-    const scrollRect = ctx.scrollEl.getBoundingClientRect();
-    const y = Number.isFinite(event.clientY) ? event.clientY : ctx.lastClientY;
-    const x = Number.isFinite(event.clientX) ? event.clientX : ctx.lastClientX;
-    const outside = y < Math.max(listRect.top, scrollRect.top) - 12 ||
-      y > Math.min(listRect.bottom, scrollRect.bottom) + 12 ||
-      x < scrollRect.left - 24 || x > scrollRect.right + 24;
-    if ((cancelled || outside) && ctx.chip.isConnected) {
-      ctx.listEl.insertBefore(ctx.chip, ctx.originalNextSibling);
+    if (!cancelled) {
+      if (Number.isFinite(event.clientY)) ctx.lastClientY = event.clientY;
+      if (Number.isFinite(event.clientX)) ctx.lastClientX = event.clientX;
+      updateTasklistReorderSlot(ctx);
     }
+    // Read the destination's visible ordering before removing its slot.
+    const destination = !cancelled && ctx.dropList !== ctx.listEl ? ctx.crossList : null;
+    const destinationSlot = ctx.crossSlot;
+    const destinationRows = destination && destinationSlot?.isConnected
+      ? Array.from(destination.children).filter(n => n === destinationSlot || n.classList.contains("tasklist-family-block"))
+      : null;
+    const before = destinationRows?.slice(destinationRows.indexOf(ctx.crossSlot) + 1)
+      .find(node => node.classList.contains("cal-unplanned-chip"))?.trayItem || null;
+    const sameList = !cancelled && ctx.dropList === ctx.listEl;
+    if (!sameList && ctx.chip.isConnected) ctx.listEl.insertBefore(ctx.chip, ctx.originalNextSibling);
+    clearTasklistCrossSlot(ctx);
+    setTasklistBlockedGroup(ctx, null);
     ctx.animations.forEach(animation => animation.cancel());
     ctx.animations.clear();
     ctx.preview?.remove();
     ctx.chip.classList.remove("tasklist-reorder-slot");
     ctx.scrollEl.classList.remove("tasklist-reorder-active");
     ctx.listEl.classList.remove("tasklist-reorder-list-active");
+    tasklistUnifiedList.classList.remove("tasklist-cross-dragging");
     const order = tasklistReorderRows(ctx.listEl);
-    const changed = !cancelled && !outside && ctx.chip.isConnected &&
+    const changed = sameList && ctx.chip.isConnected &&
       order.some((node, index) => node !== ctx.originalOrder[index]);
-    if (changed) {
+    if (destinationRows && commitTasklistCategoryMove(ctx.chip.trayItem, ctx.listEl.tasklistCategory,
+        destination.tasklistCategory, before, destinationRows, destinationSlot)) {
+      vibrate(15);
+    } else if (changed) {
       vibrate(15);
       ctx.onReorderCommit();
     } else refreshIfNeeded();
@@ -7887,6 +7983,161 @@
     const newOrder = fullArray.map((it) => (reorderedSet.has(it) ? displayedNew[ri++] : it));
     fullArray.length = 0;
     fullArray.push(...newOrder);
+  }
+
+  const tasklistDateCategory = category => category?.kind === "priority" || category?.kind === "today";
+
+  function tasklistSomedayFamily(root) {
+    const ids = new Set([root.id]);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const task of someday) {
+        if (ids.has(task.parentId) && !ids.has(task.id)) {
+          ids.add(task.id);
+          added = true;
+        }
+      }
+    }
+    return [root, ...someday.filter(task => task !== root && ids.has(task.id))];
+  }
+
+  function canMoveTasklistCategory(task, source, target) {
+    if (!task || task.completed || !source || !target || task.planId || task.tasklistSource ||
+        !["priority", "today", "weekly", "someday"].includes(target.kind)) return false;
+    if (source.kind === target.kind) return true;
+    if (source.kind === "weekly") {
+      if (tasklistDateCategory(target) && task.children?.length) return false;
+      // Completed nested rows have a different representation in "someday".
+      // Do not silently discard a completed child or reopen it as unfinished.
+      if (target.kind === "someday" && task.children?.some(child => child.done)) return false;
+    }
+    if (source.kind === "someday") {
+      const family = tasklistSomedayFamily(task);
+      const familyIds = new Set(family.map(t => t.id));
+      const hasCompletedChild = completedSourceItems("someday").some(item => familyIds.has(item.tasklistSource.task.parentId));
+      if (hasCompletedChild || (tasklistDateCategory(target) && family.length > 1)) return false;
+    }
+    return true;
+  }
+
+  function tasklistCategoryArray(category, ensure = false) {
+    if (tasklistDateCategory(category)) return ensure ? ensureItemsArrayForDate(category.key) : itemsArrayForDate(category.key);
+    if (category.kind === "weekly") return ensure ? ensureItemsArrayForWeek(category.key) : itemsArrayForWeek(category.key);
+    return someday;
+  }
+
+  function persistTasklistCategory(category) {
+    if (tasklistDateCategory(category)) {
+      sortItemsByPlan(category.key);
+      persistItemsForDate(category.key);
+      refreshTimerIfShowing(category.key);
+    } else if (category.kind === "weekly") persistItemsForWeek(category.key);
+    else saveSomeday();
+  }
+
+  function tasklistTransferFields(task) {
+    return { label: task.label, ...adoptLegacyTaskTimer(task),
+      ...(task.memo !== undefined ? { memo: task.memo } : {}) };
+  }
+
+  function tasklistNewNodeId(prefix) {
+    return prefix + "_" + Date.now() + "_" + Math.random().toString(36).slice(2, 14);
+  }
+
+  // Re-derive completion insertion indexes from the exact preview order,
+  // so a card dropped beside a crossed-out task lands in the shown gap.
+  function tasklistAdjustCompletedSlots(target, rows, slot, moved) {
+    if (!tasklistDateCategory(target) && target.kind !== "weekly") return;
+    let completed;
+    if (tasklistDateCategory(target)) {
+      completed = itemsArrayForDate(target.key).filter(it => it.completed && !it.planId && !it.tasklistSource &&
+        !completionArchived(it) && !!it.wasPriorityBeforeCompleted === (target.kind === "priority"));
+      const sequence = new Map(state.completedTaskHistory.map((entry, index) => [entry.id, index]));
+      completed.sort((a,b) => (sequence.get(a.tasklistCompletionId) ?? -1) - (sequence.get(b.tasklistCompletionId) ?? -1));
+    } else completed = completedSourceItems("weekly").filter(it => it.tasklistSource.weekStart === target.key);
+    const order = rows.map(node => node === slot ? moved : node.tasklistCompletedItem || node.trayItem);
+    for (const item of completed) {
+      const index = order.indexOf(item);
+      if (index < 0) continue;
+      if (target.kind === "weekly") item.tasklistSource.index = index;
+      else item.tasklistCompletedIndex = index;
+      order.splice(index, 1);
+    }
+  }
+
+  function commitTasklistCategoryMove(task, source, target, before, previewRows, previewSlot) {
+    if (!canMoveTasklistCategory(task, source, target)) return false;
+    const origin = tasklistCategoryArray(source);
+    if (!origin.includes(task)) return false;
+    const existingDestination = tasklistCategoryArray(target);
+    if (before && !existingDestination.includes(before)) return false;
+    const family = source.kind === "someday" ? tasklistSomedayFamily(task) : [task];
+    captureUndoSnapshot();
+
+    let moved = task;
+    let movedNodes = [task];
+    if (tasklistDateCategory(target)) {
+      if (!tasklistDateCategory(source)) moved = { ...freshItem(task.label), ...tasklistTransferFields(task) };
+      else adoptLegacyTaskTimer(task);
+      moved.priority = target.kind === "priority";
+      movedNodes = [moved];
+    } else if (target.kind === "weekly") {
+      if (source.kind !== "weekly") {
+        moved = tasklistTransferFields(task);
+        if (source.kind === "someday" && family.length > 1) {
+          const ids = new Map(family.slice(1).map(t => [t.id, tasklistNewNodeId("planchild")]));
+          moved.children = family.slice(1).map(t => ({
+            id: ids.get(t.id), parentId: t.parentId === task.id ? null : ids.get(t.parentId),
+            done: false, ...tasklistTransferFields(t)
+          }));
+        }
+      }
+      movedNodes = [moved];
+    } else if (target.kind === "someday") {
+      moved = { ...tasklistTransferFields(task), id: tasklistNewNodeId("someday"), parentId: null };
+      movedNodes = [moved];
+      if (source.kind === "weekly" && task.children?.length) {
+        const ids = new Map(task.children.map(t => [t.id, tasklistNewNodeId("someday")]));
+        movedNodes.push(...task.children.map(t => ({
+          id: ids.get(t.id), parentId: t.parentId ? ids.get(t.parentId) : moved.id,
+          ...tasklistTransferFields(t)
+        })));
+      }
+    }
+
+    const removed = new Set(source.kind === "someday" ? family : [task]);
+    for (let i = origin.length - 1; i >= 0; i--) if (removed.has(origin[i])) origin.splice(i, 1);
+    const destination = tasklistCategoryArray(target, true);
+    if (target.kind === "someday") {
+      // Someday contains a flat tree, including non-root nodes. Insert at
+      // the visible root gap without changing another family's child order.
+      const completed = completedSourceItems("someday");
+      const copies = completed.map(it => ({ ...it.tasklistSource.task, label: it.label }));
+      const byId = new Map(completed.map(it => [it.tasklistSource.task.id, it]));
+      const visible = insertCompletedAtOriginalSlots(destination, copies, t => byId.get(t.id).tasklistSource.index);
+      const nextRoot = previewRows[previewRows.indexOf(previewSlot) + 1]?.trayItem;
+      const index = nextRoot ? visible.findIndex(t => t.id === nextRoot.id) : visible.length;
+      visible.splice(index < 0 ? visible.length : index, 0, ...movedNodes);
+      for (const copy of copies) {
+        const i = visible.indexOf(copy);
+        if (i >= 0) {
+          byId.get(copy.id).tasklistSource.index = i;
+          visible.splice(i, 1);
+        }
+      }
+      destination.splice(0, destination.length, ...visible);
+    } else {
+      destination.splice(before ? destination.indexOf(before) : destination.length, 0, ...movedNodes);
+      tasklistAdjustCompletedSlots(target, previewRows, previewSlot, moved);
+    }
+    persistTasklistCategory(source);
+    persistTasklistCategory(target);
+    // Completion positions, durable timer IDs and elapsed/running state all
+    // share the existing v6 ledger and the existing account sync path.
+    saveState();
+    renderCalendar();
+    return true;
   }
 
   // ============================================================
@@ -8039,9 +8290,12 @@
     return group;
   }
 
-  function createTasklistList() {
+  function createTasklistList(kind, key = "") {
     const list = document.createElement("div");
     list.className = "calendar-unplanned-list tasklist-list";
+    list.tasklistCategory = { kind, key };
+    list.dataset.tasklistKind = kind;
+    list.dataset.tasklistKey = key;
     return list;
   }
 
@@ -8100,10 +8354,11 @@
   }
 
   // 最優先/今日中(その日限定・子を持たないフラットなタスク)1欄分。
-  function appendTasklistFlatCluster(container, dateStr, items, { fallbackLabel, heading }) {
-    if (!items.length) return;
+  function appendTasklistFlatCluster(container, dateStr, items, { fallbackLabel, heading, kind, allowEmpty }) {
+    if (!items.length && !allowEmpty) return;
     container = appendTasklistGroup(container, heading, dateStr === state.day ? "" : formatDateLabel(dateStr));
-    const list = createTasklistList();
+    if (!items.length) container.classList.add("tasklist-empty-drop-group");
+    const list = createTasklistList(kind, dateStr);
     items.forEach((item) => {
       // 最優先/今日中は子タスクを持ち得ないが、常に子を持たない「親
       // タスク」として扱い、他の家族(今週中/いつか/予定)と同じ親/子/孫/
@@ -8292,8 +8547,7 @@
   // →今日中)を、渡されたcontainerへ直接積む。
   function appendTasklistDayRows(container, dateStr) {
     const priorityTasks = tasklistDayFlatItems(dateStr, true);
-    appendTasklistFlatCluster(container, dateStr, priorityTasks, { fallbackLabel: "最優先タスク", heading: "最優先" });
-
+    const todayTasks = tasklistDayFlatItems(dateStr, false);
     const scheduled = plansForDate(dateStr)
       .filter(p => {
         const item = itemsArrayForDate(dateStr).find(it => it.planId === p.id);
@@ -8302,13 +8556,18 @@
         return hasVisibleChildren || completedGreen || (plannerInkForPlan(p) === "green" && !item?.completed);
       })
       .sort((a, b) => a.startMin - b.startMin);
+    const allowEmpty = dateStr === state.day || !!(priorityTasks.length || scheduled.length || todayTasks.length);
+    appendTasklistFlatCluster(container, dateStr, priorityTasks, {
+      fallbackLabel: "最優先タスク", heading: "最優先", kind: "priority", allowEmpty
+    });
     if (scheduled.length) {
       const group = appendTasklistGroup(container, "スケジュール内", dateStr === state.day ? "" : formatDateLabel(dateStr));
       scheduled.forEach(plan => group.appendChild(buildTasklistPlanFamilyTree(plan, dateStr)));
     }
 
-    const todayTasks = tasklistDayFlatItems(dateStr, false);
-    appendTasklistFlatCluster(container, dateStr, todayTasks, { fallbackLabel: "今日中タスク", heading: "今日中" });
+    appendTasklistFlatCluster(container, dateStr, todayTasks, {
+      fallbackLabel: "今日中タスク", heading: "今日中", kind: "today", allowEmpty
+    });
   }
 
   // 今週中(その週限定・子を持ち得るタスク)1件ぶんの樹形図を、長押し
@@ -8350,11 +8609,13 @@
     const items = insertCompletedAtOriginalSlots(itemsArrayForWeek(weekStart), completed, it => it.tasklistSource.index);
     if (!items.length && !emptyOk) return;
     container = appendTasklistGroup(container, "今週中", emptyOk ? "" : formatDateLabel(weekStart) + "の週");
-    const list = createTasklistList();
+    const list = createTasklistList("weekly", weekStart);
     items.forEach(item => {
       if (completed.includes(item)) {
         const wrapper = createTasklistFamilyWrapper();
         wrapper.classList.remove("cal-unplanned-chip");
+        wrapper.trayItem = item;
+        wrapper.tasklistCompletedItem = item;
         wrapper.appendChild(buildTasklistTreeGrid(item, () => [], PLAN_CHILD_MAX_DEPTH,
           () => completedSourceChip(item), () => TASKLIST_TREE_ROOT_ID));
         list.appendChild(wrapper);
@@ -8436,7 +8697,7 @@
     copies.forEach(t => { if (t.parentId && !ids.has(t.parentId)) t.parentId = null; });
     const displayedTasks = insertCompletedAtOriginalSlots(someday, copies, t => completedById.get(t.id).tasklistSource.index);
     const tasks = displayedTasks.filter(t => !t.parentId);
-    const list = createTasklistList();
+    const list = createTasklistList("someday");
     tasks.forEach(task => list.appendChild(buildTasklistSomedayFamilyBlock(task, list, displayedTasks, completedById)));
     appendTasklistAddBtn(list, "いつかを追加", addSomedayTask);
     container.appendChild(list);
