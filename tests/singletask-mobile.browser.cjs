@@ -1277,25 +1277,22 @@ test('all daily and weekly task trays use green ink, including unscheduled rows'
     const {page,context,errors}=await open(390,844,true,scheme);
     try{
       const green=scheme==='light'?'rgb(0, 119, 64)':'rgb(91, 220, 150)';
-      const add=async(selector,label)=>{
-        // This test measures ink, not the touch-keyboard's moving OK button.
-        // Mobile touch creation itself is covered by the tray placement tests.
-        const nameDialog=page.locator('#nameModal');
-        await nameDialog.waitFor({state:'hidden'});
-        await page.locator(selector).tap();
-        await nameDialog.waitFor({state:'visible'});
-        const input=page.locator('#nameModalInput');
-        await input.fill(label);
-        assert.equal(await input.inputValue(),label);
-        await input.press('Enter');
-        await nameDialog.waitFor({state:'hidden'});
-        const saved=await page.evaluate(label=>{
-          const read=key=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:'+key)||'{}');
-          const day=read('v6'),weeks=read('thisWeekTasks:v1'),drafts=read('drafts:v1');
-          return [...(day.items||[]),...Object.values(weeks).flat(),...Object.values(drafts).flat()].some(task=>task.label===label);
-        },label);
-        assert(saved,'Task creation did not persist: '+label);
-      };
+      // Seed the task categories directly: this test checks color styles;
+      // actual touch creation and placement are exercised separately.
+      await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
+      const {daily,weekly}=await todayInfo(page);
+      const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+      const item=(label,priority=false)=>({label,priority,planId:null,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false});
+      state.items=[item('今日中の色テスト'),item('最優先の色テスト',true)];
+      await context.addInitScript(({state,weekly})=>{
+        if(localStorage.getItem('ink-fixture-initialized'))return;
+        localStorage.setItem('ink-fixture-initialized','1');
+        const prefix='todoStopwatch:profile:v1:guest:todoStopwatch:';
+        localStorage.setItem(prefix+'v6',JSON.stringify(state));
+        localStorage.setItem(prefix+'thisWeekTasks:v1',JSON.stringify({[weekly]:[{label:'今週中の色テスト'}]}));
+      },{state,weekly});
+      await page.reload();
+      await chip(page,'今週中の色テスト').waitFor();
       const ink=async(locator)=>{
         await locator.waitFor({state:'visible'});
         return locator.evaluate(e=>({ink:getComputedStyle(e).color,border:getComputedStyle(e).borderTopColor}));
@@ -1315,11 +1312,6 @@ test('all daily and weekly task trays use green ink, including unscheduled rows'
           assert.deepEqual(await ink(target),{ink:green,border:green},tab+' '+selector);
         }
       };
-      await switchTab(page,'daily');
-      await page.locator('#calendarTaskVisibilityBtn').tap();
-      await add('#calendarUnscheduledRow button[aria-label="今日中のタスクを追加"]','今日中の色テスト');
-      await add('#calendarPriorityAddBtn','最優先の色テスト');
-      await add('#calendarThisWeekAddBtn','今週中の色テスト');
       await checkTrays('daily','calendar');
       await checkTrays('weekly','weekly');
       await switchTab(page,'settings');
