@@ -5743,3 +5743,98 @@ body.account-gated #printArea {
   opacity: .60;
   cursor: not-allowed;
 }
+
+/* Work hours are a quiet second layer of the vertical calendar. The
+   ordinary half-hour/hour rules stay anchored to the actual clock. */
+.work-hours-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.work-hours-fields[hidden] { display: none; }
+.work-hours-fields-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.work-hours-field-label {
+  flex: none;
+  font-size: .78rem;
+  color: var(--ink);
+}
+.work-hours-fields-row .period-row-time {
+  flex: 1;
+  min-width: 0;
+  padding-left: 0;
+}
+.work-hours-fields-row select { min-height: 44px; }
+.work-hours-error { color: var(--danger); }
+.calendar-week-grid::after {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  pointer-events: none;
+  /* One stronger rule every six hours; keep at 06:00, 12:00 and 18:00
+     even when the visible grid starts on a fractional hour. */
+  background-image: linear-gradient(to bottom, var(--muted) 0 2px, transparent 2px 100%);
+  background-size: 100% calc(var(--hour-h) * 6);
+  background-position: 0 var(--calendar-time-offset, 0px);
+  background-repeat: repeat-y;
+  opacity: .68;
+}
+:root[data-planner-timeline="paper"] .calendar-week-grid::after {
+  background-image: linear-gradient(to bottom, var(--timeline-print) 0 2px, transparent 2px 100%);
+}
+.calendar-hours .cal-hour-major { font-weight: 700; }
+:root[data-planner-timeline="paper"] .calendar-hours .cal-hour-major {
+  font-weight: 700;
+}
+.calendar-week-grid.work-hours-visible::before,
+.calendar-hours.work-hours-visible::before {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  top: var(--work-band-top);
+  height: var(--work-band-height);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.calendar-week-grid.work-hours-visible::before {
+  left: 0;
+  right: 0;
+  background-color: color-mix(in srgb, var(--tab-daily) 8%, transparent);
+}
+.calendar-week-grid.work-hours-start-visible::before {
+  border-top: 1px solid color-mix(in srgb, var(--tab-daily) 57%, transparent);
+}
+.calendar-week-grid.work-hours-end-visible::before {
+  border-bottom: 1px solid color-mix(in srgb, var(--tab-daily) 57%, transparent);
+}
+.calendar-hours.work-hours-visible::before {
+  left: 1px;
+  width: 3px;
+  background: var(--tab-daily);
+  opacity: .68;
+}
+.cdh-work-free {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  flex-wrap: wrap;
+  column-gap: 2px;
+  width: 100%;
+  min-width: 0;
+  font-size: clamp(9px, 1.65vw, 12px);
+  line-height: 1.12;
+  color: var(--tab-daily);
+  font-variant-numeric: tabular-nums;
+}
+.cdh-work-caption, .cdh-work-minutes, .cdh-work-range { white-space: nowrap; }
+.cdh-work-minutes { font-weight: 700; }
+.daily-work-free {
+  font-size: clamp(10px, 2.6vw, 13px);
+  column-gap: 4px;
+  row-gap: 1px;
+}
+.daily-work-free .cdh-work-range { color: var(--muted); }
