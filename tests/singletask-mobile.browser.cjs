@@ -3918,13 +3918,22 @@ async function verifyWorkHours(engine,width,scheme='light') {
     assert.equal(await today.textContent(),'340分');
     assert.equal((await labels.locator('.cdh-work-minutes').allTextContents()).filter(t=>t==='540分').length,6);
     assert.deepEqual(await band(weekGrid),expectedBand);
-    const overflow=await labels.evaluateAll(es=>es.map(e=>{
-      const r=e.getBoundingClientRect(),p=e.parentElement.getBoundingClientRect();
-      return {left:r.left,right:r.right,parentLeft:p.left,parentRight:p.right,width:e.clientWidth,scroll:e.scrollWidth};
-    }));
-    assert(overflow.every(r=>r.left>=r.parentLeft-.5&&r.right<=r.parentRight+.5&&r.scroll<=r.width+1),JSON.stringify(overflow));
+    const assertSingleLine=async()=>{
+      const geometry=await labels.evaluateAll(es=>es.map(e=>{
+        const r=e.getBoundingClientRect(),p=e.parentElement.getBoundingClientRect();
+        const caption=e.querySelector('.cdh-work-caption'),minutes=e.querySelector('.cdh-work-minutes');
+        const c=caption.getBoundingClientRect(),m=minutes.getBoundingClientRect();
+        return {left:r.left,right:r.right,parentLeft:p.left,parentRight:p.right,width:e.clientWidth,scroll:e.scrollWidth,
+          caption:caption.textContent,label:e.getAttribute('aria-label'),start:c.left,end:m.right,
+          sameLine:Math.abs(c.top-m.top)<1.5,nowrap:getComputedStyle(e).flexWrap==='nowrap'};
+      }));
+      assert(geometry.every(r=>r.caption==='空'&&r.label.includes('空き')&&r.sameLine&&r.nowrap&&
+        r.left>=r.parentLeft-.5&&r.right<=r.parentRight+.5&&r.start>=r.left-.5&&r.end<=r.right+.5&&r.scroll<=r.width+1),JSON.stringify(geometry));
+    };
+    await assertSingleLine();
     await page.locator('#weeklyWeekendVisibilityBtn').click();
     assert.equal(await labels.count(),5);
+    await assertSingleLine();
     await page.locator('#weeklyWeekendVisibilityBtn').click();
     await page.reload();
     await page.locator('.tab-weekly.active').waitFor();
@@ -3949,10 +3958,19 @@ async function verifyWorkHours(engine,width,scheme='light') {
     await switchTab(page,'daily');
     assert.equal(await dayGrid.evaluate(e=>e.classList.contains('work-hours-visible')),false);
     assert.equal(await dayFree.locator('.cdh-work-minutes').textContent(),'30分');
+    assert.equal(await dayFree.locator('.cdh-work-caption').textContent(),'空き');
+    // Even the largest possible daily value must fit seven columns.
+    await switchTab(page,'settings');
+    if(!await toggle.isVisible())await page.locator('#workHoursSettings > summary').click();
+    await page.locator('#workHoursStartHour').selectOption('0');
+    await page.locator('#workHoursStartMinute').selectOption('0');
+    await switchTab(page,'weekly');
+    assert.equal((await labels.locator('.cdh-work-minutes').allTextContents()).filter(t=>t==='1440分').length,6);
+    await assertSingleLine();
     await switchTab(page,'settings');
     if(!await toggle.isVisible())await page.locator('#workHoursSettings > summary').click();
     await toggle.uncheck();
-    assert.deepEqual(await stored(),{enabled:false,startMin:1410,endMin:1440});
+    assert.deepEqual(await stored(),{enabled:false,startMin:0,endMin:1440});
     await switchTab(page,'daily');
     assert.equal(await dayFree.count(),0);
     assert.equal(await dayGrid.evaluate(e=>e.classList.contains('work-hours-visible')),false);
