@@ -2079,10 +2079,11 @@ body {
   background-repeat: no-repeat;
 }
 
-/* The classic label includes minutes, so leave its extra text a little more room. */
+/* Classic labels include minutes and can use the whole left-side space in
+   WebKit. The 4px right margin already reserves room for a 3px ribbon. */
 :root:not([data-planner-timeline="paper"]) .calendar-hours {
   background-size: 3px calc(var(--hour-h) * 24);
-  background-position-x: 5px;
+  background-position-x: 100%;
 }
 
 .cal-hour-label {

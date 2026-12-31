@@ -4968,20 +4968,21 @@ async function verifyClockSkyRibbon(engine, scheme, width) {
         const cs=getComputedStyle(e),work=getComputedStyle(e,'::before'),r=e.getBoundingClientRect();
         const text=[...e.querySelectorAll('.cal-hour-label')].map(label=>{
           const span=[...label.children].find(s=>getComputedStyle(s).display!=='none');
-          return span.getBoundingClientRect().left-r.left;
+          const rect=span.getBoundingClientRect();
+          return {left:rect.left-r.left,right:rect.right-r.left};
         });
         return {image:cs.backgroundImage,size:cs.backgroundSize,positionX:cs.backgroundPositionX,
           positionY:cs.backgroundPositionY,repeat:cs.backgroundRepeat,width:r.width,
-          height:r.height,textStart:Math.min(...text),workLeft:work.left,workWidth:work.width,
+          height:r.height,textStart:Math.min(...text.map(t=>t.left)),textEnd:Math.max(...text.map(t=>t.right)),workLeft:work.left,workWidth:work.width,
           workPointer:work.pointerEvents,hasWork:e.classList.contains('work-hours-visible')};
       });
       assert.equal(result.size,classic?'3px 960px':'4px 960px');
-      assert.equal(result.positionX,classic?'5px':'6px');
+      assert.equal(result.positionX,classic?'100%':'6px');
       assert.equal(result.positionY,(-startMin*2/3)+'px');
       assert.equal(result.repeat,'no-repeat');
       assert.equal(result.width,classic?36:32);
       assert(Math.abs(result.height-(endMin-startMin)*2/3)<1,JSON.stringify(result));
-      assert(result.textStart>=(classic?8:10)-.25,JSON.stringify(result));
+      assert(classic?result.textEnd<=result.width-3+.25:result.textStart>=10-.25,JSON.stringify(result));
       assert.equal(result.workLeft,'1px');
       assert.equal(result.workWidth,'3px');
       assert.equal(result.workPointer,'none');
