@@ -5992,12 +5992,14 @@ body.account-gated #printArea {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  min-height: 28px;
-  padding: 4px 8px;
+  /* Same text metrics and vertical padding as the horizontal carryover/
+     today's-task chips. A long side label still wraps to its natural height. */
+  min-height: 0;
+  padding: 0 8px;
   border-radius: 7px;
   text-align: left;
-  font-size: .70rem;
-  line-height: 1.3;
+  font-size: .65rem;
+  line-height: normal;
 }
 #calendarCalendarView.daily-tasks-right .daily-task-stack .cal-unplanned-chip-label {
   white-space: normal;

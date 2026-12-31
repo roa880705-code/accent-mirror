@@ -4089,7 +4089,7 @@ async function verifyDailyArrangement(engine, width) {
   const tasks = [
     {id:'side-root',label:'右側の親タスク',parentId:null,colorIdx:0},
     {id:'side-child',label:'右側の子タスク',parentId:'side-root'},
-    ...Array.from({length:18},(_,i)=>({id:'side-'+i,label:'いつか '+String(i+1).padStart(2,'0'),parentId:null})),
+    ...Array.from({length:36},(_,i)=>({id:'side-'+i,label:'いつか '+String(i+1).padStart(2,'0'),parentId:null})),
     {id:'side-long',label:'長いタスク名でも読み取れるように複数行に折り返して表示します',parentId:null}
   ];
   const {page,context,errors}=await open(width,844,true,'light',tasks,engine);
@@ -4109,6 +4109,14 @@ async function verifyDailyArrangement(engine, width) {
       await page.locator('#calendarMorePanel').waitFor({state:'hidden'});
     };
     assert.equal(await toggle.textContent(),'タスク OFF');
+    // Measure the exact same short task in the horizontal tray, before
+    // moving its live DOM to the right side.
+    await toggle.tap();
+    const reference=await page.locator('#calendarUnplannedList [data-someday-id="side-0"]').evaluate(e=>({
+      height:e.getBoundingClientRect().height,font:getComputedStyle(e).fontSize,paddingTop:getComputedStyle(e).paddingTop,
+      paddingBottom:getComputedStyle(e).paddingBottom,lineHeight:getComputedStyle(e).lineHeight
+    }));
+    await toggle.tap();
     await short.fill('短いメモの保持');
     await note.fill('日次メモの保持');
     await note.blur();
@@ -4128,16 +4136,23 @@ async function verifyDailyArrangement(engine, width) {
       return {height:short.getBoundingClientRect().height,
         parentLabelHeight:short.querySelector('.cal-unplanned-chip-label').getBoundingClientRect().height,
         leafHeight:chips[1].getBoundingClientRect().height,
-        font:parseFloat(getComputedStyle(short).fontSize)/parseFloat(getComputedStyle(document.documentElement).fontSize),
+        font:getComputedStyle(chips[1]).fontSize,
+        paddingTop:getComputedStyle(chips[1]).paddingTop,paddingBottom:getComputedStyle(chips[1]).paddingBottom,
+        lineHeight:getComputedStyle(chips[1]).lineHeight,
         gap:parseFloat(getComputedStyle(el).rowGap),
         longHeight:long.getBoundingClientRect().height,
         labelWidth:label.clientWidth,labelScrollWidth:label.scrollWidth,
         badge:short.querySelector('.cal-child-count-badge').getBoundingClientRect().height};
     });
-    // At 320px the longer parent title can need two lines. All cards
-    // preserve wrapped text, while single-line leaves stay at 28px.
-    assert(density.height>=28&&density.height<=Math.max(29,density.parentLabelHeight+12)&&density.leafHeight>=28&&density.leafHeight<=29,JSON.stringify(density));
-    assert(Math.abs(density.font-.70)<.01&&density.gap===5,JSON.stringify(density));
+    // Match single-line height and typography to the horizontal task
+    // while allowing long text (including parent titles) to wrap naturally.
+    assert(Math.abs(density.leafHeight-reference.height)<=1.5,JSON.stringify({density,reference}));
+    assert(density.height>=reference.height-1.5&&density.height<=density.parentLabelHeight+4,JSON.stringify({density,reference}));
+    assert.equal(density.font,reference.font);
+    assert.equal(density.paddingTop,reference.paddingTop);
+    assert.equal(density.paddingBottom,reference.paddingBottom);
+    assert.equal(density.lineHeight,reference.lineHeight);
+    assert.equal(density.gap,5);
     assert(density.longHeight>density.height&&density.labelScrollWidth<=density.labelWidth+1&&density.badge>=14,JSON.stringify(density));
 
     const boxes=await page.evaluate(()=>{
@@ -4418,7 +4433,8 @@ async function verifySidePanelConnectors(engine,width) {
   ];
   const tasks=[{id:'root',label:'いつかの親',parentId:null},
     ...nodes.map(n=>({...n,parentId:n.parentId||'root'})),
-    {id:'unrelated',label:'無関係な予定',parentId:null}];
+    {id:'unrelated',label:'無関係な予定',parentId:null},
+    ...Array.from({length:14},(_,i)=>({id:'scroll-'+i,label:'追加タスク '+(i+1),parentId:null}))];
   const {page,context,errors}=await open(width,700,true,'light',tasks,engine);
   try {
     const {weekly}=await todayInfo(page);
@@ -4470,7 +4486,8 @@ async function verifySidePanelConnectors(engine,width) {
         assert(a.bottom<b.top && a.left>rootSpine.left && b.left>rootSpine.left,JSON.stringify({a,b,rootSpine}));
       };
       const before=await measure();check(before);
-      assert(Object.values(before.nodes).every(r=>r.height>=28&&r.height<=29),JSON.stringify(before.nodes));
+      // Single-line branches use the same compact natural height as their root.
+      assert(Object.values(before.nodes).every(r=>r.height>0&&Math.abs(r.height-before.nodes[rootId].height)<=1.5),JSON.stringify(before.nodes));
 
       await stack.evaluate(e=>e.scrollTop=e.scrollHeight);
       await page.waitForFunction(previous=>document.getElementById('dailyTaskStack').scrollTop>previous,before.scroll);
