@@ -14,13 +14,13 @@ function target(...selectors) {
     return query.split(',').some(s=>selectors.includes(s.trim())) ? this : null;
   }};
 }
-function dismissalHarness({someday=['only-parent',null,null],week=null}={}) {
+function dismissalHarness({someday=['only-parent',null,null],week=null,today=null}={}) {
   const events=new Map(), buttonEvents=new Map();
   const button={addEventListener:(type,fn)=>buttonEvents.set(type,fn)};
   const document={addEventListener:(type,fn)=>events.set(type,fn),querySelectorAll:()=>[button],contains:el=>!el.detached};
   const sandbox={document,PLAN_MOVE_TOLERANCE:8,activeSomedayIds:[...someday],activeThisWeekItem:week,
     suppressNextOutsideTapCollapse:false,
-    renderSomedayList:()=>{},renderThisWeekTray:()=>{}};
+    renderSomedayList:()=>{},renderThisWeekTray:()=>{},activeTodayTask:today,collapseTodayDrilldown:()=>{sandbox.activeTodayTask=null;}};
   vm.runInNewContext([
     section('  function collapseSomedaySubtaskLayers()', '  // Activates taskId'),
     section('  function collapseAllDrilldowns()', '  // 子タスクを抱えたチップをタップした時の処理。'),
@@ -231,4 +231,16 @@ test('weekly placement moves across day boundaries without changing duration; th
   assert.equal(bubble.hidden,true);
   assert.equal(saved.length,1);
   assert.equal(listeners.size,0);
+});
+
+test('outside tap and Close dismiss today as well as the other categories',()=>{
+  const a=dismissalHarness({today:{item:{label:'parent'}}});
+  a.tap(blankWeek());
+  assert.equal(a.sandbox.activeTodayTask,null);
+  const b=dismissalHarness({today:{item:{label:'parent'}}});
+  b.close();
+  assert.equal(b.sandbox.activeTodayTask,null);
+  for(const prefix of ['weekly','calendar']) {
+    assert.match(html,new RegExp('id="'+prefix+'TodayDrilldown" hidden>'));
+  }
 });

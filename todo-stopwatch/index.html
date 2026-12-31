@@ -303,9 +303,8 @@
           </div>
           <div class="someday-tree" id="monthlySomedayTree" hidden></div>
           <div class="someday-branch" id="monthlySubtaskConnector" hidden></div>
-          <div class="calendar-unplanned calendar-subtask-row" id="monthlySubtaskBox" hidden>
-            <span class="calendar-unplanned-title">子タスク</span>
-            <div class="calendar-unplanned-list" id="monthlySubtaskList"></div>
+          <div class="cal-thisweek-drilldown calendar-subtask-row" id="monthlySubtaskBox" hidden>
+            <div class="cal-thisweek-children" id="monthlySubtaskList"></div>
             <button type="button" class="drilldown-close-btn" aria-label="子タスクの展開を閉じる">閉じる</button>
           </div>
           <div class="someday-branch" id="monthlyGrandchildConnector" hidden></div>
@@ -354,6 +353,10 @@
             </div>
           </div>
           <div class="unscheduled-week-row" id="weeklyUnscheduledRow"></div>
+          <div class="cal-thisweek-drilldown" id="weeklyTodayDrilldown" hidden>
+            <div class="cal-thisweek-children"></div>
+            <button type="button" class="drilldown-close-btn" aria-label="今日中の子タスクの展開を閉じる">閉じる</button>
+          </div>
           <div class="calendar-unplanned" id="weeklyThisWeekBox">
             <span class="calendar-unplanned-title">今週中</span>
             <div class="calendar-unplanned-list" id="weeklyThisWeekList"></div>
@@ -370,9 +373,8 @@
             <button type="button" class="calendar-someday-add" id="weeklySomedayAddBtn" aria-label="いつかを追加">＋</button>
           </div>
           <div class="someday-branch" id="weeklySubtaskConnector" hidden></div>
-          <div class="calendar-unplanned calendar-subtask-row" id="weeklySubtaskBox" hidden>
-            <span class="calendar-unplanned-title">子タスク</span>
-            <div class="calendar-unplanned-list" id="weeklySubtaskList"></div>
+          <div class="cal-thisweek-drilldown calendar-subtask-row" id="weeklySubtaskBox" hidden>
+            <div class="cal-thisweek-children" id="weeklySubtaskList"></div>
             <button type="button" class="drilldown-close-btn" aria-label="子タスクの展開を閉じる">閉じる</button>
           </div>
           <div class="someday-branch" id="weeklyGrandchildConnector" hidden></div>
@@ -459,6 +461,10 @@
               </div>
             </div>
           </div>
+          <div class="cal-thisweek-drilldown" id="calendarTodayDrilldown" hidden>
+            <div class="cal-thisweek-children"></div>
+            <button type="button" class="drilldown-close-btn" aria-label="今日中の子タスクの展開を閉じる">閉じる</button>
+          </div>
           <div id="dailyMemoRow" class="daily-memo-row" hidden></div>
           <div class="calendar-unplanned" id="calendarThisWeekBox">
             <span class="calendar-unplanned-title">今週中</span>
@@ -476,9 +482,8 @@
             <button type="button" class="calendar-someday-add" id="calendarSomedayAddBtn" aria-label="いつかを追加">＋</button>
           </div>
           <div class="someday-branch" id="calendarSubtaskConnector" hidden></div>
-          <div class="calendar-unplanned calendar-subtask-row" id="calendarSubtaskBox" hidden>
-            <span class="calendar-unplanned-title">子タスク</span>
-            <div class="calendar-unplanned-list" id="calendarSubtaskList"></div>
+          <div class="cal-thisweek-drilldown calendar-subtask-row" id="calendarSubtaskBox" hidden>
+            <div class="cal-thisweek-children" id="calendarSubtaskList"></div>
             <button type="button" class="drilldown-close-btn" aria-label="子タスクの展開を閉じる">閉じる</button>
           </div>
           <div class="someday-branch" id="calendarGrandchildConnector" hidden></div>

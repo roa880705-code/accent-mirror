@@ -4537,7 +4537,7 @@
     function walk(task, parentPlanId) {
       childrenOf(task.id).forEach((child) => {
         const newId = `planchild_${stamp}_${counter++}_${Math.random().toString(36).slice(2, 7)}`;
-        result.push({ id: newId, label: child.label, parentId: parentPlanId, done: false, ...taskTimerLink(child) });
+        result.push({ id: newId, label: child.label, parentId: parentPlanId, done: false, ...taskTimerLink(child), ...(child.memo ? {memo: child.memo} : {}) });
         walk(child, newId);
       });
     }
@@ -5888,7 +5888,6 @@
     }
 
     // 繰越は自動処理のみ。予定からの手動ドロップ先にはしない。
-    const planHasChildren = !!(planDragCtx.plan.children && planDragCtx.plan.children.length);
     planDragCtx.overPriorityBox = false;
 
     // 「時間未定」への割り当て判定: 時間軸グリッドとは別の、常時表示の
@@ -5898,7 +5897,7 @@
     let overDayUnscheduled = false;
     const unschedCols = unscheduledZoneCols();
     if (unschedCols.length) {
-      if (!planHasChildren) {
+      {
         for (const col of unschedCols) {
           if (col.dataset.date !== planDragCtx.dateStr) continue;
           if (rectContains(col.getBoundingClientRect(), e.clientX, e.clientY)) {
@@ -5910,7 +5909,6 @@
       unschedCols.forEach((c) => c.classList.toggle("drop-target", overDayUnscheduled && c.dataset.date === planDragCtx.dateStr));
     } else {
       overDayUnscheduled =
-        !planHasChildren &&
         calendarUnscheduledRow.dataset.date === planDragCtx.dateStr &&
         rectContains(calendarUnscheduledRow.getBoundingClientRect(), e.clientX, e.clientY);
       calendarUnscheduledRow.classList.toggle("drop-target", overDayUnscheduled);
@@ -6007,9 +6005,17 @@
       const idx = items.findIndex((it) => it.planId === plan.id);
       if (idx >= 0) {
         items[idx].planId = null;
+        if (plan.children?.length) items[idx].children = plan.children;
+        if (plan.memo) items[idx].memo = plan.memo;
         sortItemsByPlan(dateStr);
         persistItemsForDate(dateStr);
         refreshTimerIfShowing(dateStr);
+      } else if (plan.children?.length) {
+        const item = Object.assign(freshItem(plan.label), taskTimerLink(plan), {children: plan.children});
+        if (plan.memo) item.memo = plan.memo;
+        ensureItemsArrayForDate(dateStr).push(item);
+        sortItemsByPlan(dateStr);
+        persistItemsForDate(dateStr);
       }
       renderCalendar();
       return;
@@ -6451,7 +6457,7 @@
   function trayAxis(chip, listEl, e) {
     const stack = listEl.closest(".daily-task-stack");
     const vertical = !!stack;
-    const scrollEl = stack || listEl;
+    const scrollEl = stack || (listEl.classList.contains("cal-thisweek-children-grid") ? listEl.parentElement : listEl);
     return {vertical, scrollEl,
       startAxis: vertical ? chip.offsetTop : chip.offsetLeft,
       startScrollAxis: vertical ? scrollEl.scrollTop : scrollEl.scrollLeft,
@@ -6701,32 +6707,28 @@
   // render, plus on scroll/resize since a chip's on-screen position shifts
   // independently of any data change.
   function repositionSomedayConnectors() {
-    if (somedayExpandAll) {
-      // 全展開ツリー表示中は、1本の連結線が1つのアクティブな親から伸びる
-      // だけの前提のこの仕組みではなく、家族ごとに全ての親子ペアの線を
-      // 描くdrawSomedayTreeConnectorLines(renderSomedayTreeInto内で呼ぶ)
-      // が代わりを務める — ここでは通常モード用の連結線をただ隠す。
-      somedayConnectorEls.forEach((row) => row.forEach((el) => {
-        el.innerHTML = "";
-        el.hidden = true;
-      }));
-      return;
+    somedayConnectorEls.forEach(row => row.forEach(el => { el.innerHTML = ""; el.hidden = true; }));
+    const root = someday.find(t => t.id === activeSomedayIds[0]);
+    if (!root || !isParentTask(root.id)) return;
+    const pairs = [];
+    function walk(task) {
+      const kids = childrenOf(task.id);
+      if (kids.length) pairs.push({ parentId: task.id, children: kids });
+      kids.forEach(walk);
     }
-    for (let depth = 0; depth < somedayConnectorEls.length; depth++) {
-      const parentId = activeSomedayIds[depth];
-      const parentTask = parentId ? someday.find((t) => t.id === parentId) : null;
-      somedayConnectorEls[depth].forEach((connectorEl, pageIdx) => {
-        if (!parentTask) {
-          connectorEl.innerHTML = "";
-          connectorEl.hidden = true;
-          return;
-        }
-        const sourceListEl = somedayLevelEls[depth].lists[pageIdx];
-        const chipEl = sourceListEl.querySelector(`[data-someday-id="${parentTask.id}"]`);
-        const destListEl = somedayLevelEls[depth + 1].lists[pageIdx];
-        positionSomedayConnector(connectorEl, somedayConnectorRoots[pageIdx], chipEl, sourceListEl, destListEl);
-      });
-    }
+    walk(root);
+    somedayLevelEls[1].lists.forEach((list, i) => {
+      const grid = list.querySelector(".cal-thisweek-children-grid");
+      if (!grid || somedayLevelEls[1].boxes[i].hidden || !grid.getBoundingClientRect().width) return;
+      grid.querySelectorAll(".someday-branch-line").forEach(el => el.remove());
+      if (list.closest(".daily-task-stack")) return;
+      const rootEl = somedayConnectorRoots[i], connector = somedayConnectorEls[0][i];
+      drawThisWeekConnectorLines(grid, grid, grid, pairs.filter(p => p.parentId !== root.id), null, "data-someday-id");
+      connector.hidden = false;
+      drawThisWeekConnectorLines(connector, rootEl, rootEl, pairs.filter(p => p.parentId === root.id), {
+        parent: somedayLevelEls[0].lists[i].getBoundingClientRect(), children: list.getBoundingClientRect(),
+      }, "data-someday-id");
+    });
   }
 
   // A task's nesting depth: 0=top-level, 1=子タスク, 2=孫タスク, 3=ひ孫タスク.
@@ -7088,24 +7090,19 @@
   // (its parent was renamed away, scheduled, deleted, ...) that level and
   // everything deeper is cleared and hidden.
   function renderSubtaskTrays() {
-    let stale = false;
-    for (let level = 0; level < activeSomedayIds.length; level++) {
-      const cfg = somedayLevelEls[level + 1];
-      if (!stale) {
-        const parentId = activeSomedayIds[level];
-        const parentTask = parentId && someday.find((t) => t.id === parentId);
-        const expectedParentOf = level === 0 ? null : activeSomedayIds[level - 1];
-        if (!parentTask || (parentTask.parentId || null) !== expectedParentOf) stale = true;
-      }
-      if (stale) {
-        activeSomedayIds[level] = null;
-        cfg.boxes.forEach((b) => (b.hidden = true));
-        continue;
-      }
-      const tasks = childrenOf(activeSomedayIds[level]);
-      cfg.boxes.forEach((b) => (b.hidden = false));
-      cfg.lists.forEach((listEl) => renderSomedayListInto(listEl, tasks));
-    }
+    const root = someday.find(t => t.id === activeSomedayIds[0] && !t.parentId);
+    const show = !!root && isParentTask(root.id);
+    if (!show) activeSomedayIds = [null, null, null];
+    somedayLevelEls.slice(1).forEach((cfg, index) => {
+      cfg.boxes.forEach(b => { b.hidden = !show || index !== 0; });
+      cfg.lists.forEach(list => {
+        list.innerHTML = "";
+        if (show && index === 0) {
+          list.appendChild(buildTaskChildrenGrid(childrenOf(root.id), child => childrenOf(child.id),
+            child => createSomedayChip(child, list), SOMEDAY_MAX_DEPTH));
+        }
+      });
+    });
   }
 
   function renderSomedayList() {
@@ -7174,6 +7171,7 @@
     // 「当日中」はウィークリーだけの表示切替設定(デイリーの今日中トレイ
     // はこの設定と無関係に常設のまま)。
     calendarUnscheduledRow.hidden = editing || (isWeekly && !displaySettings.showUnscheduledBoxWeekly);
+    if (calendarUnscheduledRow.hidden) collapseTodayDrilldown();
     if (!isWeekly) calendarPriorityBox.hidden = editing || !calendarPriorityList.children.length;
     const showSomeday = isWeekly ? displaySettings.showSomedayBoxWeekly : displaySettings.showSomedayBoxDaily;
     const showThisWeek = isWeekly ? displaySettings.showThisWeekBoxWeekly : displaySettings.showThisWeekBoxDaily;
@@ -7209,17 +7207,8 @@
   // instead of requiring a separate tap at each level. A branch with no
   // further descendants simply stops here, leaving deeper layers closed.
   function activateSomedayChain(depth, taskId) {
-    activeSomedayIds[depth] = taskId;
-    let node = taskId;
-    let slot = depth + 1;
-    while (slot < activeSomedayIds.length) {
-      const deeper = childrenOf(node).find((k) => isParentTask(k.id));
-      if (!deeper) break;
-      activeSomedayIds[slot] = deeper.id;
-      node = deeper.id;
-      slot++;
-    }
-    for (let l = slot; l < activeSomedayIds.length; l++) activeSomedayIds[l] = null;
+    const task = someday.find(t => t.id === taskId);
+    activeSomedayIds = [task ? rootSomedayTask(task).id : null, null, null];
   }
 
   async function addSomedayTask() {
@@ -7446,6 +7435,7 @@
           captureUndoSnapshot();
           someday.push({ id: `someday_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, label, parentId: task.id });
           saveSomeday();
+          collapseAllDrilldowns();
           activateSomedayChain(depth, task.id);
           renderSomedayList();
         });
@@ -7494,7 +7484,7 @@
   // addChild, no keep-vs-delete-all follow-up.
   function promptRegularTaskEdit(dateStr, item) {
     openTaskChoiceModal(item, {
-      showAddChild: !!item.children?.length && !item.completed,
+      showAddChild: !item.completed && (!item.priority || !!item.children?.length),
       showMonthlyToggle: true,
       monthlyVisible: !!item.showOnMonthly,
       showComplete: true,
@@ -7537,6 +7527,8 @@
           captureUndoSnapshot();
           addPlanChildToTree(item, null, name.trim());
           persistItemsForDate(dateStr);
+          collapseAllDrilldowns();
+          activeTodayTask = { dateStr, item };
           renderCalendar();
         });
       } else if (choice === "toggleMonthly") {
@@ -7699,6 +7691,7 @@
   // キーにできる。ページ間・週の切り替えをまたいでも保持する必要は無い
   // セッション限りの表示状態。
   let activeThisWeekItem = null;
+  let activeTodayTask = null;
 
   // 今日中/今週中トレイを実際に横スワイプでスクロールした直後、指を
   // 離した座標がスクロールでチップごと動いてしまいトレイの外(何も無い
@@ -7717,6 +7710,7 @@
   // click自体が発火しない)箇所は、document側のリスナーでは検知できない
   // ので、そこから直接この関数を呼ぶ必要がある。
   function collapseAllDrilldowns() {
+    collapseTodayDrilldown();
     collapseSomedaySubtaskLayers();
     if (activeThisWeekItem) {
       activeThisWeekItem = null;
@@ -7736,6 +7730,7 @@
       // 新しく別の今週中タスクを展開する時は、いつか側で開いている
       // ドリルダウンがあれば一緒に畳む(同時に2箇所が展開されたままに
       // ならないようにする)
+      collapseTodayDrilldown();
       collapseSomedaySubtaskLayers();
       activeThisWeekItem = item;
       renderThisWeekTray();
@@ -7754,7 +7749,7 @@
   // 開く。全展開中は「今どれか1件だけ展開中」という状態自体が無いので
   // 対象外(いつかの!somedayExpandAllガードと同じ)。
   function handleThisWeekLeafTap(weekStart, item) {
-    if (!thisWeekExpandAll && (activeThisWeekItem || activeSomedayIds.some((id) => id))) {
+    if (!thisWeekExpandAll && (activeTodayTask || activeThisWeekItem || activeSomedayIds.some((id) => id))) {
       collapseAllDrilldowns();
       return;
     }
@@ -7864,9 +7859,13 @@
   // 子孫は独立したドラッグ対象にせず、親と一緒に予定へ運ぶ。
   // タップ専用なので右側のタスク枠では通常の縦スクロールも許可する。
   function createCalendarThisWeekDescendantChip(weekStart, item, child, depth) {
+    return createCalendarUnscheduledDescendantChip(item, child, depth, () => promptTasklistThisWeekChildEdit(weekStart, item, child, depth));
+  }
+
+  function createCalendarUnscheduledDescendantChip(item, child, depth, edit) {
     const chip = createThisWeekChildChip(child, item);
     chip.style.cursor = "pointer";
-    chip.style.touchAction = "pan-y";
+    chip.style.touchAction = "pan-x pan-y";
     // A parent opens the drilldown on pointerup, before the browser's
     // compatibility click. That trailing click can land on a newly
     // rendered descendant. Require a real new press on this exact chip.
@@ -7888,25 +7887,35 @@
       if (e.detail !== 0 && !press) return;
       press = null;
       vibrate(10);
-      promptTasklistThisWeekChildEdit(weekStart, item, child, depth);
+      edit();
     });
     return chip;
   }
 
-  // 展開中のアイテム1つ分、子/孫/ひ孫を階層ごとの行に分けて並べる
-  // (予定詳細パネルのbuildPlanChildrenSectionと同じ深さの数え方・
-  // データ形なので、そちらのplanChildrenOf/AtDepthをそのまま使い回せる)。
+  // Reserve a non-overlapping interval of leaf columns for each subtree.
+  // Flat depth rows can otherwise place one parent's centre over another
+  // parent's children, making their horizontal connector spines merge.
   function buildThisWeekChildrenTree(item, weekStart) {
+    return buildTaskChildrenGrid(planChildrenOf(item, null), child => planChildrenOf(item, child.id),
+      (child, depth) => createCalendarThisWeekDescendantChip(weekStart, item, child, depth), PLAN_CHILD_MAX_DEPTH);
+  }
+
+  function buildTaskChildrenGrid(roots, children, createChip, maxDepth) {
     const wrap = document.createElement("div");
-    wrap.className = "cal-thisweek-children";
-    for (let depth = 1; depth <= PLAN_CHILD_MAX_DEPTH; depth++) {
-      const nodes = planChildrenAtDepth(item, depth);
-      if (!nodes.length) break;
-      const row = document.createElement("div");
-      row.className = "cal-thisweek-children-row";
-      nodes.forEach((child) => row.appendChild(createCalendarThisWeekDescendantChip(weekStart, item, child, depth)));
-      wrap.appendChild(row);
+    wrap.className = "cal-thisweek-children-grid";
+    let nextColumn = 1;
+    function appendSubtree(child, depth) {
+      const first = nextColumn;
+      const chip = createChip(child, depth);
+      wrap.appendChild(chip);
+      const kids = depth < maxDepth ? children(child) : [];
+      if (kids.length) kids.forEach(kid => appendSubtree(kid, depth + 1));
+      else nextColumn++;
+      chip.style.gridRow = String(depth);
+      chip.style.gridColumn = first + " / " + nextColumn;
+      chip.style.setProperty("--thisweek-depth", String(depth - 1));
     }
+    roots.forEach(child => appendSubtree(child, 1));
     return wrap;
   }
 
@@ -7939,21 +7948,28 @@
   // 呼び出し側で(複数回呼ばれる場合は最初の1回だけ)lineHostElの既存の
   // 線を消してから呼ぶこと — ここでは消さない(全展開ツリーは家族ごとに
   // 別々に呼ばれるため、ここで毎回消すと前の家族の線を消してしまう)。
-  function drawThisWeekConnectorLines(lineHostEl, rootEl, scopeEl, pairs) {
+  function drawThisWeekConnectorLines(lineHostEl, rootEl, scopeEl, pairs, clip = null, attr = "data-thisweek-node-id") {
     if (!pairs.length) return;
     const rootRect = rootEl.getBoundingClientRect();
     const half = SOMEDAY_BRANCH_LINE_W / 2;
     pairs.forEach(({ parentId, children }) => {
-      const parentChip = scopeEl.querySelector(`[data-thisweek-node-id="${parentId}"]`);
-      const childChips = children.map((c) => scopeEl.querySelector(`[data-thisweek-node-id="${c.id}"]`)).filter(Boolean);
+      const parentChip = scopeEl.querySelector(`[${attr}="${parentId}"]`);
+      const childChips = children.map((c) => scopeEl.querySelector(`[${attr}="${c.id}"]`)).filter(Boolean);
       if (!parentChip || !childChips.length) return;
       const parentRect = parentChip.getBoundingClientRect();
       const childRects = childChips.map((el) => el.getBoundingClientRect());
 
-      const parentX = parentRect.left + parentRect.width / 2 - rootRect.left;
+      // Only the root fan-out crosses two independent scroll containers.
+      // Clip its anchors to those viewports; all other branches are inside
+      // the same scrollable grid and move with their own chips.
+      const anchorX = (rect, bounds) => {
+        const x = rect.left + rect.width / 2;
+        return (bounds ? Math.max(bounds.left, Math.min(bounds.right, x)) : x) - rootRect.left;
+      };
+      const parentX = anchorX(parentRect, clip?.parent);
       const stemTop = parentRect.bottom - rootRect.top;
       const childAnchors = childRects.map((r) => ({
-        x: r.left + r.width / 2 - rootRect.left,
+        x: anchorX(r, clip?.children),
         top: r.top - rootRect.top,
       }));
       const branchY = Math.max(stemTop + 2, Math.min(...childAnchors.map((a) => a.top)) - SOMEDAY_BRANCH_GAP);
@@ -8068,17 +8084,124 @@
       listEl.innerHTML = "";
       listEl.appendChild(buildThisWeekChildrenTree(activeThisWeekItem, weekStart));
     });
-    const renderedItem = activeThisWeekItem;
-    requestAnimationFrame(() => {
-      // A close tap can occur before this frame runs. Do not draw a
-      // connector for a previously expanded (or now null) parent.
-      if (thisWeekExpandAll || activeThisWeekItem !== renderedItem) return;
-      [weeklyThisWeekDrilldownEl, dailyThisWeekDrilldownEl].forEach((drilldownEl) => {
-        drilldownEl.querySelectorAll(".someday-branch-line").forEach((el) => el.remove());
-        const rootEl = drilldownEl.closest(".calendar, .page");
-        if (rootEl) drawThisWeekConnectorLines(drilldownEl, rootEl, rootEl, thisWeekConnectorPairs(renderedItem));
+    requestAnimationFrame(repositionThisWeekDrilldowns);
+  }
+
+  // Root connectors are positioned in the calendar; the descendants'
+  // connectors live inside the grid so they stay clipped to the scroll
+  // area and automatically move with the correct family.
+  function repositionThisWeekDrilldowns() {
+    if (thisWeekExpandAll || !activeThisWeekItem) return;
+    const pairs = thisWeekConnectorPairs(activeThisWeekItem);
+    [[weeklyThisWeekDrilldownEl, weeklyThisWeekList, weeklyThisWeekDrilldownListEl],
+     [dailyThisWeekDrilldownEl, dailyThisWeekList, dailyThisWeekDrilldownListEl]].forEach(([drilldown, rootList, childList]) => {
+      if (drilldown.hidden || !drilldown.getBoundingClientRect().width) return;
+      const grid = childList.querySelector(".cal-thisweek-children-grid");
+      if (!grid) return;
+      drilldown.querySelectorAll(".someday-branch-line").forEach(el => el.remove());
+      // The narrow alternative daily layout uses the existing vertical
+      // task list, now depth-first with indentation to distinguish branches.
+      if (drilldown.closest(".daily-tasks-right")) return;
+      const rootEl = drilldown.closest(".calendar, .page");
+      if (!rootEl) return;
+      drawThisWeekConnectorLines(grid, grid, grid, pairs.filter(p => p.parentId !== THISWEEK_ROOT_NODE_ID));
+      drawThisWeekConnectorLines(drilldown, rootEl, rootEl, pairs.filter(p => p.parentId === THISWEEK_ROOT_NODE_ID), {
+        parent: rootList.getBoundingClientRect(),
+        children: childList.getBoundingClientRect(),
       });
     });
+  }
+
+  function todayPanel(row) {
+    return document.getElementById(row === weeklyUnscheduledRowEl ? "weeklyTodayDrilldown" : "calendarTodayDrilldown");
+  }
+
+  function collapseTodayDrilldown() {
+    activeTodayTask = null;
+    [dailyUnscheduledRowEl, weeklyUnscheduledRowEl].forEach(row => {
+      row.querySelectorAll("[data-today-node-id]").forEach(el => {
+        el.removeAttribute("data-today-node-id");
+        el.classList.remove("active-parent");
+      });
+      const panel = todayPanel(row);
+      panel.hidden = true;
+      panel.querySelector(".cal-thisweek-children").innerHTML = "";
+      panel.querySelectorAll(".someday-branch-line").forEach(el => el.remove());
+    });
+  }
+
+  function createTodayTaskChip(item, dateStr, idx) {
+    const chip = document.createElement("div");
+    chip.className = "cal-unscheduled-row";
+    chip.trayItem = item;
+    chip.setAttribute("role", "button");
+    if (item.priority) chip.title = "繰越";
+    const label = document.createElement("span");
+    label.className = "cal-unplanned-chip-label";
+    label.textContent = labelOf(item, `タスク${idx + 1}`);
+    chip.appendChild(label);
+    const count = planChildrenOf(item, null).length;
+    if (count) {
+      chip.classList.add("parent");
+      const badge = document.createElement("span");
+      badge.className = "cal-child-count-badge";
+      badge.dataset.count = String(count);
+      chip.appendChild(badge);
+    }
+    chip.addEventListener("pointerdown", e => startTrayItemDrag(e, chip, item, dateStr, "cal-unscheduled-row", "予定"));
+    return chip;
+  }
+
+  function handleTodayTaskTap(dateStr, item) {
+    if (item.children?.length && !item.completed) {
+      if (activeTodayTask?.item === item) {
+        promptRegularTaskEdit(dateStr, item);
+      } else {
+        collapseAllDrilldowns();
+        activeTodayTask = { dateStr, item };
+        renderTodayDrilldown();
+      }
+    } else if (activeTodayTask || activeThisWeekItem || activeSomedayIds.some(Boolean)) {
+      collapseAllDrilldowns();
+    } else {
+      promptRegularTaskEdit(dateStr, item);
+    }
+  }
+
+  function renderTodayDrilldown() {
+    const active = activeTodayTask;
+    collapseTodayDrilldown();
+    if (!active?.item.children?.length || active.item.completed || selectedPlanId) return;
+    const row = calendarUnscheduledRow;
+    const root = Array.from(row.querySelectorAll(".cal-unscheduled-row")).find(el => el.trayItem === active.item);
+    if (!root || (row === weeklyUnscheduledRowEl && !displaySettings.showUnscheduledBoxWeekly)) return;
+    activeTodayTask = active;
+    root.dataset.todayNodeId = THISWEEK_ROOT_NODE_ID;
+    root.classList.add("active-parent");
+    const panel = todayPanel(row), list = panel.querySelector(".cal-thisweek-children");
+    panel.hidden = false;
+    list.appendChild(buildTaskChildrenGrid(planChildrenOf(active.item, null), child => planChildrenOf(active.item, child.id),
+      (child, depth) => {
+        const chip = createCalendarUnscheduledDescendantChip(active.item, child, depth,
+          () => promptUnscheduledChildEdit(active.item, child, depth, () => persistItemsForDate(active.dateStr)));
+        delete chip.dataset.thisweekNodeId;
+        chip.dataset.todayNodeId = child.id;
+        return chip;
+      }, PLAN_CHILD_MAX_DEPTH));
+    requestAnimationFrame(repositionTodayDrilldown);
+  }
+
+  function repositionTodayDrilldown() {
+    if (!activeTodayTask) return;
+    const row = calendarUnscheduledRow, panel = todayPanel(row);
+    const list = panel.querySelector(".cal-thisweek-children"), grid = list.querySelector(".cal-thisweek-children-grid");
+    if (panel.hidden || !grid || !grid.getBoundingClientRect().width) return;
+    const rootEl = panel.closest(".calendar");
+    panel.querySelectorAll(".someday-branch-line").forEach(el => el.remove());
+    const pairs = thisWeekConnectorPairs(activeTodayTask.item);
+    drawThisWeekConnectorLines(grid, grid, grid, pairs.filter(p => p.parentId !== THISWEEK_ROOT_NODE_ID), null, "data-today-node-id");
+    drawThisWeekConnectorLines(panel, rootEl, rootEl, pairs.filter(p => p.parentId === THISWEEK_ROOT_NODE_ID),
+      { parent: row.getBoundingClientRect(), children: list.getBoundingClientRect() }, "data-today-node-id");
   }
 
   // タスクページ専用: a floating root follows the pointer. Same-list moves
@@ -9568,6 +9691,7 @@
           addPlanChildToTree(item, null, name.trim());
           persistItemsForWeek(weekStart);
           if (currentWeekStartKey() === weekStart) {
+            collapseTodayDrilldown();
             collapseSomedaySubtaskLayers();
             activeThisWeekItem = item;
           }
@@ -9819,10 +9943,9 @@
         // 列を持たないデイリーの「今日中」トレイでは、列の代わりにトレイ
         // 自身(dataset.dateが表示中の唯一の日付)を対象にする。
         const unschedCols = unscheduledZoneCols();
-        const hasChildren = !!(ctx.item.children && ctx.item.children.length);
         let zoneTargetCol = null;
         let overZone = false;
-        if (!hasChildren) {
+        {
           if (unschedCols.length) {
             for (const col of unschedCols) {
               if (rectContains(col.getBoundingClientRect(), e.clientX, e.clientY)) {
@@ -9975,7 +10098,9 @@
       trayDragCtx = null;
       if (isThisWeekTap) {
         handleThisWeekTapLikeRelease(ctx.dateStr, ctx.item);
-      } else if (activeThisWeekItem || activeSomedayIds.some((id) => id)) {
+      } else if (ctx.itemClass === "cal-unscheduled-row") {
+        handleTodayTaskTap(ctx.dateStr, ctx.item);
+      } else if (activeTodayTask || activeThisWeekItem || activeSomedayIds.some((id) => id)) {
         // 今週中/いつかのどちらかをドリルダウン表示中に、無関係な
         // 最優先/今日中チップをタップした場合は、この項目自身の編集
         // モーダルは開かず、まずその展開を閉じるだけにする(他の家族の
@@ -10085,6 +10210,7 @@
           const zoneDate = targetCol.dataset.date;
           const zoneItem = Object.assign(freshItem(labelOf(item, fallbackLabel)), taskTimerLink(item));
           if (item.memo) zoneItem.memo = item.memo;
+          if (item.children?.length) zoneItem.children = item.children;
           ensureItemsArrayForDate(zoneDate).push(zoneItem);
           sortItemsByPlan(zoneDate);
           persistItemsForDate(zoneDate);
@@ -10379,7 +10505,7 @@
       // 子タスクを持つタスクは、階層を持てないこのフラットな置き場には
       // 落とせない(下のtargetPriorityListも同様)ので、対象から外す。
       const unschedCols = unscheduledZoneCols();
-      if (!targetCol && !isParentTask(ctx.task.id)) {
+      if (!targetCol) {
         if (unschedCols.length) {
           for (const col of unschedCols) {
             if (rectContains(col.getBoundingClientRect(), e.clientX, e.clientY)) {
@@ -10549,6 +10675,24 @@
     // は行わない(このドラッグの意図は「別の場所へ落とす」ことであって
     // 「今の列内で順番を変える」ことではないため)。
     if (ctx.reparentTargetId) return;
+    if (ctx.listEl.classList.contains("cal-thisweek-children-grid")) {
+      const peers = Array.from(ctx.listEl.querySelectorAll(".cal-unplanned-chip")).filter(el =>
+        el !== ctx.chip && someday.find(t => t.id === el.dataset.somedayId)?.parentId === ctx.task.parentId);
+      // Pick the closest sibling's slot on the active axis; never reorder cousins.
+      ctx.treeReorderTarget = null;
+      let nearest = Infinity;
+      peers.forEach(el => {
+        const r = chipReorderLayoutRect(el);
+        const x = ctx.vertical ? ctx.lastClientY : ctx.lastClientX;
+        const center = ctx.vertical ? (r.top + r.bottom) / 2 : (r.left + r.right) / 2;
+        const distance = Math.abs(x - center);
+        if (distance < nearest) {
+          nearest = distance;
+          ctx.treeReorderTarget = { id: el.dataset.somedayId, after: x > center };
+        }
+      });
+      return;
+    }
     // 全展開ツリー表示中は、ctx.listElが「その家族・その深さだけの
     // セル」に自然にスコープされている(renderSomedayTreeInto参照)ので、
     // 通常モードと同じ位置ベースの並べ替えロジックがそのまま安全に使える。
@@ -10654,11 +10798,15 @@
       if (overZone) {
         const item = Object.assign(freshItem(task.label), taskTimerLink(task));
         item.somedayParentId = task.parentId || null;
+        if (task.memo) item.memo = task.memo;
+        const taskIsParent = isParentTask(task.id);
+        if (taskIsParent) item.children = buildPlanChildrenFromSomedayTask(task);
         ensureItemsArrayForDate(dateStr).push(item);
         sortItemsByPlan(dateStr);
         persistItemsForDate(dateStr);
         refreshTimerIfShowing(dateStr);
-        removeSomedayTaskPromotingChildren(task.id);
+        if (taskIsParent) removeSomedayTaskAndDescendants(task.id);
+        else removeSomedayTaskPromotingChildren(task.id);
         saveSomeday();
         vibrate(20);
         renderCalendar();
@@ -10709,6 +10857,20 @@
         return;
       }
 
+      if (ctx.listEl.classList.contains("cal-thisweek-children-grid")) {
+        const target = ctx.treeReorderTarget;
+        if (target && e?.type !== "pointercancel") {
+          captureUndoSnapshot();
+          someday = someday.filter(t => t.id !== ctx.task.id);
+          const targetIndex = someday.findIndex(t => t.id === target.id);
+          someday.splice(targetIndex + (target.after ? 1 : 0), 0, ctx.task);
+          saveSomeday();
+          vibrate(15);
+        }
+        somedayDragCtx = null;
+        renderSomedayList();
+        return;
+      }
       const domOrder = Array.from(ctx.listEl.children).filter((n) => n.classList.contains("cal-unplanned-chip"));
       const orderedIds = domOrder.map((n) => n.dataset.somedayId);
       // only the tasks actually shown in this scoped list (top-level, or one
@@ -10783,11 +10945,12 @@
       // and re-tapping it。全展開中は全ての親の子が最初から見えているので
       // 「まだ掘り下げていない親を選ぶ」段階がそもそも無く、常にこちら
       // (選択肢パネル)へ直接進む。
-      if (expandAll || activeSomedayIds[depth] === task.id) {
+      if (expandAll || depth > 0 || activeSomedayIds[0] === task.id) {
         promptSomedayEditOrAddChild(task, depth);
       } else {
         // 新しく別のいつかタスクを掘り下げる時は、今週中側で開いている
         // ドリルダウンがあれば一緒に畳む
+        collapseTodayDrilldown();
         if (activeThisWeekItem) {
           activeThisWeekItem = null;
           renderThisWeekTray();
@@ -10798,7 +10961,7 @@
       return;
     }
 
-    if (!expandAll && depth === 0 && (activeSomedayIds.some((id) => id) || activeThisWeekItem)) {
+    if (!expandAll && depth === 0 && (activeSomedayIds.some((id) => id) || activeThisWeekItem || activeTodayTask)) {
       // an unrelated childless いつか task, tapped while some other
       // family's 子/孫/ひ孫 trays are expanded below (いつか自身、または
       // 今週中側) — just close that expansion (like tapping outside does)
@@ -11640,12 +11803,7 @@
       const unscheduledForDay = dayUnscheduled[dateStr];
       if (unscheduledForDay.length) {
         unscheduledForDay.forEach((item, idx) => {
-          const chip = document.createElement("div");
-          chip.className = "cal-unscheduled-row";
-          chip.trayItem = item;
-          chip.textContent = labelOf(item, `タスク${idx + 1}`);
-          chip.addEventListener("pointerdown", (e) => startTrayItemDrag(e, chip, item, dateStr, "cal-unscheduled-row", "予定"));
-          list.appendChild(chip);
+          list.appendChild(createTodayTaskChip(item, dateStr, idx));
         });
       } else {
         const empty = document.createElement("span");
@@ -11676,13 +11834,7 @@
         col.dataset.date = dateStr;
         const unscheduledForDay = dayUnscheduled[dateStr];
         unscheduledForDay.forEach((item, idx) => {
-          const row = document.createElement("div");
-          row.className = "cal-unscheduled-row";
-          row.trayItem = item;
-          if (item.priority) row.title = "繰越";
-          row.textContent = labelOf(item, `タスク${idx + 1}`);
-          row.addEventListener("pointerdown", (e) => startTrayItemDrag(e, row, item, dateStr, "cal-unscheduled-row", "予定"));
-          col.appendChild(row);
+          col.appendChild(createTodayTaskChip(item, dateStr, idx));
         });
         // タスクが無い日は、何列も並ぶと「タスクなし」の連呼が目障りに
         // なるため、プレースホルダー文言を出さず空欄のままにする。
@@ -11692,6 +11844,7 @@
 
     tickCalendarLive();
 
+    renderTodayDrilldown();
     renderThisWeekTray();
     // renderSomedayList()が末尾でrenderTasklistUnifiedList()も呼ぶので
     // タスクページ全体(最優先/スケジュール内/今日中/今週中/いつか)は
@@ -12184,11 +12337,19 @@
     cfg.lists.forEach((listEl) => listEl.addEventListener("scroll", repositionSomedayConnectors, { passive: true }));
   });
   window.addEventListener("resize", repositionSomedayConnectors);
+  [weeklyThisWeekList, dailyThisWeekList, weeklyThisWeekDrilldownListEl, dailyThisWeekDrilldownListEl]
+    .forEach(list => list.addEventListener("scroll", repositionThisWeekDrilldowns, { passive: true }));
+  window.addEventListener("resize", repositionThisWeekDrilldowns);
+  [dailyUnscheduledRowEl, weeklyUnscheduledRowEl].forEach(row => {
+    row.addEventListener("scroll", repositionTodayDrilldown, { passive: true, capture: true });
+    todayPanel(row).querySelector(".cal-thisweek-children").addEventListener("scroll", repositionTodayDrilldown, { passive: true });
+  });
+  window.addEventListener("resize", repositionTodayDrilldown);
 
   // Treat non-interactive space inside a task tray as background too.
   // A parent/child chip, full-expand/add button, input or modal remains
   // interactive: their existing tap behavior must not be interrupted.
-  const DRILLDOWN_TRAY = ".calendar-unplanned, .cal-thisweek-drilldown, .someday-tree";
+  const DRILLDOWN_TRAY = ".calendar-unplanned, .unscheduled-week-row, .cal-thisweek-drilldown, .someday-tree";
   const DRILLDOWN_CONTROL = "button, input, textarea, select, a, [role='button'], [contenteditable='true'], .cal-unplanned-chip";
 
   function drilldownTrayControl(target) {
@@ -12709,7 +12870,7 @@
   // drag-to-select must not be hijacked).
   const SWIPE_NAV_EXCLUDE =
     ".calendar-day-col, .cal-unplanned-chip, .cal-plan-block, " +
-    ".cal-plan-resize-handle, .cal-unscheduled-row, .calendar-unplanned, .mc-day-title, input, textarea";
+    ".cal-plan-resize-handle, .cal-unscheduled-row, .calendar-unplanned, .cal-thisweek-drilldown, .mc-day-title, input, textarea";
 
   function swipeToAdjacentPeriod(delta) {
     // delta: +1 = 次(未来)側, -1 = 前(過去)側

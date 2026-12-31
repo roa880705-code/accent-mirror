@@ -2614,9 +2614,11 @@ body {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-left: 16px;
+  padding: 2px 3px 2px 16px;
   width: 100%;
   box-sizing: border-box;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
 }
 
 /* 今週中の子タスクを抱えたチップをタップした時の「ドリルダウン」欄。
@@ -2667,10 +2669,37 @@ body {
   display: none;
 }
 
-.cal-thisweek-children-row {
+/* Each subtree owns its columns; parents span and centre over their
+   descendants. Scroll the complete tree instead of wrapping a branch. */
+.cal-thisweek-children-grid {
+  position: relative;
+  display: grid;
+  grid-auto-columns: max-content;
+  width: max-content;
+  align-items: center;
+  justify-items: center;
+  column-gap: 8px;
+  row-gap: 12px;
+  padding: 2px 4px;
+}
+.cal-thisweek-children-grid > .cal-unplanned-chip {
+  z-index: 2;
+}
+#calendarCalendarView.daily-tasks-right .daily-task-stack .cal-thisweek-children {
+  padding: 0;
+  overflow: visible;
+}
+#calendarCalendarView.daily-tasks-right .daily-task-stack .cal-thisweek-children-grid {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  width: 100%;
+  align-items: stretch;
   gap: 6px;
+  padding: 0;
+}
+#calendarCalendarView.daily-tasks-right .daily-task-stack .cal-thisweek-children-grid > .cal-unplanned-chip {
+  margin-left: calc(var(--thisweek-depth, 0) * 9px);
+  width: calc(100% - var(--thisweek-depth, 0) * 9px);
 }
 
 .calendar-unplanned-empty {
@@ -5955,3 +5984,25 @@ body.account-gated #printArea {
   min-height: 0;
   height: auto;
 }
+
+
+/* The daily tray supports the same family chips as the other categories. */
+.cal-unscheduled-row.parent {
+  position: relative;
+  padding-right: 22px;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+:root[data-planner-colors="paper"] .cal-unscheduled-row.parent {
+  background: var(--planner-green-fill) !important;
+  color: var(--planner-on-fill) !important;
+}
+.cal-unscheduled-row.parent .cal-child-count-badge {
+  right: 1px;
+  top: 1px;
+}
+.cal-unscheduled-row.active-parent {
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+#weeklyUnscheduledRow[hidden] + #weeklyTodayDrilldown { display: none; }

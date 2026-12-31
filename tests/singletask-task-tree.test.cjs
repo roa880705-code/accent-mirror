@@ -101,3 +101,31 @@ test('task reorder uses the pointer instead of the height of the moved family',(
   assert(sandbox.tasklistReorderScrollVelocity(595,100,600)>0);
   assert.equal(sandbox.tasklistReorderScrollVelocity(999,100,600),.85);
 });
+
+test('each weekly task subtree reserves disjoint leaf-column intervals',()=>{
+  const document={createElement:tag=>new El(tag)};
+  const sandbox={document,PLAN_CHILD_MAX_DEPTH:3,
+    planChildrenOf:(item,parentId)=>item.children.filter(c=>c.parentId===parentId),
+    createCalendarThisWeekDescendantChip:(_week,_item,child,depth)=>{
+      const el=chip(child,depth);
+      el.style.setProperty=(key,value)=>{el.style[key]=value;};
+      return el;
+    }};
+  vm.runInNewContext(section('  function buildThisWeekChildrenTree(', '  // ルート(アイテム自身'),sandbox);
+  const children=[
+    {id:'leaf',parentId:null},{id:'a',parentId:null},{id:'b',parentId:null},
+    {id:'a1',parentId:'a'},{id:'a2',parentId:'a'},
+    {id:'b1',parentId:'b'},{id:'b2',parentId:'b'},
+    {id:'a21',parentId:'a2'},{id:'a22',parentId:'a2'},{id:'b21',parentId:'b2'}
+  ];
+  const before=JSON.stringify(children);
+  const grid=sandbox.buildThisWeekChildrenTree({children},'2026-12-28');
+  const actual=Object.fromEntries(grid.children.map(el=>[el.textContent,[el.style.gridRow,el.style.gridColumn,el.style['--thisweek-depth']]]));
+  assert.deepEqual(actual,{
+    leaf:['1','1 / 2','0'],a:['1','2 / 5','0'],b:['1','5 / 7','0'],
+    a1:['2','2 / 3','1'],a2:['2','3 / 5','1'],b1:['2','5 / 6','1'],b2:['2','6 / 7','1'],
+    a21:['3','3 / 4','2'],a22:['3','4 / 5','2'],b21:['3','6 / 7','2']
+  });
+  assert.deepEqual(grid.children.map(el=>el.textContent),['leaf','a','a1','a2','a21','a22','b','b1','b2','b21']);
+  assert.equal(JSON.stringify(children),before);
+});

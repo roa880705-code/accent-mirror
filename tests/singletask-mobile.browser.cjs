@@ -4229,3 +4229,146 @@ test('daily arrangement swaps real memo and task nodes, scrolls and schedules fr
 test('WebKit daily arrangement swaps real memo and task nodes, scrolls and schedules from the right',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch(); try{await verifyDailyArrangement(engine,390);}finally{await engine.close();}
 });
+
+async function verifySeparateThisWeekBranches(engine) {
+  const {page,context,errors}=await open(390,844,true,'light',[],engine);
+  try {
+    const {weekly}=await todayInfo(page);
+    const nodes=[
+      {id:'leaf',label:'単独の子',parentId:null},
+      {id:'a',label:'親グループ甲',parentId:null},
+      {id:'b',label:'親乙',parentId:null},
+      {id:'a1',label:'甲の長い名前の子',parentId:'a'},
+      {id:'a2',label:'甲の子２',parentId:'a'},
+      {id:'b1',label:'乙の子１',parentId:'b'},
+      {id:'b2',label:'乙の子２',parentId:'b'},
+      {id:'a21',label:'甲のひ孫',parentId:'a2'},
+      {id:'b21',label:'乙のひ孫',parentId:'b2'},
+    ];
+    await page.evaluate(({weekly,nodes})=>window.AppDataStorage.setItem('todoStopwatch:thisWeekTasks:v1',JSON.stringify({
+      [weekly]:[{label:'分岐テスト',memo:'',children:nodes}]
+    })),{weekly,nodes});
+    await page.reload();
+    const verifyGrid=async(prefix)=>{
+      const root=page.locator('#'+prefix+'ThisWeekList').getByText('分岐テスト',{exact:true});
+      const drill=page.locator('#'+prefix+'ThisWeekDrilldown');
+      if(!await drill.isVisible())await root.tap();
+      const grid=drill.locator('.cal-thisweek-children-grid');
+      await grid.waitFor();
+      await grid.locator('.someday-branch-line').first().waitFor();
+      const geom=await grid.evaluate(el=>{
+        const center=id=>{const r=el.querySelector('[data-thisweek-node-id="'+id+'"]').getBoundingClientRect();return (r.left+r.right)/2;};
+        const interval=ids=>{const xs=ids.map(center);return [Math.min(...xs),Math.max(...xs)];};
+        return {
+          a:interval(['a','a1','a2','a21']),b:interval(['b','b1','b2','b21']),
+          centerA:center('a'),centerB:center('b'),
+          childrenA:interval(['a1','a2']),childrenB:interval(['b1','b2']),
+          lines:[...el.querySelectorAll('.someday-branch-line')].filter(e=>parseFloat(e.style.width)>2).map(e=>({left:parseFloat(e.style.left),right:parseFloat(e.style.left)+parseFloat(e.style.width),top:parseFloat(e.style.top)})),
+          scrollable:el.parentElement.scrollWidth>el.parentElement.clientWidth,
+        };
+      });
+      assert(geom.a[1]<geom.b[0],JSON.stringify(geom));
+      assert(geom.centerA>=geom.childrenA[0] && geom.centerA<=geom.childrenA[1],JSON.stringify(geom));
+      assert(geom.centerB>=geom.childrenB[0] && geom.centerB<=geom.childrenB[1],JSON.stringify(geom));
+      const sameRow=geom.lines.filter(l=>Math.abs(l.top-geom.lines[0].top)<1).sort((a,b)=>a.left-b.left);
+      assert.equal(sameRow.length,2,JSON.stringify(geom));
+      assert(sameRow[0].right<sameRow[1].left,JSON.stringify(geom));
+      if(geom.scrollable){
+        const before=await grid.locator('[data-thisweek-node-id="a"]').boundingBox();
+        await grid.evaluate(el=>{el.parentElement.scrollLeft=el.parentElement.scrollWidth;});
+        await page.waitForFunction(prefix=>document.getElementById(prefix+'ThisWeekDrilldownList').scrollLeft>0,prefix);
+        const after=await grid.locator('[data-thisweek-node-id="a"]').boundingBox();
+        assert(after.x<before.x);
+        assert.equal(await drill.isVisible(),true);
+      }
+      await drill.getByText('乙の子２',{exact:true}).tap();
+      await modal(page).waitFor();await cancel(page);
+    };
+    await switchTab(page,'daily');
+    if((await page.locator('#calendarTaskVisibilityBtn').textContent())==='タスク OFF')await page.locator('#calendarTaskVisibilityBtn').tap();
+    await verifyGrid('calendar');
+    await page.locator('#calendarMoreBtn').tap();
+    await page.locator('#dailyLayoutToggleBtn').tap();
+    const right=page.locator('#calendarThisWeekDrilldown .cal-thisweek-children-grid');
+    if(!await right.isVisible())await page.locator('#calendarThisWeekList').getByText('分岐テスト',{exact:true}).tap();
+    const order=await right.locator('[data-thisweek-node-id]').evaluateAll(els=>els.map(e=>[e.dataset.thisweekNodeId,e.getBoundingClientRect().x]));
+    assert.deepEqual(order.map(a=>a[0]),['leaf','a','a1','a2','a21','b','b1','b2','b21']);
+    assert(order[2][1]>order[1][1] && order[4][1]>order[3][1] && order[5][1]===order[1][1]);
+    await switchTab(page,'weekly');
+    if((await page.locator('#weeklyTaskVisibilityBtn').textContent())==='タスク OFF')await page.locator('#weeklyTaskVisibilityBtn').tap();
+    await verifyGrid('weekly');
+    const saved=await page.evaluate(week=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:thisWeekTasks:v1'))[week][0].children,weekly);
+    assert.deepEqual(saved.map(n=>[n.id,n.parentId]),nodes.map(n=>[n.id,n.parentId]));
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+test('separate weekly task branches never overlap in daily or weekly trays',async()=>{await verifySeparateThisWeekBranches(browser);});
+test('WebKit separate weekly task branches never overlap in daily or weekly trays',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();try{await verifySeparateThisWeekBranches(engine);}finally{await engine.close();}
+});
+
+async function verifyAllTaskCategories(engine) {
+  const tasks = [
+    {id:'root',label:'いつかの親',parentId:null},
+    {id:'a',label:'子Ａ',parentId:'root'},{id:'b',label:'子Ｂ',parentId:'root'},
+    {id:'aa',label:'孫Ａ',parentId:'a'},{id:'bb',label:'孫Ｂ',parentId:'b'},
+    {id:'aaa',label:'ひ孫Ａ',parentId:'aa'},{id:'bbb',label:'ひ孫Ｂ',parentId:'bb'},
+    {id:'other',label:'別の親',parentId:null},{id:'otherchild',label:'別の子',parentId:'other'},
+  ];
+  const {page,context,errors}=await open(390,844,true,'light',tasks,engine);
+  try {
+    await switchTab(page,'daily');
+    if(await page.locator('#calendarTaskVisibilityBtn').getAttribute('aria-pressed')!=='true') await page.locator('#calendarTaskVisibilityBtn').tap();
+    const somedayPanel=page.locator('#calendarSubtaskBox');
+    await page.locator('#calendarUnplannedList [data-someday-id="root"]').tap();
+    await somedayPanel.waitFor();
+    assert.equal(await somedayPanel.locator('[data-someday-id]').count(),6);
+    for(const id of ['a','b','aa','bb','aaa','bbb'])assert.equal(await somedayPanel.locator('[data-someday-id="'+id+'"]').count(),1);
+    await somedayPanel.locator('[data-someday-id="b"]').tap();
+    await modal(page).waitFor(); await cancel(page);
+    await somedayPanel.locator('.drilldown-close-btn').tap();
+    const name=async label=>{
+      await page.locator('#nameModalInput').fill(label);
+      await page.locator('#nameModalOk').click();
+      await page.locator('#nameModal').waitFor({state:'hidden'});
+    };
+    await page.getByRole('button',{name:'今日中のタスクを追加',exact:true}).tap();
+    await name('今日の親');
+    let root=page.locator('#calendarUnscheduledRow .cal-unscheduled-row').getByText('今日の親',{exact:true});
+    const panel=page.locator('#calendarTodayDrilldown');
+    async function addChild(target,label){
+      await target.tap();await modal(page).waitFor();
+      await page.locator('#somedayChoiceAddChildBtn').tap();
+      await name(label);
+      await panel.getByText(label,{exact:true}).waitFor();
+    }
+    await addChild(root,'今日の子Ａ');
+    await addChild(root,'今日の子Ｂ');
+    await addChild(panel.getByText('今日の子Ａ',{exact:true}),'今日の孫Ａ');
+    await addChild(panel.getByText('今日の子Ｂ',{exact:true}),'今日の孫Ｂ');
+    await addChild(panel.getByText('今日の孫Ａ',{exact:true}),'今日のひ孫Ａ');
+    await addChild(panel.getByText('今日の孫Ｂ',{exact:true}),'今日のひ孫Ｂ');
+    assert.equal(await panel.locator('[data-today-node-id]').count(),6);
+    await panel.locator('.drilldown-close-btn').tap();
+    await panel.waitFor({state:'hidden'});
+    await root.tap();
+    assert.equal(await panel.locator('[data-today-node-id]').count(),6);
+    await page.reload();
+    await switchTab(page,'daily');
+    if(await page.locator('#calendarTaskVisibilityBtn').getAttribute('aria-pressed')!=='true') await page.locator('#calendarTaskVisibilityBtn').tap();
+    await root.tap();
+    await panel.waitFor();
+    assert.equal(await panel.locator('[data-today-node-id]').count(),6);
+    await switchTab(page,'weekly');
+    if(await page.locator('#weeklyTaskVisibilityBtn').getAttribute('aria-pressed')!=='true') await page.locator('#weeklyTaskVisibilityBtn').tap();
+    const wp=page.locator('#weeklyTodayDrilldown');
+    if(!await wp.isVisible())await page.locator('#weeklyUnscheduledRow .cal-unscheduled-row').getByText('今日の親',{exact:true}).tap();
+    await wp.waitFor();
+    assert.equal(await wp.locator('[data-today-node-id]').count(),6);
+    assert.deepEqual(errors,[]);
+  } finally { await context.close(); }
+}
+test('all task categories expand every branch and today supports child creation and reload',async()=>{await verifyAllTaskCategories(browser);});
+test('WebKit all task categories expand every branch and today supports child creation and reload',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();try{await verifyAllTaskCategories(engine);}finally{await engine.close();}
+});
