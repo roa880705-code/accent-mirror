@@ -4058,11 +4058,20 @@ async function verifyDailyArrangement(engine, width) {
     await stack.evaluate(e=>e.scrollTop=0);
     const swipeTarget=page.locator('#calendarUnplannedList [data-someday-id="side-2"]');
     await swipeTarget.scrollIntoViewIfNeeded();
+    await page.waitForFunction(()=>{
+      const el=document.querySelector('#calendarUnplannedList [data-someday-id="side-2"]');
+      const r=el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+    });
     const swipe=await swipeTarget.boundingBox();
     const beforeSwipe=await stack.evaluate(e=>e.scrollTop);
+    assert(await stack.evaluate(e=>e.scrollHeight-e.clientHeight)>100);
     await page.mouse.move(swipe.x+swipe.width/2,swipe.y+swipe.height/2);
     await page.mouse.down();
-    await page.mouse.move(swipe.x+swipe.width/2,swipe.y+swipe.height/2-100,{steps:12});
+    for(let step=1;step<=10;step++){
+      await page.mouse.move(swipe.x+swipe.width/2,swipe.y+swipe.height/2-step*10);
+      await page.waitForTimeout(8);
+    }
     await page.mouse.up();
     await page.waitForFunction(previous=>document.getElementById('dailyTaskStack').scrollTop>previous+30,beforeSwipe);
     // Stop momentum by tapping the top-level add control, then schedule a
