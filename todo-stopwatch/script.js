@@ -2313,42 +2313,97 @@
       calendarTaskTrays[key] = stored?.[key] === true;
     }
   } catch {}
+  // Device-local daily arrangement; keep the original memo and task nodes,
+  // including the editor state, event listeners and data/storage identity.
+  const DAILY_LAYOUT_KEY = "todoStopwatch:dailyLayout:v1";
+  let dailyLayout = { tasksRight: false, memoVisible: true };
+  try {
+    const stored = JSON.parse(localStorage.getItem(DAILY_LAYOUT_KEY) || "null");
+    dailyLayout.tasksRight = stored?.tasksRight === true;
+    dailyLayout.memoVisible = stored?.memoVisible !== false;
+  } catch {}
+  const dailyCalendarView = document.getElementById("calendarCalendarView");
+  const dailyRightColumn = dailyCalendarView.querySelector(".daily-right-col");
+  const dailyMemoRow = document.getElementById("dailyMemoRow");
+  const dailyTaskStack = document.getElementById("dailyTaskStack");
+  const dailyLayoutToggleBtn = document.getElementById("dailyLayoutToggleBtn");
+  const dailyMemoSections = [dailyCalendarView.querySelector(".briefing-memo-section"), dailyCalendarView.querySelector(".daily-memo-section")];
+  const dailyTaskSections = ["ThisWeekBox", "ThisWeekDrilldown", "UnplannedBox",
+    "SubtaskConnector", "SubtaskBox", "GrandchildConnector", "GrandchildBox",
+    "GreatGrandchildConnector", "GreatGrandchildBox"].map(suffix => document.getElementById("calendar" + suffix));
+  function saveDailyLayout() {
+    try { localStorage.setItem(DAILY_LAYOUT_KEY, JSON.stringify(dailyLayout)); } catch {}
+  }
+  function updateDailyLayoutUI() {
+    const tasksRight = dailyLayout.tasksRight;
+    dailyCalendarView.classList.toggle("daily-tasks-right", tasksRight);
+    if (tasksRight && dailyTaskSections[0].parentElement !== dailyTaskStack) {
+      dailyTaskStack.append(...dailyTaskSections);
+      dailyMemoRow.append(...dailyMemoSections);
+    } else if (!tasksRight && dailyTaskSections[0].parentElement !== dailyCalendarView) {
+      dailyTaskSections.forEach(section => dailyCalendarView.insertBefore(section, dailyDetailEl));
+      dailyRightColumn.append(...dailyMemoSections);
+    }
+    dailyTaskStack.hidden = !tasksRight;
+    dailyMemoRow.hidden = !tasksRight || !dailyLayout.memoVisible;
+    dailyLayoutToggleBtn.setAttribute("aria-pressed", String(tasksRight));
+    dailyLayoutToggleBtn.textContent = tasksRight ? "配置：タスク右" : "配置：メモ右";
+  }
   function updateCalendarTaskTraysUI() {
+    updateDailyLayoutUI();
     for (const [key, prefix] of [["weekly", "weekly"], ["daily", "calendar"]]) {
-      const visible = calendarTaskTrays[key];
+      const memoSwitch = key === "daily" && dailyLayout.tasksRight;
+      const visible = memoSwitch ? dailyLayout.memoVisible : calendarTaskTrays[key];
       const button = document.getElementById(prefix + "TaskVisibilityBtn");
-      document.getElementById(prefix + "CalendarView").classList.toggle("task-trays-hidden", !visible);
+      document.getElementById(prefix + "CalendarView").classList.toggle("task-trays-hidden", !memoSwitch && !visible);
       button.classList.toggle("active", visible);
       button.setAttribute("aria-pressed", String(visible));
-      button.setAttribute("aria-label", (key === "weekly" ? "週" : "日") + "のタスク表示");
-      button.textContent = visible ? "タスク ON" : "タスク OFF";
+      const subject = memoSwitch ? "メモ" : "タスク";
+      button.setAttribute("aria-label", (key === "weekly" ? "週" : "日") + "の" + subject + "表示");
+      button.title = subject + "欄の表示切替";
+      button.textContent = subject + (visible ? " ON" : " OFF");
     }
+  }
+  function refreshCalendarTrayLayout(prefix, refreshTrays) {
+    if (refreshTrays) {
+      renderThisWeekTray();
+      renderSomedayList();
+      applyCalendarPlanEditingVisibility();
+    }
+    const refitPlans = () => document.getElementById(prefix + "CalendarView")
+      .querySelectorAll(".cal-plan-block").forEach(fitCalendarPlanContent);
+    refitPlans();
+    requestAnimationFrame(() => {
+      updateDailyCalScrollbar();
+      updateWeeklyCalScrollbar();
+      refitPlans();
+      repositionSomedayConnectors();
+    });
   }
   for (const [key, prefix] of [["weekly", "weekly"], ["daily", "calendar"]]) {
     document.getElementById(prefix + "TaskVisibilityBtn").addEventListener("click", () => {
-      calendarTaskTrays[key] = !calendarTaskTrays[key];
-      try { localStorage.setItem(TASK_TRAY_VISIBILITY_KEY, JSON.stringify(calendarTaskTrays)); } catch {}
-      updateCalendarTaskTraysUI();
-      // DOMを作り直さず、現在の日付・スクロール位置・メモを保つ。
-      // 表示復帰時は再計測して展開済みの組織図の線も描き直す。
-      if (calendarTaskTrays[key]) {
-        renderThisWeekTray();
-        renderSomedayList();
-        applyCalendarPlanEditingVisibility();
+      const memoSwitch = key === "daily" && dailyLayout.tasksRight;
+      if (memoSwitch) {
+        dailyLayout.memoVisible = !dailyLayout.memoVisible;
+        saveDailyLayout();
+      } else {
+        calendarTaskTrays[key] = !calendarTaskTrays[key];
+        try { localStorage.setItem(TASK_TRAY_VISIBILITY_KEY, JSON.stringify(calendarTaskTrays)); } catch {}
       }
-      // Fit newly revealed child rows before the browser paints them.
-      // Otherwise a short arrow can briefly expose a half-painted line.
-      const refitPlans = () => document.getElementById(prefix + "CalendarView")
-        .querySelectorAll(".cal-plan-block").forEach(fitCalendarPlanContent);
-      refitPlans();
-      requestAnimationFrame(() => {
-        updateDailyCalScrollbar();
-        updateWeeklyCalScrollbar();
-        refitPlans();
-        repositionSomedayConnectors();
-      });
+      updateCalendarTaskTraysUI();
+      refreshCalendarTrayLayout(prefix, !memoSwitch && calendarTaskTrays[key]);
     });
   }
+  dailyLayoutToggleBtn.addEventListener("click", () => {
+    dailyLayout.tasksRight = !dailyLayout.tasksRight;
+    saveDailyLayout();
+    const scrollTop = dailyWeekBodyEl.scrollTop;
+    updateCalendarTaskTraysUI();
+    closeCalendarMenus();
+    refreshCalendarTrayLayout("calendar", true);
+    dailyWeekBodyEl.scrollTop = scrollTop;
+    document.getElementById("calendarMoreBtn").focus({preventScroll: true});
+  });
   updateCalendarTaskTraysUI();
 
   // A screen-only preference. Keep the logical calendar week (Monday–Sunday)
@@ -5683,6 +5738,17 @@
     return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
   }
 
+  // A scrolled side tray can have rows geometrically below its viewport.
+  // Never accept a drop on a clipped row or a hidden category.
+  function trayDropRect(el) {
+    const rect = el.getBoundingClientRect();
+    const stack = el.closest(".daily-task-stack");
+    if (!stack) return rect;
+    const bounds = stack.getBoundingClientRect();
+    return {left: Math.max(rect.left, bounds.left), right: Math.min(rect.right, bounds.right),
+      top: Math.max(rect.top, bounds.top), bottom: Math.min(rect.bottom, bounds.bottom)};
+  }
+
   // ウィークリーは日付ごとの列(.cal-unscheduled-day)を、列を持たない
   // デイリーの「今日中」トレイ(calendarUnscheduledRow自身、
   // dataset.dateが表示中の唯一の日付)は空配列を返す — 呼び出し側は、
@@ -5786,7 +5852,7 @@
     }
 
     // dragging a plan into the いつか tray sends it back to the backlog instead of moving it
-    const boxRect = calendarUnplannedBox.getBoundingClientRect();
+    const boxRect = trayDropRect(calendarUnplannedBox);
     const overBox =
       e.clientX >= boxRect.left &&
       e.clientX <= boxRect.right &&
@@ -5808,7 +5874,7 @@
 
     // 今週中トレイへドロップした場合: いつか同様、子タスクを抱えた予定も
     // そのまま対象にする(最優先/今日中と違い、ここは階層を許容するため)。
-    const overThisWeekBox = rectContains(calendarThisWeekBox.getBoundingClientRect(), e.clientX, e.clientY);
+    const overThisWeekBox = rectContains(trayDropRect(calendarThisWeekBox), e.clientX, e.clientY);
     calendarThisWeekBox.classList.toggle("drop-target", overThisWeekBox);
     planDragCtx.overThisWeekBox = overThisWeekBox;
     if (overThisWeekBox) {
@@ -6374,47 +6440,78 @@
   function chipReorderLayoutRect(chip) {
     const rect = chip.getBoundingClientRect();
     if (!trayReorderAnimations.has(chip)) return rect;
-    // Hit-test the committed slot, not a neighbour still sliding across it.
     const transform = getComputedStyle(chip).transform;
     if (transform === "none") return rect;
-    const dx = new DOMMatrixReadOnly(transform).m41;
-    return {left: rect.left - dx, right: rect.right - dx, top: rect.top,
-      bottom: rect.bottom, width: rect.width, height: rect.height};
+    const matrix = new DOMMatrixReadOnly(transform);
+    return {left: rect.left - matrix.m41, right: rect.right - matrix.m41,
+      top: rect.top - matrix.m42, bottom: rect.bottom - matrix.m42,
+      width: rect.width, height: rect.height};
   }
 
-  function positionTrayReorderChip(ctx, desiredLeft) {
-    ctx.chip.style.transform = `translateX(${desiredLeft - ctx.chip.offsetLeft}px)`;
+  function trayAxis(chip, listEl, e) {
+    const stack = listEl.closest(".daily-task-stack");
+    const vertical = !!stack;
+    const scrollEl = stack || listEl;
+    return {vertical, scrollEl,
+      startAxis: vertical ? chip.offsetTop : chip.offsetLeft,
+      startScrollAxis: vertical ? scrollEl.scrollTop : scrollEl.scrollLeft,
+      startPointerAxis: vertical ? e.clientY : e.clientX,
+      lastPointerAxis: vertical ? e.clientY : e.clientX,
+      lastScrollAxisSample: vertical ? scrollEl.scrollTop : scrollEl.scrollLeft};
+  }
+  function trayScroll(ctx) {
+    return ctx.vertical ? ctx.scrollEl.scrollTop : ctx.scrollEl.scrollLeft;
+  }
+  function setTrayScroll(ctx, value) {
+    if (ctx.vertical) ctx.scrollEl.scrollTop = value;
+    else ctx.scrollEl.scrollLeft = value;
+  }
+  function updateTrayScroll(ctx) {
+    setTrayScroll(ctx, ctx.startScrollAxis - (ctx.lastPointerAxis - ctx.startPointerAxis));
+    const now = performance.now();
+    if (ctx.lastMoveTime !== null) {
+      const dt = now - ctx.lastMoveTime;
+      if (dt > 0) ctx.scrollVelocity = (trayScroll(ctx) - ctx.lastScrollAxisSample) / dt;
+    }
+    ctx.lastMoveTime = now;
+    ctx.lastScrollAxisSample = trayScroll(ctx);
+  }
+  function desiredTrayAxis(ctx) {
+    return ctx.startAxis + ctx.lastPointerAxis - ctx.startPointerAxis + trayScroll(ctx) - ctx.startScrollAxis;
+  }
+  function positionTrayReorderChip(ctx, desired) {
+    const offset = ctx.vertical ? ctx.chip.offsetTop : ctx.chip.offsetLeft;
+    ctx.chip.style.transform = `translate${ctx.vertical ? "Y" : "X"}(${desired - offset}px)`;
   }
 
-  function moveTrayReorderSlot(ctx, itemClass, desiredLeft) {
+  function moveTrayReorderSlot(ctx, itemClass, desired) {
     const siblings = Array.from(ctx.listEl.children).filter(n => n.classList.contains(itemClass));
+    const offset = n => ctx.vertical ? n.offsetTop : n.offsetLeft;
+    const size = n => ctx.vertical ? n.offsetHeight : n.offsetWidth;
+    const position = n => ctx.vertical ? n.getBoundingClientRect().top : n.getBoundingClientRect().left;
     const draggedIndex = siblings.indexOf(ctx.chip);
-    const chipCenter = desiredLeft + ctx.chip.offsetWidth / 2;
+    const chipCenter = desired + size(ctx.chip) / 2;
     const targetIndex = siblings.findIndex((sib, i) => i !== draggedIndex &&
-      chipCenter > sib.offsetLeft && chipCenter < sib.offsetLeft + sib.offsetWidth);
+      chipCenter > offset(sib) && chipCenter < offset(sib) + size(sib));
     if (targetIndex < 0) return;
     const target = siblings[targetIndex];
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const before = reducedMotion ? [] : siblings.filter(n => n !== ctx.chip)
-      .map(node => [node, node.getBoundingClientRect().left]);
-
+    const before = reducedMotion ? [] : siblings.filter(n => n !== ctx.chip).map(node => [node, position(node)]);
     ctx.listEl.insertBefore(ctx.chip, targetIndex < draggedIndex ? target : target.nextSibling);
-    // Re-anchor in the same frame as the DOM swap; no one-frame jump.
-    positionTrayReorderChip(ctx, desiredLeft);
-
-    for (const [node, oldLeft] of before) {
+    positionTrayReorderChip(ctx, desired);
+    for (const [node, oldPosition] of before) {
       if (typeof node.animate !== "function") continue;
       trayReorderAnimations.get(node)?.cancel();
       trayReorderAnimations.delete(node);
-      const dx = oldLeft - node.getBoundingClientRect().left;
-      if (Math.abs(dx) < 1) continue;
-      const animation = node.animate([{ transform: `translateX(${dx}px)` }, { transform: "translateX(0)" }],
+      const delta = oldPosition - position(node);
+      if (Math.abs(delta) < 1) continue;
+      const transform = ctx.vertical ? "translateY" : "translateX";
+      const animation = node.animate([{ transform: `${transform}(${delta}px)` }, { transform: `${transform}(0)` }],
         { duration: CHIP_REORDER_NEIGHBOR_MS, easing: CHIP_REORDER_NEIGHBOR_EASING });
       trayReorderAnimations.set(node, animation);
       animation.onfinish = () => {
         if (trayReorderAnimations.get(node) !== animation) return;
         trayReorderAnimations.delete(node);
-        // A visible parent/child connector should end at the final position.
         if (node.isConnected && node.dataset.somedayId && !somedayDragCtx) repositionSomedayConnectors();
       };
     }
@@ -6442,25 +6539,26 @@
 
   function chipReorderAutoScrollTick(ctx, runStep) {
     if (!ctx.autoScrollActive) return;
-    const listEl = ctx.listEl;
-    const rect = listEl.getBoundingClientRect();
-    const x = ctx.lastClientX;
-    let dir = 0;
-    let depth = 0;
-    if (x < rect.left + CHIP_REORDER_EDGE_PX) {
+    const el = ctx.scrollEl;
+    const rect = el.getBoundingClientRect();
+    const axis = ctx.lastPointerAxis;
+    const start = ctx.vertical ? rect.top : rect.left;
+    const end = ctx.vertical ? rect.bottom : rect.right;
+    let dir = 0, depth = 0;
+    if (axis < start + CHIP_REORDER_EDGE_PX) {
       dir = -1;
-      depth = (rect.left + CHIP_REORDER_EDGE_PX - x) / CHIP_REORDER_EDGE_PX;
-    } else if (x > rect.right - CHIP_REORDER_EDGE_PX) {
+      depth = (start + CHIP_REORDER_EDGE_PX - axis) / CHIP_REORDER_EDGE_PX;
+    } else if (axis > end - CHIP_REORDER_EDGE_PX) {
       dir = 1;
-      depth = (x - (rect.right - CHIP_REORDER_EDGE_PX)) / CHIP_REORDER_EDGE_PX;
+      depth = (axis - (end - CHIP_REORDER_EDGE_PX)) / CHIP_REORDER_EDGE_PX;
     }
     if (dir !== 0) {
       depth = Math.max(0, Math.min(1, depth));
-      const before = listEl.scrollLeft;
-      const maxScroll = listEl.scrollWidth - listEl.clientWidth;
+      const before = trayScroll(ctx);
+      const maxScroll = ctx.vertical ? el.scrollHeight - el.clientHeight : el.scrollWidth - el.clientWidth;
       const next = Math.max(0, Math.min(maxScroll, before + dir * CHIP_REORDER_MAX_SCROLL_PX * depth));
       if (next !== before) {
-        listEl.scrollLeft = next;
+        setTrayScroll(ctx, next);
         runStep();
       }
     }
@@ -9547,13 +9645,11 @@
       heldLongEnough: false,
       startClientX: e.clientX,
       startClientY: e.clientY,
-      startLeft: chip.offsetLeft,
-      startScrollLeft: listEl.scrollLeft,
+      ...trayAxis(chip, listEl, e),
       targetCol: null,
       clientY: e.clientY,
       longPressTimer: null,
       lastMoveTime: null,
-      lastScrollLeftSample: listEl.scrollLeft,
       scrollVelocity: 0,
       lastClientX: e.clientX,
       scrollRafId: null,
@@ -9580,7 +9676,7 @@
   }
 
   function runTrayReorderStep(ctx) {
-    const desiredLeft = ctx.startLeft + (ctx.lastClientX - ctx.startClientX) + (ctx.listEl.scrollLeft - ctx.startScrollLeft);
+    const desiredLeft = desiredTrayAxis(ctx);
     positionTrayReorderChip(ctx, desiredLeft);
     moveTrayReorderSlot(ctx, ctx.itemClass, desiredLeft);
   }
@@ -9590,6 +9686,7 @@
     const ctx = trayDragCtx;
     ctx.lastClientX = e.clientX;
     ctx.lastClientY = e.clientY;
+    ctx.lastPointerAxis = ctx.vertical ? e.clientY : e.clientX;
     const distFromStart = Math.hypot(e.clientX - ctx.startClientX, e.clientY - ctx.startClientY);
     if (distFromStart > ctx.maxDistFromStart) ctx.maxDistFromStart = distFromStart;
 
@@ -9597,11 +9694,13 @@
       const dx = e.clientX - ctx.startClientX;
       const dy = e.clientY - ctx.startClientY;
       if (Math.hypot(dx, dy) < PLAN_MOVE_TOLERANCE) return;
+      const along = Math.abs(ctx.vertical ? dy : dx);
+      const across = Math.abs(ctx.vertical ? dx : dy);
       if (ctx.longPressTimer) {
         clearTimeout(ctx.longPressTimer);
         ctx.longPressTimer = null;
       }
-      if (!ctx.heldLongEnough && Math.abs(dx) > Math.abs(dy)) {
+      if (!ctx.heldLongEnough && along > across) {
         ctx.chip.classList.remove("armed");
         ctx.phase = "scroll";
       } else {
@@ -9614,8 +9713,8 @@
         // 動かす時と同様、保持した指が上下に少しずれても「持ち上げ」には
         // 化けないようにして、指で画面が見づらくなるのを防ぐ。
         const liftedVertically = ctx.heldLongEnough
-          ? Math.abs(dy) > Math.abs(dx) * CHIP_HOLD_LIFT_AXIS_RATIO
-          : Math.abs(dx) <= Math.abs(dy);
+          ? across > along * CHIP_HOLD_LIFT_AXIS_RATIO
+          : along <= across;
         if (liftedVertically) {
           ctx.chip.classList.remove("armed");
           ctx.phase = "schedule";
@@ -9645,14 +9744,7 @@
         ctx.scrollRafId = requestAnimationFrame(() => {
           ctx.scrollRafId = null;
           if (!trayDragCtx || trayDragCtx !== ctx || ctx.phase !== "scroll") return;
-          ctx.listEl.scrollLeft = ctx.startScrollLeft - (ctx.lastClientX - ctx.startClientX);
-          const now = performance.now();
-          if (ctx.lastMoveTime !== null) {
-            const dt = now - ctx.lastMoveTime;
-            if (dt > 0) ctx.scrollVelocity = (ctx.listEl.scrollLeft - ctx.lastScrollLeftSample) / dt;
-          }
-          ctx.lastMoveTime = now;
-          ctx.lastScrollLeftSample = ctx.listEl.scrollLeft;
+          updateTrayScroll(ctx);
         });
       }
       return;
@@ -9664,7 +9756,7 @@
 
       if (ctx.scopeType === "week") {
         // 今週中はいつか同様、いつかトレイへドロップすると差し戻せる。
-        const boxRect = calendarUnplannedBox.getBoundingClientRect();
+        const boxRect = trayDropRect(calendarUnplannedBox);
         const overBox = rectContains(boxRect, e.clientX, e.clientY);
         calendarUnplannedBox.classList.toggle("drop-target", overBox);
         ctx.overUnplannedBox = overBox;
@@ -9743,7 +9835,7 @@
         return;
       }
 
-      const boxRect = calendarUnplannedBox.getBoundingClientRect();
+      const boxRect = trayDropRect(calendarUnplannedBox);
       const overBox = rectContains(boxRect, e.clientX, e.clientY);
       calendarUnplannedBox.classList.toggle("drop-target", overBox);
       ctx.overUnplannedBox = overBox;
@@ -9758,7 +9850,7 @@
 
       // 今日中/最優先からも今週中へ移せる — いつか同様、まだ「時間未定」の
       // タスクなのでそのまま横滑りできる置き場という位置づけ。
-      const thisWeekBoxRect = calendarThisWeekBox.getBoundingClientRect();
+      const thisWeekBoxRect = trayDropRect(calendarThisWeekBox);
       const overThisWeekBox = rectContains(thisWeekBoxRect, e.clientX, e.clientY);
       calendarThisWeekBox.classList.toggle("drop-target", overThisWeekBox);
       ctx.overThisWeekBox = overThisWeekBox;
@@ -9874,10 +9966,8 @@
         suppressNextOutsideTapCollapse = false;
       }, 0);
       chipTrayMomentumCancel = startMomentumScroll(
-        () => listEl.scrollLeft,
-        (v) => {
-          listEl.scrollLeft = v;
-        },
+        () => trayScroll(ctx),
+        (v) => setTrayScroll(ctx, v),
         velocity
       );
       return;
@@ -10093,15 +10183,13 @@
       heldLongEnough: false, // long-press fired while still stationary
       startClientX: e.clientX,
       startClientY: e.clientY,
-      startLeft: chip.offsetLeft,
-      startScrollLeft: listEl.scrollLeft,
+      ...trayAxis(chip, listEl, e),
       targetCol: null,
       clientY: e.clientY,
       longPressTimer: null,
       // velocity tracking for the momentum scroll kicked off if this turns
       // into the "scroll" phase and the pointer is released mid-swipe
       lastMoveTime: null,
-      lastScrollLeftSample: listEl.scrollLeft,
       scrollVelocity: 0,
       lastClientX: e.clientX,
       scrollRafId: null,
@@ -10131,11 +10219,14 @@
     const ctx = somedayDragCtx;
     ctx.lastClientX = e.clientX;
     ctx.lastClientY = e.clientY;
+    ctx.lastPointerAxis = ctx.vertical ? e.clientY : e.clientX;
 
     if (ctx.phase === "pending") {
       const dx = e.clientX - ctx.startClientX;
       const dy = e.clientY - ctx.startClientY;
       if (Math.hypot(dx, dy) < PLAN_MOVE_TOLERANCE) return;
+      const along = Math.abs(ctx.vertical ? dy : dx);
+      const across = Math.abs(ctx.vertical ? dx : dy);
       if (ctx.longPressTimer) {
         clearTimeout(ctx.longPressTimer);
         ctx.longPressTimer = null;
@@ -10151,14 +10242,14 @@
       // 優位な大きな動きは、引き続き「スケジュールへ持ち上げ」として
       // 機能させる(長押し後にそのまま上へ運んで予定へ落とす操作を
       // 壊さないため)。
-      if (ctx.heldLongEnough && Math.abs(dy) <= Math.abs(dx) * CHIP_HOLD_LIFT_AXIS_RATIO) {
+      if (ctx.heldLongEnough && across <= along * CHIP_HOLD_LIFT_AXIS_RATIO) {
         ctx.chip.classList.remove("armed");
         ctx.phase = "reorder";
         ctx.chip.classList.add("reordering");
         ctx.chip.style.transition = "none";
         vibrate(15);
         startChipReorderAutoScroll(ctx, () => runSomedayReorderStep(ctx));
-      } else if (!ctx.heldLongEnough && Math.abs(dx) > Math.abs(dy)) {
+      } else if (!ctx.heldLongEnough && along > across) {
         ctx.chip.classList.remove("armed");
         ctx.phase = "scroll";
       } else {
@@ -10185,14 +10276,7 @@
         ctx.scrollRafId = requestAnimationFrame(() => {
           ctx.scrollRafId = null;
           if (!somedayDragCtx || somedayDragCtx !== ctx || ctx.phase !== "scroll") return;
-          ctx.listEl.scrollLeft = ctx.startScrollLeft - (ctx.lastClientX - ctx.startClientX);
-          const now = performance.now();
-          if (ctx.lastMoveTime !== null) {
-            const dt = now - ctx.lastMoveTime;
-            if (dt > 0) ctx.scrollVelocity = (ctx.listEl.scrollLeft - ctx.lastScrollLeftSample) / dt;
-          }
-          ctx.lastMoveTime = now;
-          ctx.lastScrollLeftSample = ctx.listEl.scrollLeft;
+          updateTrayScroll(ctx);
         });
       }
       return;
@@ -10315,7 +10399,7 @@
       // そのまま対象にする。ウィークリー/デイリーどちらのページにも常に
       // 存在するので、最優先のような「表示中の日付」による有効/無効の
       // 区別は不要。
-      const targetThisWeekBox = rectContains(calendarThisWeekBox.getBoundingClientRect(), e.clientX, e.clientY);
+      const targetThisWeekBox = rectContains(trayDropRect(calendarThisWeekBox), e.clientX, e.clientY);
       calendarThisWeekBox.classList.toggle("drop-target", targetThisWeekBox);
       ctx.targetThisWeekBox = targetThisWeekBox;
       if (targetThisWeekBox) return;
@@ -10346,7 +10430,7 @@
   }
 
   function runSomedayReorderStep(ctx) {
-    const desiredLeft = ctx.startLeft + (ctx.lastClientX - ctx.startClientX) + (ctx.listEl.scrollLeft - ctx.startScrollLeft);
+    const desiredLeft = desiredTrayAxis(ctx);
     positionTrayReorderChip(ctx, desiredLeft);
 
     // 別のチップの「真ん中(左右端から25%ずつを除いた中央帯)」に指
@@ -10371,11 +10455,12 @@
         if (!candId) continue;
         const rect = chipReorderLayoutRect(cand);
         const bandMargin = rect.width * 0.25;
-        const inMiddleBand =
-          ctx.lastClientX >= rect.left + bandMargin &&
-          ctx.lastClientX <= rect.right - bandMargin &&
-          ctx.lastClientY >= rect.top &&
-          ctx.lastClientY <= rect.bottom;
+        const inMiddleBand = ctx.vertical
+          ? rectContains(trayDropRect(cand), ctx.lastClientX, ctx.lastClientY) &&
+            ctx.lastClientX >= rect.left + rect.width * 0.75 &&
+            ctx.lastClientY >= rect.top + rect.height * 0.2 && ctx.lastClientY <= rect.bottom - rect.height * 0.2
+          : ctx.lastClientX >= rect.left + bandMargin && ctx.lastClientX <= rect.right - bandMargin &&
+            ctx.lastClientY >= rect.top && ctx.lastClientY <= rect.bottom;
         if (inMiddleBand) {
           hoverChipEl = cand;
           hoverTask = someday.find((t) => t.id === candId);
@@ -10408,7 +10493,7 @@
         topLevelListEl &&
         ctx.task.parentId &&
         canReparentSomedayUnder(ctx.task, null) &&
-        rectContains(topLevelListEl.getBoundingClientRect(), ctx.lastClientX, ctx.lastClientY)
+        rectContains(trayDropRect(topLevelListEl), ctx.lastClientX, ctx.lastClientY)
       ) {
         topLevelListEl.classList.add("drop-target");
         ctx.promoteZoneEl = topLevelListEl;
@@ -10459,10 +10544,8 @@
       const velocity = ctx.scrollVelocity;
       somedayDragCtx = null;
       chipTrayMomentumCancel = startMomentumScroll(
-        () => listEl.scrollLeft,
-        (v) => {
-          listEl.scrollLeft = v;
-        },
+        () => trayScroll(ctx),
+        (v) => setTrayScroll(ctx, v),
         velocity
       );
       return;
