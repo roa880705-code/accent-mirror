@@ -404,6 +404,7 @@
               <button type="button" class="timetable-toggle-btn" id="calendarTimetableToggleBtn" hidden title="時間割の表示切替">時間割</button>
               <button type="button" class="timetable-toggle-btn box-toggle-btn" id="calendarThisWeekToggleBtn" title="今週中欄の表示切替">今週中</button>
               <button type="button" class="timetable-toggle-btn box-toggle-btn" id="calendarSomedayToggleBtn" title="いつか欄の表示切替">いつか</button>
+              <button type="button" class="timetable-toggle-btn" id="dailyLayoutToggleBtn" aria-pressed="false">配置：メモ右</button>
               <button type="button" class="timetable-toggle-btn print-toggle-btn" id="dailyPrintBtn" title="この日をA4縦向きで印刷">印刷</button>
                 <p class="calendar-menu-help">長押しして30分枠を移動・指を離して予定を作成</p>
               </div>
@@ -429,6 +430,7 @@
             </div>
             <div class="daily-right-col">
               <div class="calendar-week-header" id="calendarWeekHeader"></div>
+              <div id="dailyTaskStack" class="daily-task-stack" aria-label="今週中・いつかのタスク" hidden></div>
               <div class="briefing-memo-section">
                 <button type="button" class="memo-reverse-btn" id="briefingMemoReverseBtn" aria-pressed="false" aria-controls="briefingMemoPanel fixedBriefingMemoPanel" aria-label="固定の短いメモを表示" title="固定の短いメモに切り替え">
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
@@ -457,6 +459,7 @@
               </div>
             </div>
           </div>
+          <div id="dailyMemoRow" class="daily-memo-row" hidden></div>
           <div class="calendar-unplanned" id="calendarThisWeekBox">
             <span class="calendar-unplanned-title">今週中</span>
             <div class="calendar-unplanned-list" id="calendarThisWeekList"></div>
