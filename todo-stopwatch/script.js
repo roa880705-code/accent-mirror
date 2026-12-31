@@ -772,10 +772,153 @@
   }
 
   // dayTitles(配列)のうち、この日付が start〜end の範囲に含まれるものだけ
-  // を返す — マンスリーの複数セル、ウィークリーの複数日ヘッダーどちらも
-  // 同じエントリを(範囲内なら)繰り返し表示する。
+  // を返す — デイリーや印刷用の従来の縦積み表示にも使用する。
   function dayTitleEntriesForDate(dateStr) {
     return dayTitles.filter((e) => e.start <= dateStr && dateStr <= e.end);
+  }
+
+  // Lay out each actual entry, not each name. Inclusive date intervals
+  // sharing a date must use different lanes; non-overlapping ones may share
+  // a lane. Clip to the currently displayed dates (including 5-day weeks).
+  function layoutDayTitleSpans(entries, dates, maxLanes) {
+    const candidates = entries.map((entry, order) => {
+      const from = dates.findIndex(date => entry.start <= date && date <= entry.end);
+      if (from < 0) return null;
+      let to = from;
+      while (to + 1 < dates.length && dates[to + 1] <= entry.end) to++;
+      return { entry, order, from, to, continuesStart: entry.start < dates[from], continuesEnd: entry.end > dates[to] };
+    }).filter(Boolean);
+    if (!candidates.some(({entry}) => entry.start !== entry.end)) return null;
+    candidates.sort((a,b) => a.from - b.from || a.entry.start.localeCompare(b.entry.start) ||
+      b.to - a.to || b.entry.end.localeCompare(a.entry.end) || a.order - b.order);
+    const laneEnds = [], slots = dates.map(() => []), hidden = dates.map(() => 0), segments = [];
+    for (const candidate of candidates) {
+      let lane = laneEnds.findIndex(end => end < candidate.from);
+      if (lane === -1) lane = laneEnds.length;
+      laneEnds[lane] = candidate.to;
+      const segment = { ...candidate, lane };
+      if (lane < maxLanes) segments.push(segment);
+      for (let i = candidate.from; i <= candidate.to; i++) {
+        if (lane < maxLanes) slots[i][lane] = segment;
+        else hidden[i]++;
+      }
+    }
+    return { dates, slots, hidden, segments };
+  }
+
+  function createDayTitleElement(entry, drag, band = false) {
+    const titleEl = document.createElement(band ? "button" : "span");
+    if (band) titleEl.type = "button";
+    titleEl.className = "mc-day-title";
+    titleEl.dataset.dayTitleId = entry.id;
+    titleEl.textContent = entry.label;
+    titleEl.title = (entry.start === entry.end ? "" : `${entry.start}〜${entry.end}・`) +
+      (drag ? "タップして編集、長押ししてスケジュールへコピー" : "タップしてタイトルを編集");
+    if (drag) {
+      titleEl.addEventListener("pointerdown", e => startDayTitleDrag(e, titleEl, entry));
+      titleEl.addEventListener("click", e => e.stopPropagation());
+      if (band) titleEl.addEventListener("keydown", e => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault(); e.stopPropagation(); editDayTitleEntry(entry);
+      });
+    } else {
+      titleEl.addEventListener("click", e => { e.stopPropagation(); editDayTitleEntry(entry); });
+    }
+    return titleEl;
+  }
+
+  function createDayTitleAdd(dateStr, hasTitles) {
+    const addEl = document.createElement("span");
+    addEl.className = "mc-day-title empty";
+    addEl.textContent = "+";
+    addEl.title = hasTitles ? "タップしてタイトルを追加" : "タップして日付にタイトルを追加";
+    addEl.addEventListener("click", e => { e.stopPropagation(); addDayTitle(dateStr); });
+    return addEl;
+  }
+
+  // Each column reserves just its occupied lanes. Multi-date bars sit in
+  // a separate, pointer-transparent row layer, whereas local single-date
+  // titles and the original + control stay inside their own date cell.
+  function appendDayTitleTracks(container, layout, index, drag) {
+    const stack = document.createElement("div");
+    stack.className = "mc-title-stack";
+    const slots = layout.slots[index];
+    for (let i = 0; i < slots.length; i++) {
+      const slot = document.createElement("div");
+      slot.className = "mc-title-track";
+      const segment = slots[i];
+      if (segment && segment.entry.start === segment.entry.end) {
+        slot.appendChild(createDayTitleElement(segment.entry, drag));
+      }
+      stack.appendChild(slot);
+    }
+    const addRow = document.createElement("div");
+    addRow.className = "mc-title-controls";
+    const dateStr = layout.dates[index];
+    addRow.appendChild(createDayTitleAdd(dateStr, slots.length || layout.hidden[index]));
+    const count = layout.hidden[index];
+    if (count) {
+      const more = document.createElement("span");
+      more.className = "mc-day-title mc-title-overflow";
+      more.textContent = `+${count}`;
+      more.title = `ほか${count}件の日付タイトルをデイリーで表示`;
+      more.setAttribute("aria-label", more.title);
+      more.addEventListener("click", e => { e.stopPropagation(); jumpDailyToDate(dateStr); });
+      addRow.appendChild(more);
+    }
+    stack.appendChild(addRow);
+    container.appendChild(stack);
+    return slots.length + 1;
+  }
+
+  function positionDayTitleSpanLayer(container) {
+    const layer = container.querySelector(":scope > .mc-title-span-layer");
+    const stack = container.querySelector(".mc-title-stack");
+    if (!layer || !stack) return;
+    const bounds = container.getBoundingClientRect();
+    if (!bounds.height) return;
+    layer.style.top = `${stack.getBoundingClientRect().top - bounds.top}px`;
+  }
+
+  function appendDayTitleSpanLayer(container, layout, drag, month = null) {
+    if (!layout) return;
+    const layer = document.createElement("div");
+    layer.className = "mc-title-span-layer";
+    layer.style.setProperty("--title-columns", layout.dates.length);
+    for (const segment of layout.segments) {
+      const {entry, from, to, lane, continuesStart, continuesEnd} = segment;
+      if (entry.start === entry.end) continue;
+      const bar = createDayTitleElement(entry, drag, true);
+      bar.classList.add("mc-title-span");
+      bar.dataset.spanFrom = layout.dates[from];
+      bar.dataset.spanTo = layout.dates[to];
+      bar.dataset.continuesStart = String(continuesStart);
+      bar.dataset.continuesEnd = String(continuesEnd);
+      bar.setAttribute("aria-label", `${entry.label}、${entry.start}から${entry.end}`);
+      if (month && !layout.dates.slice(from, to + 1).some(date => date.startsWith(month))) bar.classList.add("other-month");
+      bar.style.gridColumn = `${from + 1} / ${to + 2}`;
+      bar.style.gridRow = String(lane + 1);
+      const label = document.createElement("span");
+      label.className = "mc-title-span-label";
+      label.textContent = entry.label;
+      bar.replaceChildren();
+      // Continuation arrows are decorative; the whole original date range
+      // is always included in the accessible name and the edit dialog.
+      for (const [show, mark] of [[continuesStart, "‹"], [true, null], [continuesEnd, "›"]]) {
+        if (!show) continue;
+        if (mark === null) bar.appendChild(label);
+        else {
+          const arrow = document.createElement("span");
+          arrow.className = "mc-title-continuation";
+          arrow.setAttribute("aria-hidden", "true");
+          arrow.textContent = mark;
+          bar.appendChild(arrow);
+        }
+      }
+      layer.appendChild(bar);
+    }
+    container.appendChild(layer);
+    positionDayTitleSpanLayer(container);
   }
 
   // 日付タイトルを縦積みの.mc-day-title(マンスリーの日付セルと同じ見た目)
@@ -783,32 +926,8 @@
   // 共通の描画ロジック。
   function appendDayTitleStack(container, dateStr) {
     const titles = dayTitleEntriesForDate(dateStr);
-    titles.forEach((entry) => {
-      const titleEl = document.createElement("span");
-      titleEl.className = "mc-day-title";
-      titleEl.textContent = entry.label;
-      titleEl.title =
-        entry.start === entry.end
-          ? "タップして編集、長押ししてスケジュールへコピー"
-          : `${entry.start}〜${entry.end}・タップして編集、長押ししてスケジュールへコピー`;
-      titleEl.addEventListener("pointerdown", (e) => startDayTitleDrag(e, titleEl, entry));
-      // 実際のタップ/編集判定はpointerdown起点のstartDayTitleDrag側で行う
-      // が、その後ブラウザが発火するclick自体は(pointerdownのstopPropagation
-      // では止まらず)そのままヘッダーへバブリングしてしまい、日付ジャンプ
-      // (ウィークリー)やそのタップ扱い判定と二重に反応してしまうため、
-      // ここで確実に止める。
-      titleEl.addEventListener("click", (e) => e.stopPropagation());
-      container.appendChild(titleEl);
-    });
-    const addEl = document.createElement("span");
-    addEl.className = "mc-day-title empty";
-    addEl.textContent = "+";
-    addEl.title = titles.length ? "タップしてタイトルを追加" : "タップして日付にタイトルを追加";
-    addEl.addEventListener("click", (e) => {
-      e.stopPropagation();
-      addDayTitle(dateStr);
-    });
-    container.appendChild(addEl);
+    titles.forEach(entry => container.appendChild(createDayTitleElement(entry, true)));
+    container.appendChild(createDayTitleAdd(dateStr, titles.length));
   }
 
   async function addDayTitle(dateStr) {
@@ -3144,6 +3263,7 @@
   // ものが上に来るよう配列の先頭に足す。ユーザー側で編集する仕組みでは
   // なく、開発側が更新を伝えるための一方向の掲示板。
   const ANNOUNCEMENTS = [
+    { date: "2026-12-31", text: "複数日の日付タイトルをマンスリー・週・3日の画面で日付をまたぐ1本の帯にまとめました。表示範囲をまたぐ端には継続マークを表示します。" },
     { date: "2026-12-31", text: "3日画面を追加しました。今日から連続3日間をメモ欄なしで表示し、左右で1日ずつ移動できます。今週中の欄は表示初日を含む週のタスクです。" },
     { date: "2026-12-27", text: "タスクページでカテゴリーをまたいで長押し移動できるようにしました。移動先のすき間にタスクを落とすとその位置に入り、スケジュール内へのドロップはできません。" },
     { date: "2026-12-27", text: "タスクページの長押し並べ替えを滑らかにしました。指にタスクが追従し、上下端で自動スクロールします。同じ区分の中で並べ替えられます。" },
@@ -6303,6 +6423,9 @@
 
   function startDayTitleDrag(e, titleEl, entry) {
     if (e.button !== undefined && e.button !== 0) return;
+    // Suppress compatibility mouse events: a touch opens the editor on
+    // pointerup, so a synthesized mousedown must not dismiss its backdrop.
+    e.preventDefault();
     e.stopPropagation();
     dayTitleDragCtx = {
       titleEl,
@@ -11705,6 +11828,7 @@
       d.setDate(start.getDate() + i);
       return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
     });
+    const headerTitleLayout = CAL_DAYS !== 1 ? layoutDayTitleSpans(dayTitles, dayDates, 4) : null;
     const smartCalendarTitles = (CAL_DAYS === 1 ? dailySmartPlanTitles : smartPlanTitles) ? smartTitlesForWeek(dayDates) : null;
     const useArrowPlans = CAL_DAYS === 1 ? dailyArrowPlans : weeklyArrowPlans;
     // The hour gutter is shared by the whole displayed date range. Show
@@ -11759,10 +11883,10 @@
         const workFree = buildWorkFreeLabel(dateStr, false);
         if (workFree) header.appendChild(workFree);
 
-        // day title: デイリーと同じ縦積みのmc-day-title表示に統一 —
-        // タップで各タイトルを編集、末尾の"+"で新規追加。ウィークリーの
-        // 日付をタップした場合はデイリーへ飛ぶ(jumpDailyToDate)。
-        appendDayTitleStack(header, dateStr);
+        // Reserve the title lanes inside each date header; the continuous
+        // bars themselves are drawn above them in a shared layer.
+        if (headerTitleLayout) appendDayTitleTracks(header, headerTitleLayout, i, true);
+        else appendDayTitleStack(header, dateStr);
 
         // 時間割の表示オン/オフは日付ごとなので、複数日を同時に見る
         // ウィークリーでは各日付ヘッダーに個別のトグルを持たせる(デイリー
@@ -12021,6 +12145,8 @@
 
       calendarWeekGrid.appendChild(dayCol);
     }
+
+    appendDayTitleSpanLayer(calendarWeekHeader, headerTitleLayout, true);
 
     if (smartCalendarTitles || useArrowPlans) {
       for (const block of calendarWeekGrid.querySelectorAll(".smart-plan-block, .arrow-plan-block")) {
@@ -12362,7 +12488,7 @@
   // (e.g. collapsing the someday trays). Keeping the container nodes
   // themselves stable avoids that regardless of which cell content or
   // interaction is added here later.
-  function refreshMonthlyCellContent(cell, dateStr) {
+  function refreshMonthlyCellContent(cell, dateStr, layout, index) {
     cell.classList.toggle("today", dateStr === todayStr());
     cell.classList.toggle("other-month", dateStr.slice(0, 7) !== monthlyDisplayedMonth);
 
@@ -12403,44 +12529,15 @@
     }
     body.innerHTML = "";
 
-    const titles = dayTitleEntriesForDate(dateStr);
-    if (!titles.length) {
-      const placeholder = document.createElement("span");
-      placeholder.className = "mc-day-title empty";
-      placeholder.textContent = "+";
-      placeholder.title = "タップして日付にタイトルを追加";
-      placeholder.addEventListener("click", (e) => {
-        e.stopPropagation();
-        addDayTitle(dateStr);
-      });
-      body.appendChild(placeholder);
+    let titleRowCount;
+    if (layout) {
+      titleRowCount = appendDayTitleTracks(body, layout, index, false);
     } else {
-      titles.forEach((entry) => {
-        const titleEl = document.createElement("span");
-        titleEl.className = "mc-day-title";
-        titleEl.textContent = entry.label;
-        titleEl.title =
-          entry.start === entry.end
-            ? "タップしてタイトルを編集"
-            : `${entry.start}〜${entry.end}・タップしてタイトルを編集`;
-        titleEl.addEventListener("click", (e) => {
-          e.stopPropagation();
-          editDayTitleEntry(entry);
-        });
-        body.appendChild(titleEl);
-      });
-      // 1つ登録済みなら、さらに追加できるよう "+" だけの行を末尾に足す
-      const addEl = document.createElement("span");
-      addEl.className = "mc-day-title empty";
-      addEl.textContent = "+";
-      addEl.title = "タップしてタイトルを追加";
-      addEl.addEventListener("click", (e) => {
-        e.stopPropagation();
-        addDayTitle(dateStr);
-      });
-      body.appendChild(addEl);
+      const titles = dayTitleEntriesForDate(dateStr);
+      titles.forEach(entry => body.appendChild(createDayTitleElement(entry, false)));
+      body.appendChild(createDayTitleAdd(dateStr, titles.length));
+      titleRowCount = titles.length + 1;
     }
-    const titleRowCount = titles.length ? titles.length + 1 : 1;
 
     // shows as many events as actually fit next to the title(s)
     const labels = monthlyEventsForDate(dateStr);
@@ -12478,30 +12575,37 @@
       cell.type = "button";
       cell.className = "monthly-cell";
       cell.dataset.date = dateStr;
-      refreshMonthlyCellContent(cell, dateStr);
       cell.addEventListener("click", () => jumpDailyToDate(dateStr));
       rowEl.appendChild(cell);
     }
+    refreshMonthlyWeekRow(rowEl);
     return rowEl;
   }
 
-  // Refreshes every already-rendered cell's content (called whenever task/
-  // plan data changes) without rebuilding the week list or moving scroll.
+  function refreshMonthlyWeekRow(rowEl) {
+    const cells = Array.from(rowEl.querySelectorAll(":scope > .monthly-cell"));
+    const dates = cells.map(cell => cell.dataset.date);
+    // Keep the add control accessible even in a compact six-week grid.
+    // When titles are exceptionally dense, show the remainder's count;
+    // the date itself still opens the comprehensive daily title stack.
+    const maxLanes = Math.max(1, Math.min(4, Math.floor((monthlyRowH - 8 - 22 - 2 - 15 - 2) / 17)));
+    const layout = layoutDayTitleSpans(dayTitles, dates, maxLanes);
+    rowEl.querySelector(":scope > .mc-title-span-layer")?.remove();
+    rowEl.classList.toggle("has-title-spans", !!layout);
+    cells.forEach((cell, i) => refreshMonthlyCellContent(cell, dates[i], layout, i));
+    appendDayTitleSpanLayer(rowEl, layout, false, monthlyDisplayedMonth);
+  }
+
+  // Keep the cell nodes stable for date navigation and task drag targets.
   function refreshAllMonthlyContent() {
-    Array.from(monthlyWeeks.children).forEach((rowEl) => {
-      Array.from(rowEl.children).forEach((cell) => {
-        refreshMonthlyCellContent(cell, cell.dataset.date);
-      });
-    });
+    Array.from(monthlyWeeks.children).forEach(refreshMonthlyWeekRow);
     updateMonthlyEmptyHint();
   }
 
   function updateMonthlyEmptyHint() {
-    // Count only entries represented on this month's screen, not adjacent
-    // month cells, nor schedules that were never marked for monthly display.
-    document.getElementById("monthlyEmptyHint").hidden = !!monthlyWeeks.querySelector(
-      ".monthly-cell:not(.other-month) .mc-day-title:not(.empty), .monthly-cell:not(.other-month) .mc-event"
-    );
+    const currentCells = Array.from(monthlyWeeks.querySelectorAll(".monthly-cell:not(.other-month)"));
+    document.getElementById("monthlyEmptyHint").hidden = currentCells.some(cell =>
+      dayTitleEntriesForDate(cell.dataset.date).length || cell.querySelector(".mc-event"));
   }
 
   // (Re)builds the whole visible grid for whichever month monthAnchor falls
@@ -12523,7 +12627,9 @@
 
     monthlyWeeks.innerHTML = "";
     for (let cursor = gridStart; cursor <= lastDayStr; cursor = addDaysStr(cursor, 7)) {
-      monthlyWeeks.appendChild(buildMonthlyWeekRow(cursor));
+      const row = buildMonthlyWeekRow(cursor);
+      monthlyWeeks.appendChild(row);
+      positionDayTitleSpanLayer(row);
     }
     updateMonthlyEmptyHint();
 
@@ -12616,6 +12722,7 @@
   somedayLevelEls.slice(0, 3).forEach((cfg) => {
     cfg.lists.forEach((listEl) => listEl.addEventListener("scroll", repositionSomedayConnectors, { passive: true }));
   });
+  window.addEventListener("resize", () => positionDayTitleSpanLayer(weeklyWeekHeaderEl));
   window.addEventListener("resize", repositionSomedayConnectors);
   [weeklyThisWeekList, dailyThisWeekList, weeklyThisWeekDrilldownListEl, dailyThisWeekDrilldownListEl]
     .forEach(list => list.addEventListener("scroll", repositionThisWeekDrilldowns, { passive: true }));
@@ -13573,6 +13680,7 @@
   if (typeof ResizeObserver === "function") {
     const layoutObserver = new ResizeObserver(() => {
       measureMonthlyRows();
+      positionDayTitleSpanLayer(weeklyWeekHeaderEl);
       updateDailyCalScrollbar();
       updateWeeklyCalScrollbar();
       updateTasklistScrollbar();

@@ -4949,3 +4949,121 @@ test('three-day page aligns 3 consecutive dates, drag placement, print and indep
 test('WebKit three-day page aligns 3 consecutive dates, drag placement, print and independent preferences',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();try{await verifyThreeDayPage(engine,390);}finally{await engine.close();}
 });
+
+async function verifyMultiDateTitles(engine,width,scheme='light') {
+  const {page,context,errors}=await open(width,844,true,scheme,[],engine);
+  try {
+    const {daily}=await todayInfo(page);
+    const titles=[
+      {id:'one-a',label:'別々の休み',start:'2026-12-07',end:'2026-12-07'},
+      {id:'one-b',label:'別々の休み',start:'2026-12-08',end:'2026-12-08'},
+      {id:'travel',label:'家族旅行',start:'2026-12-11',end:'2026-12-15'},
+      {id:'meeting',label:'別の予定',start:'2026-12-12',end:'2026-12-13'},
+      {id:'new-year',label:'年末年始',start:'2026-12-30',end:'2027-01-02'},
+      ...Array.from({length:6},(_,i)=>({id:'dense-'+i,label:'重複'+i,start:'2026-12-21',end:'2026-12-22'}))
+    ];
+    await context.addInitScript(({daily,titles})=>{
+      if(localStorage.getItem('multi-title-fixture'))return;
+      localStorage.setItem('multi-title-fixture','1');
+      const p='todoStopwatch:profile:v1:guest:todoStopwatch:';
+      localStorage.setItem(p+'dayTitles:v1',JSON.stringify(titles));
+      localStorage.setItem(p+'calendarHourRange:v1',JSON.stringify({startMin:300,endMin:1380}));
+      localStorage.setItem(p+'workHours:v1',JSON.stringify({enabled:true,startMin:480,endMin:1020}));
+      localStorage.setItem('todoStopwatch:weeklyWeekendVisible:v1','1');
+      localStorage.setItem('todoStopwatch:viewMemory:v1',JSON.stringify({version:1,day:daily,daily:'2026-12-11',weekly:'2026-12-07',threeDay:'2026-12-11',month:'2026-12-01',scroll:{}}));
+      localStorage.setItem('todoStopwatch:lastPage:v1','2');
+    },{daily,titles});
+    await page.reload();
+    await page.locator('.tab-monthly.active').waitFor();
+    const month=page.locator('#monthlyWeeks'), weekly=page.locator('#weeklyWeekHeader');
+    const band=(scope,id)=>scope.locator('.mc-title-span[data-day-title-id="'+id+'"]');
+    const cell=(date)=>month.locator('.monthly-cell[data-date="'+date+'"]');
+    const header=(date)=>weekly.locator('.calendar-day-header[data-date="'+date+'"]');
+    const stored=()=>page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:dayTitles:v1')));
+    const assertSpan=async(bar,first,last,startMore,endMore)=>{
+      assert.equal(await bar.getAttribute('data-span-from'),await first.getAttribute('data-date'));
+      assert.equal(await bar.getAttribute('data-span-to'),await last.getAttribute('data-date'));
+      assert.equal(await bar.getAttribute('data-continues-start'),String(startMore));
+      assert.equal(await bar.getAttribute('data-continues-end'),String(endMore));
+      const [r,f,l]=await Promise.all([bar.boundingBox(),first.boundingBox(),last.boundingBox()]);
+      assert(r&&f&&l&&Math.abs(r.x-f.x)<4&&Math.abs(r.x+r.width-l.x-l.width)<4,JSON.stringify({r,f,l}));
+      assert(r.y>=f.y&&r.y+r.height<=f.y+f.height+.5,JSON.stringify({r,f}));
+    };
+    assert.equal(await band(month,'travel').count(),2);
+    await assertSpan(band(month,'travel').nth(0),cell('2026-12-11'),cell('2026-12-13'),false,true);
+    await assertSpan(band(month,'travel').nth(1),cell('2026-12-14'),cell('2026-12-15'),true,false);
+    await assertSpan(band(month,'new-year'),cell('2026-12-30'),cell('2027-01-02'),false,false);
+    assert.equal(await month.locator('[data-day-title-id="one-a"]').count(),1);
+    assert.equal(await month.locator('[data-day-title-id="one-b"]').count(),1);
+    assert.equal(await band(month,'one-a').count(),0);
+    const trip=await band(month,'travel').first().boundingBox(),meeting=await band(month,'meeting').boundingBox();
+    assert(meeting.y>=trip.y+trip.height,JSON.stringify({meeting,trip}));
+    const addOverlapping=cell('2026-12-12').locator('.mc-day-title.empty');
+    const addRect=await addOverlapping.boundingBox();
+    assert(addRect.y>=meeting.y+meeting.height,JSON.stringify({meeting,addRect}));
+    assert.equal(await page.locator('#monthlyEmptyHint').isVisible(),false);
+    if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'multi-title-month-'+width+'.png')});
+    // Edit from the far end of the continuous bar, not only its first date.
+    await band(month,'travel').first().tap({position:{x:trip.width-7,y:trip.height/2}});
+    await page.locator('#nameModal').waitFor();
+    assert.equal(await page.locator('#dateRangeStartInput').inputValue(),'2026-12-11');
+    assert.equal(await page.locator('#dateRangeEndInput').inputValue(),'2026-12-15');
+    await page.locator('#nameModalInput').fill('旅行・変更');
+    await page.locator('#nameModalOk').tap();
+    assert.deepEqual((await stored()).find(t=>t.id==='travel'),{id:'travel',label:'旅行・変更',start:'2026-12-11',end:'2026-12-15'});
+    assert.equal(await band(month,'travel').count(),2);
+    await addOverlapping.tap();
+    assert.equal(await page.locator('#dateRangeStartInput').inputValue(),'2026-12-12');
+    await page.locator('#nameModalCancel').tap();
+    // Dense rows show an overflow count and still let the user reach every title.
+    const overflow=cell('2026-12-21').locator('.mc-title-overflow');
+    assert.match(await overflow.innerText(),/^\+[2-5]$/);
+    await overflow.tap();
+    await page.locator('.tab-daily.active').waitFor();
+    assert.equal(await page.locator('#calendarWeekHeader [data-day-title-id^="dense-"]').count(),6);
+    await switchTab(page,'weekly');
+    assert.equal(await weekly.locator('.calendar-day-header').count(),7);
+    await assertSpan(band(weekly,'travel'),header('2026-12-11'),header('2026-12-13'),false,true);
+    assert.equal(await band(weekly,'meeting').count(),1);
+    await band(weekly,'travel').tap();
+    await page.locator('#nameModal').waitFor();
+    assert.equal(await page.locator('#nameModalInput').inputValue(),'旅行・変更');
+    await page.locator('#nameModalCancel').tap();
+    assert.equal(await page.locator('.tab-weekly.active').count(),1);
+    await page.locator('#weeklyWeekendVisibilityBtn').tap();
+    assert.equal(await weekly.locator('.calendar-day-header').count(),5);
+    await assertSpan(band(weekly,'travel'),header('2026-12-11'),header('2026-12-11'),false,true);
+    assert.equal(await band(weekly,'meeting').count(),0);
+    await page.locator('#weeklyWeekendVisibilityBtn').tap();
+    await page.locator('#weeklyNextBtn').tap();
+    await assertSpan(band(weekly,'travel'),header('2026-12-14'),header('2026-12-15'),true,false);
+    await switchTab(page,'threeday');
+    await assertSpan(band(weekly,'travel'),header('2026-12-11'),header('2026-12-13'),false,true);
+    if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'multi-title-three-'+width+'.png')});
+    // The existing long-press copy to a timed plan works from anywhere in the span.
+    await page.locator('#weeklyWeekBody').evaluate(e=>e.scrollTop=120);
+    const source=await band(weekly,'travel').boundingBox();
+    const target=await page.locator('#weeklyWeekGrid .calendar-day-col[data-date="2026-12-12"]').evaluate(e=>{
+      const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+(600-300)*2/3};
+    });
+    const x=source.x+source.width*.75,y=source.y+source.height/2;
+    await page.mouse.move(x,y); await page.mouse.down();
+    await band(weekly,'travel').locator('..').locator('.mc-title-span.armed').waitFor();
+    await page.mouse.move(target.x,target.y,{steps:10});
+    await page.locator('#weeklyWeekGrid .cal-plan-preview').waitFor();
+    await page.mouse.up();
+    const plans=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1')));
+    assert(plans['2026-12-12'].some(p=>p.label==='旅行・変更'&&p.startMin===600),JSON.stringify(plans));
+    assert.equal((await stored()).find(t=>t.id==='travel').end,'2026-12-15');
+    await page.reload();await page.locator('.tab-threeday.active').waitFor();
+    await assertSpan(band(weekly,'travel'),header('2026-12-11'),header('2026-12-13'),false,true);
+    assert.deepEqual(errors,[]);
+  } finally{await context.close();}
+}
+test('multi-date titles are continuous across month, week and 3-day rows with editing and copy',async()=>{
+  await verifyMultiDateTitles(browser,390);
+  await verifyMultiDateTitles(browser,320,'dark');
+});
+test('WebKit multi-date titles are continuous across month, week and 3-day rows',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();try{await verifyMultiDateTitles(engine,390);}finally{await engine.close();}
+});

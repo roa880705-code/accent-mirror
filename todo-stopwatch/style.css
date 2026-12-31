@@ -6112,3 +6112,98 @@ body.account-gated #printArea {
   color: var(--muted);
   line-height: 1.1;
 }
+
+/* Multi-date title tracks: reserve the same height in each date cell, then
+   overlay one interactive bar for the actual entry across its visible dates.
+   The transparent layer never intercepts date navigation or task drops. */
+.monthly-week-row, #weeklyWeekHeader {
+  --title-track-h: 15px;
+  --title-track-gap: 2px;
+  position: relative;
+}
+.monthly-week-row.has-title-spans { overflow: hidden; }
+.monthly-week-row.has-title-spans .mc-date { flex: none; }
+.monthly-week-row.has-title-spans .mc-body { flex: 1; }
+.mc-title-stack {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-self: stretch;
+  min-width: 0;
+  gap: var(--title-track-gap);
+}
+.mc-title-track, .mc-title-controls {
+  min-width: 0;
+  height: var(--title-track-h);
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+}
+.mc-title-track > .mc-day-title, .mc-title-controls > .mc-day-title {
+  min-width: 0;
+  height: 100%;
+  flex: 1 1 0;
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: calc(var(--title-track-h) - 4px);
+  padding: 1px 1px;
+  font-size: clamp(8px, 1.85vw, 10px);
+}
+.mc-title-controls .mc-title-overflow {
+  background: var(--panel);
+  color: var(--muted);
+  flex: 0 0 auto;
+  width: auto;
+  max-width: 50%;
+}
+.mc-title-span-layer {
+  position: absolute;
+  z-index: 2;
+  inset-inline: 0;
+  top: 28px;
+  display: grid;
+  grid-template-columns: repeat(var(--title-columns), minmax(0, 1fr));
+  grid-auto-rows: var(--title-track-h);
+  row-gap: var(--title-track-gap);
+  pointer-events: none;
+}
+#weeklyWeekHeader .mc-title-span-layer {
+  left: var(--cal-gutter);
+  right: 9px;
+}
+.mc-title-span-layer > .mc-title-span {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0 3px;
+  margin: 0 2px;
+  gap: 2px;
+  border: 0;
+  font-family: inherit;
+  font-size: clamp(8px, 2vw, 11px);
+  line-height: 1;
+  pointer-events: auto;
+}
+.mc-title-span-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mc-title-continuation { flex: none; font-size: 12px; }
+.mc-title-span[data-continues-start="true"] {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.mc-title-span[data-continues-end="true"] {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.mc-title-span.other-month { opacity: .45; }
+.mc-title-span:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
