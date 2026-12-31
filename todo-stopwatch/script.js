@@ -7814,10 +7814,7 @@
     return chip;
   }
 
-  // 展開中、子/孫/ひ孫チップとして並べる表示専用チップ。今週中の子タスク
-  // にはまだ個別の編集UIが無いため、タップ・ドラッグどちらも持たない
-  // (子を持つ孫チップ等は、いつかと同じ色付き・四角い枠だけ付けて
-  // 「まだ下に続きがある」ことが分かるようにする)。
+  // 子/孫/ひ孫の共通チップ。利用する画面側で編集操作を結び付ける。
   function createThisWeekChildChip(child, rootItem) {
     const chip = document.createElement("button");
     chip.type = "button";
@@ -7840,11 +7837,7 @@
     return chip;
   }
 
-  // タスクページの予定の樹形図専用: createThisWeekChildChip(表示専用、
-  // タップ無し)と見た目は同じだが、タップすると予定詳細パネルと同じ
-  // 変更修正/子タスク追加/完了/削除の選択肢(promptPlanChildEditOrAddChild)
-  // が開く — ウィークリー/デイリーの展開表示(表示専用のまま)とは違い、
-  // タスクページにはそれ以外に子/孫/ひ孫を編集する手段が無いため。
+  // タスクページの予定の樹形図: タップで予定詳細と同じ編集選択肢を開く。
   function createTasklistPlanDescendantChip(dateStr, plan, child, depth) {
     const chip = createThisWeekChildChip(child, plan);
     chip.addEventListener("click", (e) => {
@@ -7867,10 +7860,25 @@
     return attachTasklistStopwatch(chip, child, () => persistItemsForWeek(weekStart), !!child.done);
   }
 
+  // デイリー(両配置)・ウィークリーでも子孫を直接編集できる。
+  // 子孫は独立したドラッグ対象にせず、親と一緒に予定へ運ぶ。
+  // タップ専用なので右側のタスク枠では通常の縦スクロールも許可する。
+  function createCalendarThisWeekDescendantChip(weekStart, item, child, depth) {
+    const chip = createThisWeekChildChip(child, item);
+    chip.style.cursor = "pointer";
+    chip.style.touchAction = "pan-y";
+    chip.addEventListener("click", (e) => {
+      e.stopPropagation();
+      vibrate(10);
+      promptTasklistThisWeekChildEdit(weekStart, item, child, depth);
+    });
+    return chip;
+  }
+
   // 展開中のアイテム1つ分、子/孫/ひ孫を階層ごとの行に分けて並べる
   // (予定詳細パネルのbuildPlanChildrenSectionと同じ深さの数え方・
   // データ形なので、そちらのplanChildrenOf/AtDepthをそのまま使い回せる)。
-  function buildThisWeekChildrenTree(item) {
+  function buildThisWeekChildrenTree(item, weekStart) {
     const wrap = document.createElement("div");
     wrap.className = "cal-thisweek-children";
     for (let depth = 1; depth <= PLAN_CHILD_MAX_DEPTH; depth++) {
@@ -7878,7 +7886,7 @@
       if (!nodes.length) break;
       const row = document.createElement("div");
       row.className = "cal-thisweek-children-row";
-      nodes.forEach((child) => row.appendChild(createThisWeekChildChip(child, item)));
+      nodes.forEach((child) => row.appendChild(createCalendarThisWeekDescendantChip(weekStart, item, child, depth)));
       wrap.appendChild(row);
     }
     return wrap;
@@ -7986,7 +7994,7 @@
         cell.style.gridColumn = String(familyIndex + 1);
         cell.style.gridRow = String(depth + 1);
         familyWrap.appendChild(cell);
-        nodes.forEach((child) => cell.appendChild(createThisWeekChildChip(child, item)));
+        nodes.forEach((child) => cell.appendChild(createCalendarThisWeekDescendantChip(weekStart, item, child, depth)));
       }
       families.push({ familyWrap, item });
     });
@@ -8040,7 +8048,7 @@
     if (!showDrilldown) return;
     [weeklyThisWeekDrilldownListEl, dailyThisWeekDrilldownListEl].forEach((listEl) => {
       listEl.innerHTML = "";
-      listEl.appendChild(buildThisWeekChildrenTree(activeThisWeekItem));
+      listEl.appendChild(buildThisWeekChildrenTree(activeThisWeekItem, weekStart));
     });
     const renderedItem = activeThisWeekItem;
     requestAnimationFrame(() => {
@@ -9506,13 +9514,11 @@
     renderCalendar();
   }
 
-  // タップ(=ドラッグせずに指を離した)時の選択肢。子タスクの概念が無い
-  // ので変更修正/メモ/完了/削除のみ(promptRegularTaskEditのマンスリー
-  // 表示トグルに相当するものは無い — 今週中タスクは特定の日付を持たない
-  // ため)。
+  // 今週中の親タスクも子を直接追加できる。特定の日付を持たないため
+  // マンスリー表示トグルは引き続き対象外。
   function promptWeeklyTaskEdit(weekStart, item) {
     openTaskChoiceModal(item, {
-      showAddChild: false,
+      showAddChild: true,
       showComplete: true,
       completeLabel: "完了",
       showMemo: true,
@@ -9537,6 +9543,18 @@
           persistItemsForWeek(weekStart);
           renderCalendar();
         });
+      } else if (choice === "addChild") {
+        openNameModal("", PLAN_CHILD_LABELS[0]).then((name) => {
+          if (name === null || !name.trim()) return;
+          captureUndoSnapshot();
+          addPlanChildToTree(item, null, name.trim());
+          persistItemsForWeek(weekStart);
+          if (currentWeekStartKey() === weekStart) {
+            collapseSomedaySubtaskLayers();
+            activeThisWeekItem = item;
+          }
+          renderCalendar();
+        });
       } else if (choice === "complete") {
         completeThisWeekTask(weekStart, item);
       } else if (choice === "delete") {
@@ -9550,7 +9568,7 @@
     });
   }
 
-  // タスクページの今週中の樹形図で、子/孫/ひ孫チップ(ルート自身ではない)を
+  // 今週中の樹形図で、子/孫/ひ孫チップ(ルート自身ではない)を
   // タップした時。データ形(id/parentId/done)は予定の子タスクと同じ
   // (planChildrenOf/addPlanChildToTree/removePlanChildAndDescendantsは
   // どちらもそのまま使い回せる)ので、promptPlanChildEditOrAddChildと
