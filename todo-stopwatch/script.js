@@ -6476,6 +6476,14 @@
     ctx.lastMoveTime = now;
     ctx.lastScrollAxisSample = trayScroll(ctx);
   }
+  function flushTrayScroll(ctx) {
+    // A fast swipe can end before the animation frame runs (notably WebKit).
+    // Apply the final pending pointer position before discarding its context.
+    if (!ctx.scrollRafId) return;
+    cancelAnimationFrame(ctx.scrollRafId);
+    ctx.scrollRafId = null;
+    updateTrayScroll(ctx);
+  }
   function desiredTrayAxis(ctx) {
     return ctx.startAxis + ctx.lastPointerAxis - ctx.startPointerAxis + trayScroll(ctx) - ctx.startScrollAxis;
   }
@@ -9944,7 +9952,7 @@
     }
 
     if (ctx.phase === "scroll") {
-      const listEl = ctx.listEl;
+      flushTrayScroll(ctx);
       const velocity = ctx.scrollVelocity;
       trayDragCtx = null;
       // 横方向の揺れだけでscrollフェーズへ倒れた実質タップ(実際の移動量
@@ -10540,7 +10548,7 @@
     }
 
     if (ctx.phase === "scroll") {
-      const listEl = ctx.listEl;
+      flushTrayScroll(ctx);
       const velocity = ctx.scrollVelocity;
       somedayDragCtx = null;
       chipTrayMomentumCancel = startMomentumScroll(
