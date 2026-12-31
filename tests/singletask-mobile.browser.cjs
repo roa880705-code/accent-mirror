@@ -3807,6 +3807,7 @@ test('carryover midnight preserves trees, memo, timer history and future tasks; 
     assert(carried.every(t=>!t.planId&&!t.completed));
     assert.equal(carried.find(t=>t.label==='緑の予定').memo,'予定メモ');
     assert.equal(carried.find(t=>t.label==='緑の予定').taskTimerId,'carry-timer');
+    assert(saved.carriedPlanKeys.includes(JSON.stringify([daily,'green'])));
     assert.deepEqual(carried.find(t=>t.label==='緑の予定').children.map(c=>[c.label,c.memo]),[['残った子','子メモ']]);
     assert.equal(saved.items.find(t=>t.label==='翌日の既存タスク').priority,false);
     const history=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:history:v1')));
@@ -3839,6 +3840,86 @@ test('carryover midnight preserves trees, memo, timer history and future tasks; 
     assert.equal((await read()).items.filter(t=>t.label==='緑の予定').length,1);
     assert.deepEqual(errors,[]);
   } finally {await context.close();}
+});
+
+async function verifyHistoricalCarryoverRecovery(engine,width) {
+  const {page,context,errors}=await open(width,844,true,'light',[],engine);
+  try {
+    const {daily}=await todayInfo(page);
+    const past=await page.evaluate(()=>{const d=new Date();d.setDate(d.getDate()-6);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');});
+    const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    const item=(label,extra={})=>({label,priority:false,planId:null,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false,...extra});
+    const source={id:'old-green',label:'救済対象',plannerInk:'green',startMin:480,endMin:540,memo:'元のメモ',
+      children:[{id:'one',label:'未完了の子',parentId:null},{id:'two',label:'完了の子',parentId:null,done:true}]};
+    const other=[{id:'old-done',label:'完了済み予定',plannerInk:'green',startMin:540,endMin:600},
+      {id:'old-red',label:'赤の予定',plannerInk:'red',startMin:600,endMin:660},
+      {id:'old-linked',label:'移動済み予定',plannerInk:'green',startMin:660,endMin:720,taskTimerId:'linked-timer'}];
+    state.items=[item('移動先',{taskTimerId:'linked-timer'})];
+    await context.addInitScript(({state,past,source,other,completed})=>{
+      if(localStorage.getItem('legacy-carryover-fixture'))return;
+      localStorage.setItem('legacy-carryover-fixture','1');
+      const prefix='todoStopwatch:profile:v1:guest:todoStopwatch:';
+      localStorage.setItem(prefix+'v6',JSON.stringify(state));
+      localStorage.setItem(prefix+'plans:v1',JSON.stringify({[past]:[source,...other]}));
+      localStorage.setItem(prefix+'drafts:v1',JSON.stringify({[past]:[completed]}));
+    },{state,past,source,other,completed:item('完了済み予定',{planId:'old-done',completed:true})});
+    await page.reload();
+    await switchTab(page,'daily');
+    await page.locator('#calendarTodayBtn').tap();
+    const visibility=page.locator('#calendarTaskVisibilityBtn');
+    if((await visibility.textContent()).includes('OFF'))await visibility.tap();
+    for(let i=0;i<6;i++)await page.locator('#calendarPrevBtn').tap();
+    const read=()=>page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    const detail=page.locator('#calendarDetail');
+    const recover=detail.locator('.cal-plan-carryover-recover');
+    async function select(label) {
+      const block=page.locator('#calendarWeekGrid .cal-plan-block').filter({hasText:label});
+      await block.scrollIntoViewIfNeeded();
+      await block.tap();
+      await detail.waitFor();
+    }
+    // Merely browsing history does not restore anything.
+    assert.equal((await read()).items.filter(t=>t.priority).length,0);
+    await select('完了済み予定');
+    assert.equal(await recover.count(),0);
+    await select('赤の予定');
+    assert.equal(await recover.count(),0);
+    await select('移動済み予定');
+    assert.equal(await recover.textContent(),'同じタスクが登録済み');
+    assert.equal(await recover.isDisabled(),true);
+    await select('救済対象');
+    assert.equal(await recover.textContent(),'今日の繰越へ追加');
+    await recover.tap();
+    await page.locator('#nameModalCancel').tap();
+    assert.equal((await read()).items.filter(t=>t.priority).length,0);
+    await recover.tap();
+    await page.locator('#nameModalOk').tap();
+    await page.waitForFunction(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')).items.some(t=>t.label==='救済対象'&&t.priority));
+    assert.equal(await recover.textContent(),'繰越へ追加済み');
+    assert.equal(await recover.isDisabled(),true);
+    const recovered=(await read()).items.filter(t=>t.label==='救済対象');
+    assert.equal(recovered.length,1);
+    assert.equal(recovered[0].carryoverFrom,past);
+    assert.equal(recovered[0].memo,'元のメモ');
+    assert.deepEqual(recovered[0].children.map(c=>c.label),['未完了の子']);
+    assert.equal(recovered[0].planId,null);
+    assert.deepEqual(await page.evaluate(d=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1'))[d],past),[source,...other]);
+    await page.reload();
+    // Date navigation returns to the user's historical day on reload.
+    await page.locator('.tab-daily.active').waitFor();
+    await select('救済対象');
+    assert.equal(await recover.textContent(),'繰越へ追加済み');
+    assert.equal(await recover.isDisabled(),true);
+    await page.locator('#calendarTodayBtn').tap();
+    assert.equal((await read()).day,daily);
+    await page.locator('#calendarPriorityList').getByText('救済対象',{exact:true}).waitFor();
+    assert.equal(await page.locator('#calendarPriorityList').getByText('救済対象',{exact:true}).count(),1);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+test('historical carryover recovery is opt-in and once per source',async()=>verifyHistoricalCarryoverRecovery(browser,390));
+test('WebKit historical carryover recovery is opt-in and once per source',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();try{await verifyHistoricalCarryoverRecovery(engine,390);}finally{await engine.close();}
 });
 
 async function verifyManualPlanTimes(engine, width) {

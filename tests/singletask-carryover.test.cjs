@@ -5,9 +5,9 @@ const vm=require('node:vm');
 const path=require('node:path');
 const source=fs.readFileSync(path.join(__dirname,'../todo-stopwatch/script.js'),'utf8');
 function section(a,b){const x=source.indexOf(a),y=source.indexOf(b,x+a.length);assert(x>=0&&y>x);return source.slice(x,y);}
-function harness(state={items:[]},drafts={}){
+function harness(state={items:[]},drafts={},plans={},thisWeekTasks={},someday=[]){
   const counts={state:0,drafts:0};
-  const ctx=vm.createContext({state,drafts,saveState(){counts.state++},saveDrafts(){counts.drafts++},todayStr:()=>state.day});
+  const ctx=vm.createContext({state,drafts,plans,thisWeekTasks,someday,saveState(){counts.state++},saveDrafts(){counts.drafts++},todayStr:()=>state.day});
   vm.runInContext([
     section('  function freshItem(', '  function loadState('),
     section('  function taskTimerLink(', '  // The timer is kept'),
@@ -15,7 +15,7 @@ function harness(state={items:[]},drafts={}){
     section('  function planChildrenOf(', '  // 対象とその子孫'),
     section('  function migrateLegacyPriorityToToday(', '  function rolloverIfNeeded('),
     section('  const tasklistDateCategory =', '  function tasklistCategoryArray(')
-  ].join('\n')+'\nthis.migrate=migrateLegacyPriorityToToday;this.carry=carryoverTasksForDay;this.canMove=canMoveTasklistCategory;',ctx);
+  ].join('\n')+'\nthis.migrate=migrateLegacyPriorityToToday;this.carry=carryoverTasksForDay;this.recover=recoverHistoricalPlan;this.status=historicalPlanRecoveryStatus;this.canMove=canMoveTasklistCategory;',ctx);
   return {ctx,counts};
 }
 const plain=(value)=>JSON.parse(JSON.stringify(value));
@@ -68,4 +68,43 @@ test('carryover accepts only own reorder; permits moving out to today or weekly'
   assert.equal(ctx.canMove(task,carry,today),true);
   assert.equal(ctx.canMove(task,carry,weekly),true);
   assert.equal(ctx.canMove(task,carry,{kind:'scheduled'}),false);
+});
+
+test('historical recovery is explicit, preserves the original, excludes completed branches and cannot repeat after removal',()=>{
+  const state={day:'2026-12-31',items:[]};
+  const plan={id:'past',label:'過去のタスク',plannerInk:'green',memo:'記録',
+    children:[{id:'a',label:'子',parentId:null},{id:'b',label:'完了した子',done:true,parentId:null},
+      {id:'c',label:'完了枝の孫',parentId:'b'}]};
+  const {ctx}=harness(state);
+  const before=JSON.stringify(plan);
+  assert.equal(ctx.status('2026-12-25',plan),'ready');
+  assert.equal(state.items.length,0);
+  assert.equal(ctx.recover('2026-12-25',plan),true);
+  assert.equal(JSON.stringify(plan),before);
+  assert.deepEqual(plain(state.items[0]),{label:'過去のタスク',elapsedMs:0,running:false,startedAt:null,planId:null,
+    showOnMonthly:false,priority:true,completed:false,carryoverFrom:'2026-12-25',memo:'記録',children:[plan.children[0]]});
+  assert.equal(ctx.status('2026-12-25',plan),'handled');
+  assert.equal(ctx.recover('2026-12-25',plan),false);
+  state.items=[];
+  assert.equal(ctx.recover('2026-12-25',plan),false);
+  assert.equal(state.items.length,0);
+  // Same name, different identity: not assumed to be the same task.
+  assert.equal(ctx.status('2026-12-25',{...plan,id:'separate'}),'ready');
+  assert.equal(ctx.status('2026-12-31',plan),'unavailable');
+  assert.equal(ctx.status('2027-01-01',plan),'unavailable');
+  assert.equal(ctx.status('2026-12-25',{...plan,plannerInk:'red'}),'unavailable');
+  assert.equal(ctx.status('2026-12-25',{...plan,id:'completed'},{completed:true}),'unavailable');
+});
+test('known timer identity in other lists blocks legacy recovery; automatic rollover records the source once',()=>{
+  const state={day:'2026-12-31',items:[]};
+  const plan={id:'past',label:'過去のタスク',plannerInk:'green',taskTimerId:'timer1'};
+  const {ctx}=harness(state,{}, {},{'2026-12-28':[{label:'移動済み',taskTimerId:'timer1'}]});
+  assert.equal(ctx.status('2026-12-25',plan),'linked');
+  assert.equal(ctx.recover('2026-12-25',plan),false);
+  const another={id:'future-source',label:'翌日自動',plannerInk:'green'};
+  const first=ctx.carry('2026-12-30',[],[another]);
+  assert.equal(first.length,1);
+  assert.equal(ctx.carry('2026-12-30',[],[another]).length,0);
+  assert.equal(ctx.status('2026-12-30',another),'handled');
+  assert.equal(ctx.recover('2026-12-30',another),false);
 });

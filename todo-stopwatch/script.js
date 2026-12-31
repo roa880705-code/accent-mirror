@@ -122,6 +122,7 @@
           if (!Array.isArray(parsed.segments)) parsed.segments = [];
           if (!Array.isArray(parsed.completedTaskHistory)) parsed.completedTaskHistory = [];
           if (!Array.isArray(parsed.taskTimers)) parsed.taskTimers = [];
+          if (!Array.isArray(parsed.carriedPlanKeys)) parsed.carriedPlanKeys = [];
           // Items with no linked plan (old free-typed rows, or ones added via
           // the + button) are kept as-is; sortItemsByPlan() groups them after
           // all planned items whenever the list is sorted.
@@ -150,6 +151,7 @@
       segments: [],
       completedTaskHistory: [],
       taskTimers: [],
+      carriedPlanKeys: [],
     };
   }
 
@@ -1164,6 +1166,73 @@
     return result;
   }
 
+  // A source is recorded together with today's item in the same synced v6
+  // document. Keep the record when the item is moved, deleted or completed.
+  // Date + plan ID distinguishes two separate scheduled occurrences.
+  function carryoverPlanKey(date, plan) {
+    return JSON.stringify([date, plan.id]);
+  }
+
+  function planAlreadyCarried(date, plan) {
+    return (state.carriedPlanKeys || []).includes(carryoverPlanKey(date, plan));
+  }
+
+  function markPlanCarried(date, plan) {
+    if (!state.carriedPlanKeys) state.carriedPlanKeys = [];
+    if (!planAlreadyCarried(date, plan)) state.carriedPlanKeys.push(carryoverPlanKey(date, plan));
+  }
+
+  function makeCarryoverItem(date, item, plan) {
+    const next = {...item, planId: null, priority: true,
+      carryoverFrom: item.carryoverFrom || date,
+      elapsedMs: 0, running: false, startedAt: null};
+    if (plan?.memo !== undefined) next.memo = plan.memo;
+    if (plan?.somedayParentId !== undefined) next.somedayParentId = plan.somedayParentId;
+    const children = unfinishedCarryoverChildren(plan || item);
+    if (children.length) next.children = children;
+    else delete next.children;
+    delete next.wasPriorityBeforeCompleted;
+    return next;
+  }
+
+  // Historical plans from before carryover was introduced have no reliable
+  // transfer marker. Do not sweep them. Offer a deliberate per-plan recovery.
+  // Detect identical durable timer IDs elsewhere; names alone are ambiguous.
+  function historicalPlanRecoveryStatus(date, plan, item) {
+    if (date >= state.day || plannerInkForPlan(plan) !== "green" || item?.completed) return "unavailable";
+    if (planAlreadyCarried(date, plan)) return "handled";
+    const timerId = item?.taskTimerId || plan.taskTimerId;
+    if (timerId) {
+      const matches = task => task.taskTimerId === timerId || (task.children || []).some(c => c.taskTimerId === timerId);
+      if (state.items.some(matches) ||
+          Object.entries(drafts).some(([d, items]) => d >= state.day && items.some(matches)) ||
+          Object.entries(plans).some(([d, entries]) => d >= state.day && entries.some(matches)) ||
+          Object.values(thisWeekTasks).some(entries => entries.some(matches)) ||
+          someday.some(matches)) return "linked";
+    }
+    return "ready";
+  }
+
+  function historicalPlanPossibleDuplicate(date, plan) {
+    const matches = task => task.label === plan.label || (task.children || []).some(c => c.label === plan.label);
+    return state.items.some(matches) ||
+      (state.completedTaskHistory || []).some(entry => entry.date >= date && entry.label === plan.label) ||
+      Object.entries(drafts).some(([d, items]) => d >= state.day && items.some(matches)) ||
+      Object.entries(plans).some(([d, entries]) => d > date && entries.some(matches)) ||
+      Object.values(thisWeekTasks).some(entries => entries.some(matches)) ||
+      someday.some(matches);
+  }
+
+  function recoverHistoricalPlan(date, plan, item) {
+    if (historicalPlanRecoveryStatus(date, plan, item) !== "ready") return false;
+    // Do not copy recorded work time, completion state or monthly visibility.
+    const root = {...freshItem(plan.label), ...taskTimerLink(plan), ...taskTimerLink(item)};
+    if (item?.memo !== undefined) root.memo = item.memo;
+    state.items.push(makeCarryoverItem(date, root, plan));
+    markPlanCarried(date, plan);
+    return true;
+  }
+
   function carryoverTasksForDay(date, items, dayPlans) {
     const result = [];
     const linked = new Set(items.map(item => item.planId).filter(Boolean));
@@ -1171,17 +1240,9 @@
       .map(plan => ({...freshItem(plan.label), ...taskTimerLink(plan), planId: plan.id}))]) {
       if (item.completed) continue;
       const plan = item.planId && dayPlans.find(p => p.id === item.planId);
-      if (plan && plannerInkForPlan(plan) !== "green") continue;
-      const next = {...item, planId: null, priority: true,
-        carryoverFrom: item.carryoverFrom || date,
-        elapsedMs: 0, running: false, startedAt: null};
-      if (plan?.memo !== undefined) next.memo = plan.memo;
-      if (plan?.somedayParentId !== undefined) next.somedayParentId = plan.somedayParentId;
-      const children = unfinishedCarryoverChildren(plan || item);
-      if (children.length) next.children = children;
-      else delete next.children;
-      delete next.wasPriorityBeforeCompleted;
-      result.push(next);
+      if (plan && (plannerInkForPlan(plan) !== "green" || planAlreadyCarried(date, plan))) continue;
+      result.push(makeCarryoverItem(date, item, plan));
+      if (plan) markPlanCarried(date, plan);
     }
     // A red/blue/pencil appointment itself never rolls over. Its green
     // child tasks remain real unfinished tasks, with their own hierarchy.
@@ -3180,7 +3241,7 @@
 
   // --- 設定ページ: よくある質問 ---
   const FAQ_ITEMS = [
-    { q: "繰越・今日中・今週中・いつか・スケジュールは何が違いますか?", a: "「繰越」は日付をまたいだ未完了タスクの置き場です。時間付きの緑のタスクも時間指定を解除して繰り越します。「今日中」「今週中」「いつか」は期限ごとのタスクの置き場です。「週」「日」のタスク表示をONにすると、タスクを時間軸にドラッグして取り組む時間を決められます。" },
+    { q: "繰越・今日中・今週中・いつか・スケジュールは何が違いますか?", a: "「繰越」は日付をまたいだ未完了タスクの置き場です。時間付きの緑のタスクも時間指定を解除して繰り越します。以前の緑のタスクが取り残された場合は、過去の予定の詳細から「今日の繰越へ追加」を選べます。「今日中」「今週中」「いつか」は期限ごとのタスクの置き場です。「週」「日」のタスク表示をONにすると、タスクを時間軸にドラッグして取り組む時間を決められます。" },
     { q: "子タスクはどうやって追加しますか?", a: "いつか欄や予定詳細のタスクを長押しせずに軽くタップすると、変更・削除に加えて「子タスクを追加」の選択肢が出ます。子タスク・孫タスク・ひ孫タスクまで階層を持たせられます。" },
     { q: "タスクの並び順はどうやって変えますか?", a: "チップを長押しして保持してから、横方向にドラッグすると並べ替えられます。保持後は指が多少上下にぶれても並べ替えのまま続けられ、トレイの端まで持っていくと自動でスクロールして見えていなかった項目も並べ替え対象にできます。" },
     { q: "バッファ(移動時間)とは何ですか?どう設定しますか?", a: "予定の前後に確保しておきたい移動時間などの余白です。予定をタップして詳細を開くと「バッファ」欄があり、前後それぞれ何分か入力できます。不要になったら「クリア」で一括で外せます。" },
@@ -5106,9 +5167,50 @@
       });
     }
 
+    const recoveryStatus = historicalPlanRecoveryStatus(dateStr, plan, item);
+    let recoveryBtn = null;
+    if (recoveryStatus !== "unavailable") {
+      recoveryBtn = document.createElement("button");
+      recoveryBtn.type = "button";
+      recoveryBtn.className = "btn btn-modal-cancel cal-plan-carryover-recover";
+      recoveryBtn.disabled = recoveryStatus !== "ready";
+      recoveryBtn.textContent = recoveryStatus === "ready" ? "今日の繰越へ追加" :
+        recoveryStatus === "handled" ? "繰越へ追加済み" : "同じタスクが登録済み";
+      recoveryBtn.addEventListener("click", async () => {
+        const warning = historicalPlanPossibleDuplicate(dateStr, plan) ? " 同名のタスク・記録があります。" : "";
+        const confirmed = await openConfirmModal(
+          `${formatDateLabel(dateStr)}「${plan.label}」を今日の繰越へ追加しますか？ 元の予定は残ります。${warning} すでに完了・移動済みの場合はキャンセルしてください。`
+        );
+        if (!confirmed) return;
+        // Midnight, undo, or another edit can change the source while the
+        // confirmation is open. Re-resolve and validate it before copying.
+        if (rolloverIfNeeded()) {
+          dayPicker.value = viewingDate;
+          applyModeUI();
+          buildRows();
+          renderHistory();
+          render();
+        }
+        const currentPlan = plansForDate(dateStr).find(p => p.id === plan.id);
+        const currentItem = itemsArrayForDate(dateStr).find(it => it.planId === plan.id);
+        if (!currentPlan || historicalPlanRecoveryStatus(dateStr, currentPlan, currentItem) !== "ready") {
+          if (currentPlan) showPlanDetail(dateStr, currentPlan);
+          return;
+        }
+        captureUndoSnapshot();
+        if (!recoverHistoricalPlan(dateStr, currentPlan, currentItem)) return;
+        sortItemsByPlan(state.day);
+        saveState();
+        refreshTimerIfShowing(state.day);
+        renderCalendar();
+        showPlanDetail(dateStr, currentPlan);
+        vibrate(20);
+      });
+    }
+
     // ボタン類(マンスリーに表示/完了/削除)は左側にまとめて縦に並べる
     // (右側にメモ欄が広く表示されるため)。
-    actions.append(...(monthlyBtn ? [monthlyBtn] : []), ...(completeBtn ? [completeBtn] : []), delBtn);
+    actions.append(...(recoveryBtn ? [recoveryBtn] : []), ...(monthlyBtn ? [monthlyBtn] : []), ...(completeBtn ? [completeBtn] : []), delBtn);
 
     // 移動時間バッファ(前後)の設定 — 1行に収まるよう、数字は自由入力
     // ではなく10分刻みのプルダウンにし、欄の横幅も詰めている。
@@ -12620,6 +12722,7 @@
       scope: "schedule",
       items: JSON.parse(JSON.stringify(state.items)),
       completedTaskHistory: JSON.parse(JSON.stringify(state.completedTaskHistory)),
+      carriedPlanKeys: [...(state.carriedPlanKeys || [])],
       thisWeekTasks: JSON.parse(JSON.stringify(thisWeekTasks)),
       drafts: JSON.parse(JSON.stringify(drafts)),
       plans: JSON.parse(JSON.stringify(plans)),
@@ -12653,6 +12756,7 @@
     }
     state.items = snap.items;
     state.completedTaskHistory = snap.completedTaskHistory;
+    state.carriedPlanKeys = snap.carriedPlanKeys || [];
     thisWeekTasks = snap.thisWeekTasks;
     saveThisWeekTasks();
     drafts = snap.drafts;
