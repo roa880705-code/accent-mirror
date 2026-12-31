@@ -4505,7 +4505,7 @@ async function verifyMemoUndoAndTrayCounts(engine,width) {
     await short.evaluate(e=>{e.value='元の文漢字';e.dispatchEvent(new InputEvent('input',{data:'漢字',isComposing:true}));});
     await short.dispatchEvent('compositionend',{data:'漢字'});
     await shortUndo.tap();assert.equal(await short.inputValue(),'元の文');
-    const count=async id=>page.locator('#'+id+' .daily-tray-count-label').getAttribute('data-count');
+    const count=async id=>page.locator('#'+id+' .calendar-tray-count-label').getAttribute('data-count');
     const today='calendarUnscheduledRow', week='calendarThisWeekBox', someday='calendarUnplannedBox';
     assert.equal(await count(today),'0');assert.equal(await count(week),'0');assert.equal(await count(someday),'12');
     // The complete badge remains visible even when the chips scroll.
@@ -4513,7 +4513,7 @@ async function verifyMemoUndoAndTrayCounts(engine,width) {
     assert(await somedayList.evaluate(e=>e.scrollWidth>e.clientWidth));
     await somedayList.evaluate(e=>e.scrollLeft=e.scrollWidth);
     assert.equal(await count(someday),'12');
-    const badgeStyle=await page.locator('#'+someday+' .daily-tray-count-label').evaluate(e=>({
+    const badgeStyle=await page.locator('#'+someday+' .calendar-tray-count-label').evaluate(e=>({
       content:getComputedStyle(e,'::after').content,position:getComputedStyle(e,'::after').position,
       width:e.getBoundingClientRect().width
     }));
@@ -4538,7 +4538,7 @@ async function verifyMemoUndoAndTrayCounts(engine,width) {
     await page.locator('#dailyLayoutToggleBtn').tap();
     assert(await page.locator('#dailyMemoRow #briefingMemoUndoBtn').isVisible());
     assert(await page.locator('#dailyMemoRow #dailyMemoUndoBtn').isVisible());
-    assert.equal(await page.locator('#'+someday+' .daily-tray-count-label').evaluate(e=>getComputedStyle(e,'::after').content),'none');
+    assert.equal(await page.locator('#'+someday+' .calendar-tray-count-label').evaluate(e=>getComputedStyle(e,'::after').content),'none');
     await short.fill('別配置の文');await shortUndo.tap();assert.equal(await short.inputValue(),'元の文');
     await page.locator('#calendarMoreBtn').tap();await page.locator('#dailyLayoutToggleBtn').tap();
     assert.equal(await count(someday),'13');
@@ -4552,4 +4552,74 @@ async function verifyMemoUndoAndTrayCounts(engine,width) {
 test('memo undo and daily category counts isolate documents and count all roots across layouts',async()=>{await verifyMemoUndoAndTrayCounts(browser,320);});
 test('WebKit memo undo and daily category counts isolate documents and count all roots across layouts',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();try{await verifyMemoUndoAndTrayCounts(engine,390);}finally{await engine.close();}
+});
+
+async function verifyWeeklyCategoryCounts(engine,width,touch=true) {
+  const someday=[{id:'parent-count',label:'いつかの親',parentId:null},
+    {id:'child-count',label:'子タスク',parentId:'parent-count'},
+    ...Array.from({length:11},(_,i)=>({id:'count-'+i,label:'単独タスク '+i,parentId:null}))];
+  const {page,context,errors}=await open(width,844,touch,'light',someday,engine);
+  try {
+    const info=await todayInfo(page);
+    const addDays=(date,n)=>{const d=new Date(date+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);};
+    const monday=addDays(info.weekly,7), dates=Array.from({length:7},(_,i)=>addDays(monday,i));
+    const item=label=>({label,elapsedMs:0,running:false,startedAt:null,planId:null,priority:false,completed:false});
+    const child={id:'nested',label:'子',parentId:null};
+    const today=Object.fromEntries(dates.map((date,i)=>[date,Array.from({length:i===0?7:i===5?5:1},(_,j)=>item('当日中 '+i+'-'+j))]));
+    today[dates[0]][0].children=[child];
+    today[dates[0]].push({...item('完了済み'),completed:true});
+    await page.evaluate(({today,monday,child})=>{
+      window.AppDataStorage.setItem('todoStopwatch:drafts:v1',JSON.stringify(today));
+      window.AppDataStorage.setItem('todoStopwatch:thisWeekTasks:v1',JSON.stringify({[monday]:[
+        {label:'今週の親',children:[child]}, {label:'今週の単独'}, {label:'今週もう一つ'}]}));
+    },{today,monday,child});
+    await page.reload(); await switchTab(page,'weekly',touch);
+    const click=async selector=>touch?page.locator(selector).tap():page.locator(selector).click();
+    await click('#weeklyNextBtn');
+    if(await page.locator('#weeklyTaskVisibilityBtn').getAttribute('aria-pressed')!=='true')await click('#weeklyTaskVisibilityBtn');
+    const getBadge=id=>page.locator('#'+id+' .calendar-tray-count-label');
+    const getCounts=async()=>Promise.all(['weeklyUnscheduledRow','weeklyThisWeekBox','weeklyUnplannedBox'].map(async id=>getBadge(id).getAttribute('data-count')));
+    // 7+1+1+1+1+5+1=17 top-level visible unfinished day tasks; child and completed item excluded.
+    assert.deepEqual(await getCounts(),['17','3','12']);
+    const geom=()=>page.evaluate(()=>{
+      const rect=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width};};
+      const row=document.getElementById('weeklyUnscheduledRow'), label=row.querySelector('.calendar-tray-count-label'), gutter=row.querySelector('.cal-unsched-gutter-label');
+      const badge=getComputedStyle(label,'::after');
+      return {label:rect(label),gutter:rect(gutter),badgeWidth:parseFloat(badge.width),badgeContent:badge.content,
+        columns:[...row.querySelectorAll('.cal-unscheduled-day')].map(rect),
+        grid:[...document.querySelectorAll('#weeklyWeekGrid .calendar-day-col')].map(rect)};
+    });
+    const check=async expected=>{
+      const g=await geom();
+      assert.equal(g.badgeContent,'"'+expected+'"');
+      assert(g.label.left>=g.gutter.left-1&&g.label.right<=g.gutter.right+1&&g.badgeWidth<=g.gutter.width,JSON.stringify(g));
+      assert(g.columns.every((c,i)=>Math.abs(c.left-g.grid[i].left)<=1.5&&Math.abs(c.right-g.grid[i].right)<=1.5),JSON.stringify(g));
+    };
+    await check(17);
+    // Horizontal scroll does not change any root counts.
+    await page.locator('#weeklyUnscheduledRow .cal-unscheduled-day').first().evaluate(e=>e.scrollLeft=e.scrollWidth);
+    await page.locator('#weeklyUnplannedList').evaluate(e=>e.scrollLeft=e.scrollWidth);
+    assert.deepEqual(await getCounts(),['17','3','12']);
+    await click('#weeklyWeekendVisibilityBtn');assert.deepEqual(await getCounts(),['11','3','12']);await check(11);
+    await click('#weeklyWeekendVisibilityBtn');assert.deepEqual(await getCounts(),['17','3','12']);await check(17);
+    await click('#weeklyNextBtn');assert.deepEqual(await getCounts(),['0','0','12']);
+    await click('#weeklyPrevBtn');assert.deepEqual(await getCounts(),['17','3','12']);
+    const add=async (selector,label)=>{
+      await click(selector);await page.locator('#nameModalInput').fill(label);await click('#nameModalOk');await page.locator('#nameModal').waitFor({state:'hidden'});
+    };
+    await add('#weeklyThisWeekAddBtn','週の追加');assert.deepEqual(await getCounts(),['17','4','12']);
+    await add('#weeklySomedayAddBtn','いつか追加');assert.deepEqual(await getCounts(),['17','4','13']);
+    await click('#weeklyUnplannedList [data-someday-id="parent-count"]');await page.locator('#weeklySubtaskBox').waitFor();
+    assert.deepEqual(await getCounts(),['17','4','13']);
+    await click('#weeklySubtaskBox .drilldown-close-btn');
+    await click('#weeklyTaskVisibilityBtn');assert.equal(await page.locator('#weeklyUnscheduledRow').isVisible(),false);
+    await click('#weeklyTaskVisibilityBtn');assert.deepEqual(await getCounts(),['17','4','13']);
+    await page.reload();await page.locator('.tab-weekly.active').waitFor();
+    assert.deepEqual(await getCounts(),['17','4','13']);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+test('weekly category counts include all top-level tasks in shown days and keep weekly gutter aligned',async()=>{await verifyWeeklyCategoryCounts(browser,320);});
+test('WebKit weekly category counts include all top-level tasks in shown days and keep weekly gutter aligned',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();try{await verifyWeeklyCategoryCounts(engine,390);}finally{await engine.close();}
 });

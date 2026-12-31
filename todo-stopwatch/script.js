@@ -7225,13 +7225,13 @@
 
   // Count top-level tasks (including standalone leaves), not descendants.
   // The count remains accurate when the horizontal chip list is scrolled.
-  function updateDailyTrayCount(box, count) {
-    const title = box.querySelector(".calendar-unplanned-title");
+  function updateCalendarTrayCount(box, count) {
+    const title = box.querySelector(".calendar-unplanned-title, .cal-unsched-gutter-label");
     if (!title) return;
-    let label = title.querySelector(".daily-tray-count-label");
+    let label = title.querySelector(".calendar-tray-count-label");
     if (!label) {
       label = document.createElement("span");
-      label.className = "daily-tray-count-label";
+      label.className = "calendar-tray-count-label";
       label.textContent = title.textContent;
       title.replaceChildren(label);
     }
@@ -7240,7 +7240,8 @@
   }
 
   function renderSomedayList() {
-    updateDailyTrayCount(dailyUnplannedBoxEl, topLevelSomeday().length);
+    const rootCount = topLevelSomeday().length;
+    [dailyUnplannedBoxEl, weeklyUnplannedBoxEl].forEach(box => updateCalendarTrayCount(box, rootCount));
 
     // ウィークリー/デイリーだけ、全展開ツリー(.someday-tree)が欄本体
     // (.calendar-unplanned)の中に直接入っている(今週中と同じ配置)ため、
@@ -8180,7 +8181,7 @@
   function renderThisWeekTray() {
     const weekStart = currentWeekStartKey();
     const items = itemsArrayForWeek(weekStart);
-    updateDailyTrayCount(dailyThisWeekBoxEl, items.length);
+    [dailyThisWeekBoxEl, weeklyThisWeekBoxEl].forEach(box => updateCalendarTrayCount(box, items.length));
     // ドリルダウン中のアイテムが週の切り替え等で今の一覧に無くなったら
     // 状態を捨てる(いつかのstale activeSomedayId処理と同じ考え方)。
     if (activeThisWeekItem && (!items.includes(activeThisWeekItem) || !activeThisWeekItem.children?.length)) activeThisWeekItem = null;
@@ -11943,7 +11944,7 @@
       const list = document.createElement("div");
       list.className = "calendar-unplanned-list";
       const unscheduledForDay = dayUnscheduled[dateStr];
-      updateDailyTrayCount(calendarUnscheduledRow, unscheduledForDay.length);
+      updateCalendarTrayCount(calendarUnscheduledRow, unscheduledForDay.length);
       if (unscheduledForDay.length) {
         unscheduledForDay.forEach((item, idx) => {
           list.appendChild(createTodayTaskChip(item, dateStr, idx));
@@ -11971,6 +11972,9 @@
       unschedGutter.className = "cal-gutter-spacer cal-unsched-gutter-label";
       unschedGutter.textContent = "当日中";
       calendarUnscheduledRow.appendChild(unschedGutter);
+      // Count the actual visible date columns. Hiding weekends changes the
+      // displayed total without changing any stored tasks.
+      updateCalendarTrayCount(calendarUnscheduledRow, dayDates.reduce((sum, dateStr) => sum + dayUnscheduled[dateStr].length, 0));
       dayDates.forEach((dateStr) => {
         const col = document.createElement("div");
         col.className = "cal-unscheduled-day";

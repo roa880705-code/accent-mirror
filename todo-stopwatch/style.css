@@ -2555,14 +2555,14 @@ body {
   border-right: 1px solid var(--line);
 }
 
-/* Counts belong to the daily horizontal trays only. They take no space
-   away from the memo or side-panel layout. Match the child-count ink. */
-#calendarCalendarView:not(.daily-tasks-right) .daily-tray-count-label {
+/* Count badges in the horizontal daily and weekly trays share the
+   child-count ink. The daily side-panel layout keeps its existing labels. */
+:is(#calendarCalendarView:not(.daily-tasks-right), #weeklyCalendarView) .calendar-tray-count-label {
   display: inline-flex;
   align-items: center;
   gap: 1px;
 }
-#calendarCalendarView:not(.daily-tasks-right) .daily-tray-count-label::after {
+:is(#calendarCalendarView:not(.daily-tasks-right), #weeklyCalendarView) .calendar-tray-count-label::after {
   content: attr(data-count);
   position: relative;
   top: -5px;
@@ -2579,8 +2579,25 @@ body {
   text-align: center;
   pointer-events: none;
 }
-#calendarCalendarView:not(.daily-tasks-right) .daily-tray-count-label[data-count="0"]::after {
+:is(#calendarCalendarView:not(.daily-tasks-right), #weeklyCalendarView) .calendar-tray-count-label[data-count="0"]::after {
   opacity: .55;
+}
+
+/* The weekly "当日中" title occupies the fixed-width time gutter.
+   Place its badge above the text rather than widening the gutter and
+   misaligning the day columns, even for two- or three-digit counts. */
+#weeklyCalendarView #weeklyUnscheduledRow .calendar-tray-count-label {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding-top: 14px;
+  text-align: center;
+  white-space: nowrap;
+}
+#weeklyCalendarView #weeklyUnscheduledRow .calendar-tray-count-label::after {
+  position: absolute;
+  top: 0;
+  right: 1px;
 }
 
 .calendar-unplanned-list {
