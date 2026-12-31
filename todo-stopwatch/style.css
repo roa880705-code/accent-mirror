@@ -2057,6 +2057,32 @@ body {
   width: var(--cal-gutter);
   height: calc(var(--hour-h) * 24);
   position: relative;
+  /* A narrow sky-colour ribbon, independent of the workload/office-hours
+     marker at x=1px. Align its full-day gradient with actual clock time
+     rather than stretching it to the selected visible hours. */
+  background-image: linear-gradient(to bottom,
+    #485875 0%,
+    #8494AF 20.833333%,
+    #D29B8E 25%,
+    #DCBD9E 29.166667%,
+    #8EB7CD 37.5%,
+    #A8C8D8 41.666667%,
+    #DDC57D 50%,
+    #DBAB78 62.5%,
+    #C89587 70.833333%,
+    #AD859F 75%,
+    #7988A8 83.333333%,
+    #5A6C90 87.5%,
+    #485875 100%);
+  background-size: 4px calc(var(--hour-h) * 24);
+  background-position: 6px var(--calendar-time-offset, 0px);
+  background-repeat: no-repeat;
+}
+
+/* The classic label includes minutes, so leave its extra text a little more room. */
+:root:not([data-planner-timeline="paper"]) .calendar-hours {
+  background-size: 3px calc(var(--hour-h) * 24);
+  background-position-x: 5px;
 }
 
 .cal-hour-label {

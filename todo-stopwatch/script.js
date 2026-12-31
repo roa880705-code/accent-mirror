@@ -3144,6 +3144,7 @@
   // ものが上に来るよう配列の先頭に足す。ユーザー側で編集する仕組みでは
   // なく、開発側が更新を伝えるための一方向の掲示板。
   const ANNOUNCEMENTS = [
+    { date: "2026-12-31", text: "日・3日・週の時間軸に、朝の空色から日中・夕暮れ・夜へと移り変わる細い色帯を追加しました。表示時間帯を変えても時刻と色の対応は変わりません。" },
     { date: "2026-12-31", text: "3日画面を追加しました。今日から連続3日間をメモ欄なしで表示し、左右で1日ずつ移動できます。今週中の欄は表示初日を含む週のタスクです。" },
     { date: "2026-12-27", text: "タスクページでカテゴリーをまたいで長押し移動できるようにしました。移動先のすき間にタスクを落とすとその位置に入り、スケジュール内へのドロップはできません。" },
     { date: "2026-12-27", text: "タスクページの長押し並べ替えを滑らかにしました。指にタスクが追従し、上下端で自動スクロールします。同じ区分の中で並べ替えられます。" },
@@ -12179,6 +12180,9 @@
   function initCalendarHours(hoursEl) {
     hoursEl.innerHTML = "";
     hoursEl.style.height = `${dayMinToPx(calendarHourRange.endMin)}px`;
+    // Keep the sky-colour ribbon anchored to the same absolute clock as
+    // the plans and grid, including fractional-hour display start times.
+    hoursEl.style.setProperty("--calendar-time-offset", `${dayMinToPx(0)}px`);
     const firstHour = Math.ceil(calendarHourRange.startMin / 60);
     // 上限は排他的(例: 終了21:00なら21:00のラベル自体は出さない)— 従来の
     // 0:00〜24:00固定表示でも24:00のラベルは出していなかったのと揃える。
