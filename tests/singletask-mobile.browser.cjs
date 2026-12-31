@@ -4471,6 +4471,16 @@ async function verifyMemoUndoAndTrayCounts(engine,width) {
     const short=page.locator('#briefingMemoInput'), note=page.locator('#dailyNotesInput');
     const shortUndo=page.locator('#briefingMemoUndoBtn'), noteUndo=page.locator('#dailyMemoUndoBtn');
     const fixedShort=page.locator('#fixedBriefingMemoInput'), fixed=page.locator('#fixedMemoInput');
+    // Rename only displayed labels, retaining the original four inputs,
+    // storage keys and independent daily/fixed undo histories.
+    for(const [field,name] of [[short,'日次メモ'],[note,'メモ'],[fixedShort,'固定メモ（小）'],[fixed,'固定メモ']]){
+      assert.equal(await field.getAttribute('placeholder'),name);
+      assert.equal(await field.getAttribute('aria-label'),name);
+    }
+    assert.equal(await page.locator('#briefingMemoReverseBtn').getAttribute('title'),'固定メモ（小）に切り替え');
+    assert.equal(await page.locator('#dailyMemoReverseBtn').getAttribute('title'),'固定メモに切り替え');
+    assert.equal(await shortUndo.getAttribute('aria-label'),'日次メモの入力を戻す');
+    assert.equal(await noteUndo.getAttribute('aria-label'),'メモの入力を戻す');
     assert(await shortUndo.isDisabled()&&await noteUndo.isDisabled());
     await short.fill('短いメモ');await short.fill('');await note.fill('日次メモ');
     await shortUndo.tap();
@@ -4484,6 +4494,10 @@ async function verifyMemoUndoAndTrayCounts(engine,width) {
     await fixed.fill('固定メモ');await fixed.fill('');
     await noteUndo.tap();assert.equal(await fixed.inputValue(),'固定メモ');
     await page.locator('#briefingMemoReverseBtn').tap();
+    assert.equal(await page.locator('#briefingMemoReverseBtn').getAttribute('title'),'日次メモに切り替え');
+    assert.equal(await page.locator('#dailyMemoReverseBtn').getAttribute('title'),'メモに切り替え');
+    assert.equal(await shortUndo.getAttribute('aria-label'),'固定メモ（小）の入力を戻す');
+    assert.equal(await noteUndo.getAttribute('aria-label'),'固定メモの入力を戻す');
     await fixedShort.fill('固定短文');await fixedShort.fill('');
     await shortUndo.tap();assert.equal(await fixedShort.inputValue(),'固定短文');
     await page.locator('#dailyMemoReverseBtn').tap();

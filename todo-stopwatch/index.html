@@ -147,7 +147,7 @@
               <input type="checkbox" id="plannerTimelineToggle" checked>
               <span>時間軸を手帳風に表示する</span>
             </label>
-            <p class="settings-section-note">日・週の時間軸を無地の紙色、30分刻みの罫線、簡潔な時刻表示にします。日次メモは方眼に。OFFで従来の昼夜グラデーションに戻ります（端末ごとの設定）。</p>
+            <p class="settings-section-note">日・週の時間軸を無地の紙色、30分刻みの罫線、簡潔な時刻表示にします。OFFで従来の昼夜グラデーションに戻ります（端末ごとの設定）。固定メモは方眼表示です。</p>
             <label class="settings-toggle-row">
               <input type="checkbox" id="smartPlanTitlesToggle">
               <span>スマート予定名（実験・ウィークリー）</span>
@@ -434,21 +434,21 @@
               <div class="calendar-week-header" id="calendarWeekHeader"></div>
               <div id="dailyTaskStack" class="daily-task-stack" aria-label="今週中・いつかのタスク" hidden></div>
               <div class="briefing-memo-section">
-                <button type="button" class="memo-reverse-btn" id="briefingMemoReverseBtn" aria-pressed="false" aria-controls="briefingMemoPanel fixedBriefingMemoPanel" aria-label="固定の短いメモを表示" title="固定の短いメモに切り替え">
+                <button type="button" class="memo-reverse-btn" id="briefingMemoReverseBtn" aria-pressed="false" aria-controls="briefingMemoPanel fixedBriefingMemoPanel" aria-label="固定メモ（小）を表示" title="固定メモ（小）に切り替え">
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
                     <path d="M20 7a8 8 0 0 0-14-2L3 8m0-5v5h5M4 17a8 8 0 0 0 14 2l3-3m0 5v-5h-5"/>
                   </svg>
                 </button>
-                <button type="button" class="memo-undo-btn" id="briefingMemoUndoBtn" aria-label="短いメモの入力を戻す" title="短いメモの入力を戻す" disabled>
+                <button type="button" class="memo-undo-btn" id="briefingMemoUndoBtn" aria-label="日次メモの入力を戻す" title="日次メモの入力を戻す" disabled>
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
                     <path d="M9 14 3 8l6-6M3 8h11a7 7 0 0 1 0 14h-3"/>
                   </svg>
                 </button>
                 <div class="briefing-memo-frame" id="briefingMemoPanel">
-                  <textarea id="briefingMemoInput" class="briefing-memo-input" placeholder="短いメモ" aria-label="短いメモ" maxlength="200"></textarea>
+                  <textarea id="briefingMemoInput" class="briefing-memo-input" placeholder="日次メモ" aria-label="日次メモ" maxlength="200"></textarea>
                 </div>
                 <div class="briefing-memo-frame" id="fixedBriefingMemoPanel" hidden>
-                  <textarea id="fixedBriefingMemoInput" class="briefing-memo-input fixed-memo-input" placeholder="固定の短いメモ" aria-label="固定の短いメモ" maxlength="200"></textarea>
+                  <textarea id="fixedBriefingMemoInput" class="briefing-memo-input fixed-memo-input" placeholder="固定メモ（小）" aria-label="固定メモ（小）" maxlength="200"></textarea>
                 </div>
               </div>
               <div class="daily-memo-section">
@@ -457,13 +457,13 @@
                     <path d="M20 7a8 8 0 0 0-14-2L3 8m0-5v5h5M4 17a8 8 0 0 0 14 2l3-3m0 5v-5h-5"/>
                   </svg>
                 </button>
-                <button type="button" class="memo-undo-btn" id="dailyMemoUndoBtn" aria-label="日次メモの入力を戻す" title="日次メモの入力を戻す" disabled>
+                <button type="button" class="memo-undo-btn" id="dailyMemoUndoBtn" aria-label="メモの入力を戻す" title="メモの入力を戻す" disabled>
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
                     <path d="M9 14 3 8l6-6M3 8h11a7 7 0 0 1 0 14h-3"/>
                   </svg>
                 </button>
                 <div class="daily-notes-frame" id="dailyNotesPanel">
-                  <textarea id="dailyNotesInput" class="daily-notes-input" placeholder="日次メモ" aria-label="日次メモ"></textarea>
+                  <textarea id="dailyNotesInput" class="daily-notes-input" placeholder="メモ" aria-label="メモ"></textarea>
                 </div>
                 <div class="daily-notes-frame" id="fixedMemoPanel" hidden>
                   <textarea id="fixedMemoInput" class="daily-notes-input fixed-memo-input" placeholder="固定メモ" aria-label="固定メモ"></textarea>

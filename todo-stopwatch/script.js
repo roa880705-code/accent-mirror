@@ -1817,8 +1817,8 @@
     select(initial, false);
     button.addEventListener("click", () => select(!fixed));
   }
-  setupMemoReverse(briefingMemoReverseBtn, briefingMemoPanels, BRIEFING_MEMO_TAB_KEY, ["日次の短いメモ", "固定の短いメモ"]);
-  setupMemoReverse(dailyMemoReverseBtn, dailyMemoPanels, DAILY_MEMO_TAB_KEY, ["日次メモ", "固定メモ"]);
+  setupMemoReverse(briefingMemoReverseBtn, briefingMemoPanels, BRIEFING_MEMO_TAB_KEY, ["日次メモ", "固定メモ（小）"]);
+  setupMemoReverse(dailyMemoReverseBtn, dailyMemoPanels, DAILY_MEMO_TAB_KEY, ["メモ", "固定メモ"]);
 
   // Live memo reconciliation: update only these fields, never redraw the
   // calendar or replace an unfinished Japanese IME conversion.
@@ -3257,8 +3257,8 @@
     "plans:v1": "予定",
     "someday:v1": "いつか",
     "dayTitles:v1": "日付タイトル",
-    "briefingMemo:v1": "短いメモ（日次・固定）",
-    "dailyNotes:v1": "日次メモ・固定メモ",
+    "briefingMemo:v1": "日次メモ・固定メモ（小）",
+    "dailyNotes:v1": "メモ・固定メモ",
     "priorityTasks:v1": "最優先タスク(旧形式)",
     "timetable:v1": "時間割",
     "periodSettings:v1": "時限設定",
@@ -3904,7 +3904,7 @@
     page.appendChild(makePrintListSection("今日中", todayItems.map((it) => labelOf(it, "今日中タスク"))));
     page.appendChild(makePrintTreeSection("今週中", weekItems, (n) => n.children || []));
     page.appendChild(makePrintTreeSection("いつか", topLevelSomeday(), (n) => childrenOf(n.id)));
-    if (briefing) page.appendChild(makePrintTextSection("ブリーフィングメモ", briefing));
+    if (briefing) page.appendChild(makePrintTextSection("日次メモ", briefing));
     if (notes) page.appendChild(makePrintTextSection("メモ", notes));
 
     printArea.appendChild(page);
