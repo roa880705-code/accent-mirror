@@ -3982,3 +3982,122 @@ test('WebKit work hours reserve bands and live free-time totals in dark mode',{s
   const engine=await webkit.launch();
   try{await verifyWorkHours(engine,390,'dark');}finally{await engine.close();}
 });
+
+async function verifyDailyArrangement(engine, width) {
+  const tasks = [
+    {id:'side-root',label:'右側の親タスク',parentId:null,colorIdx:0},
+    {id:'side-child',label:'右側の子タスク',parentId:'side-root'},
+    ...Array.from({length:18},(_,i)=>({id:'side-'+i,label:'いつか '+String(i+1).padStart(2,'0'),parentId:null}))
+  ];
+  const {page,context,errors}=await open(width,844,true,'light',tasks,engine);
+  try {
+    await switchTab(page,'daily');
+    const toggle=page.locator('#calendarTaskVisibilityBtn');
+    const layout=page.locator('#dailyLayoutToggleBtn');
+    const stack=page.locator('#dailyTaskStack');
+    const memoRow=page.locator('#dailyMemoRow');
+    const short=page.locator('#briefingMemoInput');
+    const note=page.locator('#dailyNotesInput');
+    const weekBox=page.locator('#calendarThisWeekBox');
+    const somedayBox=page.locator('#calendarUnplannedBox');
+    const changeLayout=async()=>{
+      await page.locator('#calendarMoreBtn').tap();
+      await layout.tap();
+      await page.locator('#calendarMorePanel').waitFor({state:'hidden'});
+    };
+    assert.equal(await toggle.textContent(),'タスク OFF');
+    await short.fill('短いメモの保持');
+    await note.fill('日次メモの保持');
+    await note.blur();
+    const before=await page.evaluate(()=>window.AppDataStorage.getItem('todoStopwatch:someday:v1'));
+    await changeLayout();
+    assert.equal(await toggle.textContent(),'メモ ON');
+    assert.equal(await stack.isVisible(),true);
+    assert.equal(await memoRow.isVisible(),true);
+    assert.equal(await weekBox.isVisible(),true);
+    assert.equal(await somedayBox.isVisible(),true);
+    assert.equal(await page.locator('#dailyTaskStack > #calendarThisWeekBox').count(),1);
+    assert.equal(await page.locator('#dailyTaskStack > #calendarUnplannedBox').count(),1);
+    const boxes=await page.evaluate(()=>{
+      const r=id=>{const b=document.getElementById(id).getBoundingClientRect();return {left:b.left,right:b.right,top:b.top,bottom:b.bottom,height:b.height};};
+      return {time:r('calendarWeekBody'),stack:r('dailyTaskStack'),week:r('calendarThisWeekBox'),someday:r('calendarUnplannedBox'),memo:r('dailyMemoRow'),short:r('briefingMemoPanel'),note:r('dailyNotesPanel')};
+    });
+    assert(boxes.time.right<=boxes.stack.left+1,JSON.stringify(boxes));
+    assert(boxes.week.bottom<=boxes.someday.top+1,JSON.stringify(boxes));
+    assert(boxes.memo.top>=boxes.stack.bottom-1,JSON.stringify(boxes));
+    assert(boxes.short.right<=boxes.note.left+1 && Math.abs(boxes.short.top-boxes.note.top)<1,JSON.stringify(boxes));
+    assert.equal(await short.inputValue(),'短いメモの保持');
+    assert.equal(await note.inputValue(),'日次メモの保持');
+    const onHeight=await page.locator('#calendarWeekBody').evaluate(e=>e.clientHeight);
+    await toggle.tap();
+    assert.equal(await toggle.textContent(),'メモ OFF');
+    assert.equal(await memoRow.isVisible(),false);
+    assert.equal(await stack.isVisible(),true);
+    assert(await page.locator('#calendarWeekBody').evaluate(e=>e.clientHeight)>onHeight+70);
+    assert.equal(await page.evaluate(()=>window.AppDataStorage.getItem('todoStopwatch:someday:v1')),before);
+    await page.reload();
+    await page.locator('.tab-daily.active').waitFor();
+    assert.equal(await toggle.textContent(),'メモ OFF');
+    assert.equal(await stack.isVisible(),true);
+    await toggle.tap();
+    assert.equal(await short.inputValue(),'短いメモの保持');
+    assert.equal(await note.inputValue(),'日次メモの保持');
+    // Fixed memo switch is preserved as the actual original input.
+    await page.locator('#dailyMemoReverseBtn').tap();
+    await page.locator('#fixedMemoInput').fill('固定メモの保持');
+    await page.locator('#dailyMemoReverseBtn').tap();
+    assert.equal(await note.inputValue(),'日次メモの保持');
+    const root=page.locator('#calendarUnplannedList [data-someday-id="side-root"]');
+    await root.tap();
+    await page.locator('#calendarSubtaskBox').waitFor();
+    await page.locator('#calendarSubtaskBox .drilldown-close-btn').tap();
+    await page.locator('#calendarSubtaskBox').waitFor({state:'hidden'});
+    // Both groups can be browsed together by swiping directly on a chip.
+    const swipe=await page.locator('#calendarUnplannedList [data-someday-id="side-1"]').boundingBox();
+    await page.mouse.move(swipe.x+swipe.width/2,swipe.y+swipe.height/2);
+    await page.mouse.down();
+    await page.mouse.move(swipe.x+swipe.width/2,swipe.y+swipe.height/2-100,{steps:12});
+    await page.mouse.up();
+    await page.waitForFunction(()=>document.getElementById('dailyTaskStack').scrollTop>30);
+    // Stop momentum by tapping the top-level add control, then schedule a
+    // visible "this week" item by moving horizontally into the time grid.
+    await page.locator('#calendarThisWeekAddBtn').tap();
+    await page.locator('#nameModalInput').fill('右側から予定へ');
+    await page.locator('#nameModalOk').tap();
+    const task=page.locator('#calendarThisWeekList .cal-unplanned-chip').filter({hasText:'右側から予定へ'});
+    await task.waitFor();
+    await task.scrollIntoViewIfNeeded();
+    const r=await task.boundingBox();
+    const time=await page.locator('#calendarWeekBody').boundingBox();
+    const col=await page.locator('#calendarWeekGrid .calendar-day-col').boundingBox();
+    const x=col.x+col.width/2, y=time.y+Math.min(95,time.height/2);
+    await page.mouse.move(r.x+r.width/2,r.y+r.height/2);
+    await page.mouse.down();
+    await page.mouse.move(x,r.y+r.height/2,{steps:10});
+    await page.mouse.move(x,y,{steps:10});
+    await page.mouse.up();
+    await page.locator('#calendarWeekGrid .cal-plan-block').filter({hasText:'右側から予定へ'}).waitFor();
+    assert.equal(await task.count(),0);
+    // Week remains independent, and the previous daily task setting
+    // is restored when the original arrangement comes back.
+    await switchTab(page,'weekly');
+    assert.equal(await page.locator('#weeklyTaskVisibilityBtn').textContent(),'タスク OFF');
+    await switchTab(page,'daily');
+    await changeLayout();
+    assert.equal(await toggle.textContent(),'タスク OFF');
+    assert.equal(await stack.isVisible(),false);
+    assert.equal(await note.inputValue(),'日次メモの保持');
+    assert.equal(await page.locator('.daily-right-col #briefingMemoInput').count(),1);
+    await toggle.tap();
+    assert.equal(await somedayBox.isVisible(),true);
+    await changeLayout();
+    await toggle.tap();
+    await changeLayout();
+    assert.equal(await toggle.textContent(),'タスク ON');
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+test('daily arrangement swaps real memo and task nodes, scrolls and schedules from the right',async()=>{await verifyDailyArrangement(browser,320);});
+test('WebKit daily arrangement swaps real memo and task nodes, scrolls and schedules from the right',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch(); try{await verifyDailyArrangement(engine,390);}finally{await engine.close();}
+});
