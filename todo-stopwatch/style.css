@@ -4399,11 +4399,11 @@ body.account-gated #printArea {
     font-size: 1rem;
   }
 
-  /* Empty trays keep their add action and a usable drop area. Do not
-     collapse the weekly day columns: each is an actual drag destination. */
+  /* Empty trays keep their add action and a usable drop area. Retain the
+     same task-category tint regardless of count; the badge communicates
+     emptiness. Do not collapse weekly day columns (drag destinations). */
   .calendar-unplanned:not(.calendar-subtask-row):not(.grouped):has(> .calendar-unplanned-list:not([hidden]) > .calendar-unplanned-empty:only-child) {
     padding: 1px 2px;
-    background: var(--paper);
   }
   .calendar-unplanned:not(.calendar-subtask-row):not(.grouped):has(> .calendar-unplanned-list:not([hidden]) > .calendar-unplanned-empty:only-child) > .calendar-someday-add {
     height: 32px;
@@ -5948,7 +5948,7 @@ body.account-gated #printArea {
   gap: 6px;
   padding: 5px 2px 10px;
   border: 0;
-  background: transparent;
+  /* Inherit the task-category tint for top-level rows in this layout too. */
 }
 #calendarCalendarView.daily-tasks-right .daily-task-stack > .calendar-unplanned > .calendar-unplanned-title {
   grid-column: 1;

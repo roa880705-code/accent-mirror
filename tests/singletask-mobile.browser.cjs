@@ -4637,3 +4637,72 @@ test('weekly category counts include all top-level tasks in shown days and keep 
 test('WebKit weekly category counts include all top-level tasks in shown days and keep weekly gutter aligned',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();try{await verifyWeeklyCategoryCounts(engine,390);}finally{await engine.close();}
 });
+
+
+async function verifyTaskTrayBackgrounds(engine,width,scheme) {
+  const {page,context,errors}=await open(width,844,true,scheme,[],engine);
+  try {
+    const daily=['calendarUnscheduledRow','calendarThisWeekBox','calendarUnplannedBox'];
+    const weekly=['weeklyUnscheduledRow','weeklyThisWeekBox','weeklyUnplannedBox'];
+    const monthly=['monthlyUnplannedBox'];
+    const check=async(ids,counts)=>{
+      // Compare against the resolved theme token, waiting for the existing
+      // background transition. The colored category is independent of count.
+      await page.waitForFunction(ids=>{
+        const probe=document.createElement('span');
+        probe.style.backgroundColor='var(--live-soft)';
+        document.body.appendChild(probe);
+        const tint=getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return ids.every(id=>{
+          const el=document.getElementById(id);
+          return el.getBoundingClientRect().height>0 && getComputedStyle(el).backgroundColor===tint;
+        });
+      },ids);
+      if(counts)assert.deepEqual(await Promise.all(ids.map(id=>page.locator('#'+id+' .calendar-tray-count-label').getAttribute('data-count'))),counts);
+    };
+    const show=async(tab,prefix)=>{
+      await switchTab(page,tab);
+      if(prefix){
+        const toggle=page.locator('#'+prefix+'TaskVisibilityBtn');
+        if(await toggle.getAttribute('aria-pressed')!=='true')await toggle.tap();
+        if(tab==='weekly'){
+          const weekend=page.locator('#weeklyWeekendVisibilityBtn');
+          if(await weekend.getAttribute('aria-pressed')!=='true')await weekend.tap();
+        }
+      }
+    };
+    const layout=async()=>{
+      await page.locator('#calendarMoreBtn').tap();
+      await page.locator('#dailyLayoutToggleBtn').tap();
+      await page.locator('#calendarMorePanel').waitFor({state:'hidden'});
+    };
+    const add=async(selector,label)=>{
+      await page.locator(selector).tap();
+      await page.locator('#nameModalInput').fill(label);
+      await page.locator('#nameModalOk').tap();
+      await page.locator('#nameModal').waitFor({state:'hidden'});
+    };
+    await show('daily','calendar');await check(daily,['0','0','0']);
+    await layout();await check(daily,['0','0','0']);await layout();
+    await show('weekly','weekly');await check(weekly,['0','0','0']);
+    await show('monthly');await check(monthly);
+    await show('daily','calendar');
+    await add('#calendarUnscheduledRow .calendar-someday-add','今日中の背景確認');
+    await add('#calendarThisWeekAddBtn','今週中の背景確認');
+    await add('#calendarSomedayAddBtn','いつかの背景確認');
+    await check(daily,['1','1','1']);
+    await layout();await check(daily,['1','1','1']);await layout();
+    await show('weekly','weekly');await check(weekly,['1','1','1']);
+    await show('monthly');await check(monthly);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+test('task category backgrounds stay tinted for zero and nonzero counts across calendar layouts',async()=>{
+  await verifyTaskTrayBackgrounds(browser,320,'light');
+  await verifyTaskTrayBackgrounds(browser,390,'dark');
+});
+test('WebKit task category backgrounds stay tinted for zero and nonzero counts across calendar layouts',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();
+  try{await verifyTaskTrayBackgrounds(engine,390,'light');}finally{await engine.close();}
+});
