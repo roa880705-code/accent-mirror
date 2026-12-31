@@ -1293,8 +1293,11 @@ async function verifyWeeklyChildCreation(engine) {
     // Confirm the actual stored tree survives reload.
     await page.reload();
     await switchTab(page,'tasklist');
-    for(const label of [familyName,child.label,second.label,grand.label,great.label])await chip(page,label).waitFor();
     assert.deepEqual((await saved())[0].children,item.children);
+    // A descendant's child-count badge participates in its accessible
+    // name. Match the exact visible label, not that combined name.
+    const savedFamily=list(page).locator('.tasklist-family-block').filter({hasText:familyName});
+    for(const label of [familyName,child.label,second.label,grand.label,great.label])await savedFamily.getByText(label,{exact:true}).waitFor();
     // Drag the parent from the alternate daily tray into the time grid.
     await switchTab(page,'daily');
     await changeLayout();
