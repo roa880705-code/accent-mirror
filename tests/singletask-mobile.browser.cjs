@@ -4456,3 +4456,100 @@ test('side task panel connects only actual parents and children while scrolling'
 test('WebKit side task panel connects only actual parents and children while scrolling',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();try{await verifySidePanelConnectors(engine,390);}finally{await engine.close();}
 });
+
+async function verifyMemoUndoAndTrayCounts(engine,width) {
+  const tasks=[
+    {id:'parent',label:'いつかの親',parentId:null},
+    {id:'child',label:'子',parentId:'parent'},
+    ...Array.from({length:11},(_,i)=>({id:'solo-'+i,label:'単独のタスク '+i,parentId:null}))
+  ];
+  const {page,context,errors}=await open(width,844,true,'light',tasks,engine);
+  try {
+    await switchTab(page,'daily');
+    const toggle=page.locator('#calendarTaskVisibilityBtn');
+    if(await toggle.getAttribute('aria-pressed')!=='true') await toggle.tap();
+    const short=page.locator('#briefingMemoInput'), note=page.locator('#dailyNotesInput');
+    const shortUndo=page.locator('#briefingMemoUndoBtn'), noteUndo=page.locator('#dailyMemoUndoBtn');
+    const fixedShort=page.locator('#fixedBriefingMemoInput'), fixed=page.locator('#fixedMemoInput');
+    assert(await shortUndo.isDisabled()&&await noteUndo.isDisabled());
+    await short.fill('短いメモ');await short.fill('');await note.fill('日次メモ');
+    await shortUndo.tap();
+    assert.equal(await short.inputValue(),'短いメモ');
+    assert.equal(await note.inputValue(),'日次メモ');
+    await shortUndo.tap();
+    assert.equal(await short.inputValue(),'');assert(await shortUndo.isDisabled());
+    await note.fill('更新後');
+    await page.locator('#dailyMemoReverseBtn').tap();
+    assert(await noteUndo.isDisabled());
+    await fixed.fill('固定メモ');await fixed.fill('');
+    await noteUndo.tap();assert.equal(await fixed.inputValue(),'固定メモ');
+    await page.locator('#briefingMemoReverseBtn').tap();
+    await fixedShort.fill('固定短文');await fixedShort.fill('');
+    await shortUndo.tap();assert.equal(await fixedShort.inputValue(),'固定短文');
+    await page.locator('#dailyMemoReverseBtn').tap();
+    assert.equal(await note.inputValue(),'更新後');
+    await noteUndo.tap();assert.equal(await note.inputValue(),'日次メモ');
+    await page.locator('#calendarNextBtn').tap();
+    assert(await noteUndo.isDisabled());assert.equal(await note.inputValue(),'');
+    await note.fill('翌日');await page.locator('#calendarPrevBtn').tap();
+    await noteUndo.tap();assert.equal(await note.inputValue(),'');
+    await page.locator('#calendarNextBtn').tap();assert.equal(await note.inputValue(),'翌日');
+    await page.locator('#calendarPrevBtn').tap();
+    // Japanese composition restores the value before the whole conversion.
+    await page.locator('#briefingMemoReverseBtn').tap();
+    await short.fill('元の文');
+    await short.focus();
+    await short.dispatchEvent('compositionstart',{data:''});
+    await short.evaluate(e=>{e.value='元の文か';e.dispatchEvent(new InputEvent('input',{data:'か',isComposing:true}));});
+    assert(await shortUndo.isDisabled());
+    await short.evaluate(e=>{e.value='元の文漢字';e.dispatchEvent(new InputEvent('input',{data:'漢字',isComposing:true}));});
+    await short.dispatchEvent('compositionend',{data:'漢字'});
+    await shortUndo.tap();assert.equal(await short.inputValue(),'元の文');
+    const count=async id=>page.locator('#'+id+' .daily-tray-count-label').getAttribute('data-count');
+    const today='calendarUnscheduledRow', week='calendarThisWeekBox', someday='calendarUnplannedBox';
+    assert.equal(await count(today),'0');assert.equal(await count(week),'0');assert.equal(await count(someday),'12');
+    // The complete badge remains visible even when the chips scroll.
+    const somedayList=page.locator('#calendarUnplannedList');
+    assert(await somedayList.evaluate(e=>e.scrollWidth>e.clientWidth));
+    await somedayList.evaluate(e=>e.scrollLeft=e.scrollWidth);
+    assert.equal(await count(someday),'12');
+    const badgeStyle=await page.locator('#'+someday+' .daily-tray-count-label').evaluate(e=>({
+      content:getComputedStyle(e,'::after').content,position:getComputedStyle(e,'::after').position,
+      width:e.getBoundingClientRect().width
+    }));
+    assert.equal(badgeStyle.content,'"12"');assert(badgeStyle.width>20);
+    const create=async (selector,label)=>{
+      await page.locator(selector).tap();await page.locator('#nameModalInput').fill(label);await page.locator('#nameModalOk').tap();
+      await page.locator('#nameModal').waitFor({state:'hidden'});
+    };
+    await create('#calendarUnscheduledRow .calendar-someday-add','今日のタスク');
+    assert.equal(await count(today),'1');
+    await create('#calendarThisWeekAddBtn','今週のタスク');
+    assert.equal(await count(week),'1');
+    await create('#calendarSomedayAddBtn','単独の追加');
+    assert.equal(await count(someday),'13');
+    await page.locator('#calendarUnplannedList [data-someday-id="parent"]').tap();
+    await page.locator('#calendarSubtaskBox').waitFor();
+    assert.equal(await count(someday),'13');
+    await page.locator('#calendarSubtaskBox .drilldown-close-btn').tap();
+    // The right-side memo buttons move with both memo sections; counts are
+    // suppressed in the vertical task layout, per the requested scope.
+    await page.locator('#calendarMoreBtn').tap();
+    await page.locator('#dailyLayoutToggleBtn').tap();
+    assert(await page.locator('#dailyMemoRow #briefingMemoUndoBtn').isVisible());
+    assert(await page.locator('#dailyMemoRow #dailyMemoUndoBtn').isVisible());
+    assert.equal(await page.locator('#'+someday+' .daily-tray-count-label').evaluate(e=>getComputedStyle(e,'::after').content),'none');
+    await short.fill('別配置の文');await shortUndo.tap();assert.equal(await short.inputValue(),'元の文');
+    await page.locator('#calendarMoreBtn').tap();await page.locator('#dailyLayoutToggleBtn').tap();
+    assert.equal(await count(someday),'13');
+    await page.reload();await switchTab(page,'daily');
+    assert.equal(await short.inputValue(),'元の文');
+    assert(await shortUndo.isDisabled()&&await noteUndo.isDisabled());
+    assert.equal(await count(someday),'13');
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+test('memo undo and daily category counts isolate documents and count all roots across layouts',async()=>{await verifyMemoUndoAndTrayCounts(browser,320);});
+test('WebKit memo undo and daily category counts isolate documents and count all roots across layouts',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();try{await verifyMemoUndoAndTrayCounts(engine,390);}finally{await engine.close();}
+});

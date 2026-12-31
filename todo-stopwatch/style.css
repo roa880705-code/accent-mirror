@@ -2164,7 +2164,7 @@ body {
 :is(.briefing-memo-section, .daily-memo-section) {
   position: relative;
 }
-.memo-reverse-btn {
+:is(.memo-reverse-btn, .memo-undo-btn) {
   position: absolute;
   z-index: 1;
   top: 1px;
@@ -2183,7 +2183,10 @@ body {
   touch-action: manipulation;
 }
 .memo-reverse-btn[aria-pressed="true"] { color: var(--accent); }
-.memo-reverse-btn:focus-visible {
+.memo-undo-btn { top: 27px; }
+.memo-undo-btn:not(:disabled) { color: var(--accent); }
+.memo-undo-btn:disabled { opacity: .35; cursor: default; }
+:is(.memo-reverse-btn, .memo-undo-btn):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -2550,6 +2553,34 @@ body {
   align-items: center;
   padding-right: 8px;
   border-right: 1px solid var(--line);
+}
+
+/* Counts belong to the daily horizontal trays only. They take no space
+   away from the memo or side-panel layout. Match the child-count ink. */
+#calendarCalendarView:not(.daily-tasks-right) .daily-tray-count-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+#calendarCalendarView:not(.daily-tasks-right) .daily-tray-count-label::after {
+  content: attr(data-count);
+  position: relative;
+  top: -5px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 2px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: .55rem;
+  line-height: 14px;
+  font-weight: 700;
+  text-align: center;
+  pointer-events: none;
+}
+#calendarCalendarView:not(.daily-tasks-right) .daily-tray-count-label[data-count="0"]::after {
+  opacity: .55;
 }
 
 .calendar-unplanned-list {

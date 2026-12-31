@@ -1702,33 +1702,100 @@
     saveState();
   });
 
-  briefingMemoInput.addEventListener("input", () => {
-    const value = briefingMemoInput.value;
-    if (value) briefingMemos[weekAnchor] = value;
-    else delete briefingMemos[weekAnchor];
-    saveBriefingMemos();
-  });
-
-  fixedBriefingMemoInput.addEventListener("input", () => {
-    const value = fixedBriefingMemoInput.value;
-    if (value) briefingMemos[FIXED_MEMO_ENTRY] = value;
-    else delete briefingMemos[FIXED_MEMO_ENTRY];
-    saveBriefingMemos();
-  });
-
-  dailyNotesInput.addEventListener("input", () => {
-    const value = dailyNotesInput.value;
-    if (value) dailyNotes[weekAnchor] = value;
-    else delete dailyNotes[weekAnchor];
-    saveDailyNotes();
-  });
-
-  fixedMemoInput.addEventListener("input", () => {
-    const value = fixedMemoInput.value;
-    if (value) dailyNotes[FIXED_MEMO_ENTRY] = value;
-    else delete dailyNotes[FIXED_MEMO_ENTRY];
-    saveDailyNotes();
-  });
+  // Undo only the visible memo document, not calendar actions or another
+  // date/side. Keep history in memory so old edits cannot overwrite newer
+  // synced content after reload. The two fixed memos each have one entry.
+  const memoInputs = {
+    "briefingMemo:v1": [
+      { input: briefingMemoInput, entry: () => weekAnchor, getMap: () => briefingMemos, save: saveBriefingMemos },
+      { input: fixedBriefingMemoInput, entry: () => FIXED_MEMO_ENTRY, getMap: () => briefingMemos, save: saveBriefingMemos },
+    ],
+    "dailyNotes:v1": [
+      { input: dailyNotesInput, entry: () => weekAnchor, getMap: () => dailyNotes, save: saveDailyNotes },
+      { input: fixedMemoInput, entry: () => FIXED_MEMO_ENTRY, getMap: () => dailyNotes, save: saveDailyNotes },
+    ],
+  };
+  const composingMemos = new Set();
+  const memoUndoGroups = [
+    { button: document.getElementById("briefingMemoUndoBtn"), fields: memoInputs["briefingMemo:v1"] },
+    { button: document.getElementById("dailyMemoUndoBtn"), fields: memoInputs["dailyNotes:v1"] },
+  ];
+  const MEMO_UNDO_LIMIT = 20;
+  function memoUndoField(fields) {
+    return fields.find(({ input }) => !input.parentElement.hidden);
+  }
+  function refreshMemoUndoButtons() {
+    for (const { button, fields } of memoUndoGroups) {
+      const field = memoUndoField(fields);
+      button.disabled = !field || composingMemos.has(field.input) || !field.history?.size || !field.history.get(field.entry())?.length;
+      const label = (field?.input.getAttribute("aria-label") || "メモ") + "の入力を戻す";
+      button.title = label;
+      button.setAttribute("aria-label", label);
+    }
+  }
+  function persistMemoField(field) {
+    const value = field.input.value;
+    const map = field.getMap();
+    const entry = field.entry();
+    if (value) map[entry] = value;
+    else delete map[entry];
+    field.save();
+  }
+  for (const fields of Object.values(memoInputs)) {
+    for (const field of fields) {
+      field.history = new Map();
+      field.compositionRecorded = false;
+      const { input } = field;
+      input.addEventListener("input", () => {
+        const entry = field.entry();
+        const previous = field.getMap()[entry] || "";
+        if (input.value !== previous && (!composingMemos.has(input) || !field.compositionRecorded)) {
+          const stack = field.history.get(entry) || [];
+          stack.push(previous);
+          if (stack.length > MEMO_UNDO_LIMIT) stack.shift();
+          field.history.set(entry, stack);
+          // Bound the number of date-specific histories as well.
+          if (field.history.size > 60) field.history.delete(field.history.keys().next().value);
+          if (composingMemos.has(input)) field.compositionRecorded = true;
+        }
+        persistMemoField(field);
+        refreshMemoUndoButtons();
+      });
+      input.addEventListener("compositionstart", () => {
+        composingMemos.add(input);
+        field.compositionRecorded = false;
+        refreshMemoUndoButtons();
+      });
+      input.addEventListener("compositionend", () => {
+        // Save the committed conversion while it is still one undo step.
+        input.dispatchEvent(new Event("input"));
+        composingMemos.delete(input);
+        refreshMemoUndoButtons();
+      });
+      input.addEventListener("blur", () => {
+        composingMemos.delete(input);
+        refreshMemoUndoButtons();
+      });
+    }
+  }
+  for (const { button, fields } of memoUndoGroups) {
+    button.addEventListener("click", () => {
+      const field = memoUndoField(fields);
+      if (!field || composingMemos.has(field.input)) return;
+      const entry = field.entry();
+      const stack = field.history.get(entry);
+      if (!stack?.length) return;
+      // A keyboard/browser edit and sync patch must not be undone using a
+      // stale value from a different document.
+      if (field.input.value !== (field.getMap()[entry] || "")) {
+        field.history.delete(entry);
+      } else {
+        field.input.value = stack.pop();
+        persistMemoField(field);
+      }
+      refreshMemoUndoButtons();
+    });
+  }
 
   // Independent device preferences: switching dates or the other memo
   // never changes the selected side. Retain the existing preference keys.
@@ -1740,6 +1807,7 @@
       panels[1].hidden = !fixed;
       button.setAttribute("aria-pressed", String(fixed));
       button.title = modeNames[fixed ? 0 : 1] + "に切り替え";
+      refreshMemoUndoButtons();
       if (remember) {
         try { localStorage.setItem(preferenceKey, fixed ? "fixed" : "daily"); } catch {}
       }
@@ -1754,37 +1822,25 @@
 
   // Live memo reconciliation: update only these fields, never redraw the
   // calendar or replace an unfinished Japanese IME conversion.
-  const memoInputs = {
-    "briefingMemo:v1": [
-      { input: briefingMemoInput, entry: () => weekAnchor },
-      { input: fixedBriefingMemoInput, entry: () => FIXED_MEMO_ENTRY },
-    ],
-    "dailyNotes:v1": [
-      { input: dailyNotesInput, entry: () => weekAnchor },
-      { input: fixedMemoInput, entry: () => FIXED_MEMO_ENTRY },
-    ],
-  };
-  const composingMemos = new Set();
-  for (const fields of Object.values(memoInputs)) {
-    for (const { input } of fields) {
-      input.addEventListener("compositionstart", () => composingMemos.add(input));
-      input.addEventListener("compositionend", () => {
-        composingMemos.delete(input);
-        // Some browsers commit the final conversion before compositionend.
-        input.dispatchEvent(new Event("input"));
-      });
-      input.addEventListener("blur", () => composingMemos.delete(input));
-    }
-  }
   window.AppSync?.registerMemoView({
     visible: () => !!document.querySelector(".tab-daily.active"),
     composing: key => !!memoInputs[key]?.some(({ input }) => composingMemos.has(input)),
     apply(key, value, patchesForText) {
       // Replace the in-memory map too, so a later edit to another date
       // cannot accidentally overwrite newly received text.
+      const fields = memoInputs[key];
+      if (!fields) return;
+      // A remote change invalidates only the old undo history for the
+      // affected entry, including dates not currently on screen.
+      for (const field of fields) {
+        const previous = field.getMap();
+        for (const entry of field.history.keys()) {
+          if ((previous[entry] || "") !== (value[entry] || "")) field.history.delete(entry);
+        }
+      }
       if (key === "briefingMemo:v1") briefingMemos = value;
       else if (key === "dailyNotes:v1") dailyNotes = value;
-      else return;
+      refreshMemoUndoButtons();
       if (!document.querySelector(".tab-daily.active")) return;
       for (const { input, entry } of memoInputs[key]) {
         const next = value[entry()] || "";
@@ -7167,7 +7223,24 @@
     });
   }
 
+  // Count top-level tasks (including standalone leaves), not descendants.
+  // The count remains accurate when the horizontal chip list is scrolled.
+  function updateDailyTrayCount(box, count) {
+    const title = box.querySelector(".calendar-unplanned-title");
+    if (!title) return;
+    let label = title.querySelector(".daily-tray-count-label");
+    if (!label) {
+      label = document.createElement("span");
+      label.className = "daily-tray-count-label";
+      label.textContent = title.textContent;
+      title.replaceChildren(label);
+    }
+    label.dataset.count = String(count);
+    label.setAttribute("aria-label", label.textContent + " " + count + "件");
+  }
+
   function renderSomedayList() {
+    updateDailyTrayCount(dailyUnplannedBoxEl, topLevelSomeday().length);
 
     // ウィークリー/デイリーだけ、全展開ツリー(.someday-tree)が欄本体
     // (.calendar-unplanned)の中に直接入っている(今週中と同じ配置)ため、
@@ -8107,6 +8180,7 @@
   function renderThisWeekTray() {
     const weekStart = currentWeekStartKey();
     const items = itemsArrayForWeek(weekStart);
+    updateDailyTrayCount(dailyThisWeekBoxEl, items.length);
     // ドリルダウン中のアイテムが週の切り替え等で今の一覧に無くなったら
     // 状態を捨てる(いつかのstale activeSomedayId処理と同じ考え方)。
     if (activeThisWeekItem && (!items.includes(activeThisWeekItem) || !activeThisWeekItem.children?.length)) activeThisWeekItem = null;
@@ -11486,6 +11560,7 @@
       briefingMemoInput.setSelectionRange(0, 0);
       dailyNotesInput.scrollTop = 0;
       dailyNotesInput.setSelectionRange(0, 0);
+      refreshMemoUndoButtons();
       renderPriorityBox();
       calendarTimetableToggleBtn.classList.toggle("active", isTimetableVisibleForDate(weekAnchor));
       calendarTimetableToggleBtn.setAttribute("aria-pressed", String(isTimetableVisibleForDate(weekAnchor)));
@@ -11868,6 +11943,7 @@
       const list = document.createElement("div");
       list.className = "calendar-unplanned-list";
       const unscheduledForDay = dayUnscheduled[dateStr];
+      updateDailyTrayCount(calendarUnscheduledRow, unscheduledForDay.length);
       if (unscheduledForDay.length) {
         unscheduledForDay.forEach((item, idx) => {
           list.appendChild(createTodayTaskChip(item, dateStr, idx));
@@ -12511,8 +12587,7 @@
   // データをまるごと複製してページごとのスタックに積んでおき、そのページ
   // のタブを(既にアクティブな状態で)もう一度タップしたら1件popして
   // そのまま上書き復元する方式。ブリーフィングメモ/メモ欄の自由入力は
-  // テキストフィールド自体のブラウザ標準undoに任せ、この仕組みの対象外
-  // とする。
+  // 個々のメモ専用のundo履歴で扱い、この仕組みの対象外とする。
   //
   // スナップショットは対象を2系統に分けている(全部まとめて1つの巨大な
   // スナップショットにはしない): "schedule"(タイマー項目/下書き/予定/
