@@ -1224,6 +1224,103 @@ test('weekly task parents expand and collapse individually without global contro
   }finally{await context.close();}
 });
 
+async function verifyWeeklyChildCreation(engine) {
+  const {page,context,errors}=await open(390,844,true,'light',[],engine);
+  try {
+    const {daily,weekly}=await todayInfo(page);
+    const familyName='今週の新しい親';
+    const saved=()=>page.evaluate(week=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:thisWeekTasks:v1')||'{}')[week]||[],weekly);
+    const name=async label=>{
+      await page.locator('#nameModalInput').fill(label);
+      await page.locator('#nameModalOk').click();
+      await page.locator('#nameModal').waitFor({state:'hidden'});
+    };
+    const addChild=async(label,title)=>{
+      await modal(page).waitFor();
+      await page.locator('#somedayChoiceAddChildBtn').tap();
+      assert.equal(await page.locator('#nameModalTitle').textContent(),title);
+      await name(label);
+    };
+    const changeLayout=async()=>{
+      await page.locator('#calendarMoreBtn').tap();
+      await page.locator('#dailyLayoutToggleBtn').tap();
+      await page.locator('#calendarMorePanel').waitFor({state:'hidden'});
+    };
+    const root=prefix=>page.locator('#'+prefix+'ThisWeekList').getByText(familyName,{exact:true});
+    const drill=prefix=>page.locator('#'+prefix+'ThisWeekDrilldown');
+    const openFamily=async prefix=>{
+      if(!await drill(prefix).isVisible())await root(prefix).tap();
+      await drill(prefix).waitFor();
+    };
+    // Create the root and first child directly in the task page.
+    await list(page).getByRole('button',{name:'今週中のタスクを追加'}).tap();
+    await name(familyName);
+    await chip(page,familyName).tap();
+    await addChild('新しい子','子タスク名を入力');
+    await chip(page,'新しい子').waitFor();
+    // Add a second direct child and grandchild while using the alternate daily layout.
+    await switchTab(page,'daily');
+    await changeLayout();
+    await openFamily('calendar');
+    await root('calendar').tap();
+    await addChild('二番目の子','子タスク名を入力');
+    await drill('calendar').getByText('二番目の子',{exact:true}).waitFor();
+    await drill('calendar').getByText('新しい子',{exact:true}).tap();
+    await addChild('新しい孫','孫タスク名を入力');
+    await drill('calendar').getByText('新しい孫',{exact:true}).waitFor();
+    // Original daily layout: add a great-grandchild from the open tree.
+    await changeLayout();
+    if((await page.locator('#calendarTaskVisibilityBtn').textContent())==='タスク OFF')await page.locator('#calendarTaskVisibilityBtn').tap();
+    await openFamily('calendar');
+    await drill('calendar').getByText('新しい孫',{exact:true}).tap();
+    await addChild('新しいひ孫','ひ孫タスク名を入力');
+    await drill('calendar').getByText('新しいひ孫',{exact:true}).waitFor();
+    // Weekly view: edit the deepest node, but do not allow a fourth level.
+    await switchTab(page,'weekly');
+    if((await page.locator('#weeklyTaskVisibilityBtn').textContent())==='タスク OFF')await page.locator('#weeklyTaskVisibilityBtn').tap();
+    await openFamily('weekly');
+    await drill('weekly').getByText('新しいひ孫',{exact:true}).tap();
+    await modal(page).waitFor();
+    assert.equal(await page.locator('#somedayChoiceAddChildBtn').isVisible(),false);
+    await page.locator('#somedayChoiceEditBtn').tap();
+    await name('変更したひ孫');
+    await drill('weekly').getByText('変更したひ孫',{exact:true}).waitFor();
+    const [item]=await saved();
+    const [child,second,grand,great]=item.children;
+    assert.deepEqual(item.children.map(c=>c.label),['新しい子','二番目の子','新しい孫','変更したひ孫']);
+    assert.deepEqual(item.children.map(c=>c.parentId),[null,null,child.id,grand.id]);
+    assert.equal(new Set(item.children.map(c=>c.id)).size,4);
+    // Confirm the actual stored tree survives reload.
+    await page.reload();
+    await switchTab(page,'tasklist');
+    for(const label of [familyName,child.label,second.label,grand.label,great.label])await chip(page,label).waitFor();
+    assert.deepEqual((await saved())[0].children,item.children);
+    // Drag the parent from the alternate daily tray into the time grid.
+    await switchTab(page,'daily');
+    await changeLayout();
+    const task=root('calendar');
+    await task.scrollIntoViewIfNeeded();
+    const r=await task.boundingBox();
+    const time=await page.locator('#calendarWeekBody').boundingBox();
+    const col=await page.locator('#calendarWeekGrid .calendar-day-col').boundingBox();
+    const x=col.x+col.width/2, y=time.y+Math.min(95,time.height/2);
+    await page.mouse.move(r.x+r.width/2,r.y+r.height/2);
+    await page.mouse.down();
+    await page.mouse.move(x,r.y+r.height/2,{steps:10});
+    await page.mouse.move(x,y,{steps:10});
+    await page.mouse.up();
+    await page.locator('#calendarWeekGrid .cal-plan-block').filter({hasText:familyName}).waitFor();
+    const plans=await page.evaluate(date=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1'))[date],daily);
+    assert.deepEqual(plans.find(p=>p.label===familyName).children,item.children);
+    assert.equal((await saved()).length,0);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+test('weekly task parents: weekly child creation works on task, daily arrangements and weekly pages and moves the tree to a plan',async()=>{await verifyWeeklyChildCreation(browser);});
+test('WebKit weekly task parents: weekly child creation works across pages and moves the tree to a plan',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();try{await verifyWeeklyChildCreation(engine);}finally{await engine.close();}
+});
+
 test('paper ink can be reverted without modifying any task or plan data',async()=>{
   for(const scheme of ['light','dark']){
     const {page,context,errors}=await open(390,740,true,scheme);
