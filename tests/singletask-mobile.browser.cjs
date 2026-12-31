@@ -1066,14 +1066,14 @@ async function verifyTaskTrayPlacementReadout(engine){
     const addDays=(date,n)=>{const d=new Date(date+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);};
     const monday=addDays(today.weekly,7),tuesday=addDays(monday,1);
     const item=label=>({label,elapsedMs:0,running:false,startedAt:null,planId:null,showOnMonthly:false,priority:false,completed:false});
-    await page.evaluate(({monday,weekTask,dayTask})=>{
+    await page.evaluate(({monday,weekTask,dayTask,today})=>{
       window.AppDataStorage.setItem('todoStopwatch:thisWeekTasks:v1',JSON.stringify({[monday]:[weekTask]}));
       window.AppDataStorage.setItem('todoStopwatch:drafts:v1',JSON.stringify({[monday]:[dayTask]}));
-      const state=JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6'));
+      const state=JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')) || {day:today,items:[],sidework:{...dayTask,label:'割込'},interrupt:{...dayTask,label:'割込対応'},chore:{...dayTask,label:'予定外'},segments:[],completedTaskHistory:[],taskTimers:[]};
       state.items.push({...dayTask,label:'日繰越',priority:true,carryoverFrom:state.day});
       window.AppDataStorage.setItem('todoStopwatch:v6',JSON.stringify(state));
       localStorage.setItem('todoStopwatch:weeklyWeekendVisible:v1','0');
-    },{monday,weekTask:{label:'週今週中'},dayTask:item('週当日中')});
+    },{monday,weekTask:{label:'週今週中'},dayTask:item('週当日中'),today:today.daily});
     await page.reload();
     const add=async(selector,label)=>{
       await page.locator(selector).tap();
@@ -4052,8 +4052,21 @@ async function verifyDailyArrangement(engine, width) {
     await page.locator('#calendarSubtaskBox').waitFor();
     await page.locator('#calendarSubtaskBox .drilldown-close-btn').tap();
     await page.locator('#calendarSubtaskBox').waitFor({state:'hidden'});
+    // Long press and vertical drag reorders within the same category.
+    const first=page.locator('#calendarUnplannedList [data-someday-id="side-0"]');
+    const second=page.locator('#calendarUnplannedList [data-someday-id="side-1"]');
+    await first.scrollIntoViewIfNeeded();
+    const a=await first.boundingBox(), b=await second.boundingBox();
+    await page.mouse.move(a.x+a.width/2,a.y+a.height/2);
+    await page.mouse.down();
+    await page.waitForFunction(()=>document.querySelector('#calendarUnplannedList [data-someday-id="side-0"]').classList.contains('armed'));
+    await page.mouse.move(b.x+b.width/2,b.y+b.height/2,{steps:10});
+    await page.mouse.up();
+    const reordered=await page.locator('#calendarUnplannedList [data-someday-id]').evaluateAll(nodes=>nodes.map(n=>n.dataset.somedayId));
+    assert(reordered.indexOf('side-1')<reordered.indexOf('side-0'),JSON.stringify(reordered));
     // Both groups can be browsed together by swiping directly on a chip.
-    const swipe=await page.locator('#calendarUnplannedList [data-someday-id="side-1"]').boundingBox();
+    await second.scrollIntoViewIfNeeded();
+    const swipe=await second.boundingBox();
     await page.mouse.move(swipe.x+swipe.width/2,swipe.y+swipe.height/2);
     await page.mouse.down();
     await page.mouse.move(swipe.x+swipe.width/2,swipe.y+swipe.height/2-100,{steps:12});
