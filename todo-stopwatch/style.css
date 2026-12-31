@@ -5880,6 +5880,7 @@ body.account-gated #printArea {
    Nothing here affects the weekly, monthly or original daily layout. */
 .daily-task-stack[hidden], .daily-memo-row[hidden] { display: none !important; }
 #calendarCalendarView.daily-tasks-right .daily-task-stack:not([hidden]) {
+  position: relative;
   flex: 1 1 0;
   min-height: 0;
   min-width: 0;
@@ -5958,15 +5959,39 @@ body.account-gated #printArea {
 #calendarCalendarView.daily-tasks-right .daily-task-stack .cal-thisweek-drilldown:not([hidden]) {
   margin: 0 0 8px 7px;
   padding: 4px 2px 4px 6px;
-  border-left: 2px solid var(--line);
+  border-left: 2px solid transparent;
+  border-top-color: transparent;
   background: transparent;
 }
 #calendarCalendarView.daily-tasks-right .daily-task-stack .cal-thisweek-drilldown:not([hidden]) {
   flex-direction: column;
   align-items: stretch;
 }
+/* Only the side-specific connectors are visible in this layout. The host
+   belongs to the open drilldown, so closing/hiding it hides the lines too. */
+.daily-side-tree-lines { display: none; }
 #calendarCalendarView.daily-tasks-right .daily-task-stack .someday-branch,
 #calendarCalendarView.daily-tasks-right .daily-task-stack .someday-branch-line { display: none !important; }
+#calendarCalendarView.daily-tasks-right .daily-task-stack .daily-side-tree-lines {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+#calendarCalendarView.daily-tasks-right .daily-task-stack .daily-side-tree-lines .someday-branch-line {
+  display: block !important;
+}
+#calendarCalendarView.daily-tasks-right .daily-task-stack .calendar-unplanned-list > .cal-unplanned-chip:not(.reordering) {
+  z-index: 2;
+}
+/* Don't draw a static line to a chip while it is being dragged. */
+#calendarCalendarView.daily-tasks-right .daily-task-stack:has(.cal-unplanned-chip:is(.reordering,.dragging)) .daily-side-tree-lines {
+  visibility: hidden;
+}
 #calendarCalendarView.daily-tasks-right .daily-task-stack .calendar-unplanned.drop-target,
 #calendarCalendarView.daily-tasks-right .daily-task-stack .calendar-unplanned-list.drop-target { background: var(--accent-soft) !important; }
 #calendarCalendarView.daily-tasks-right .daily-memo-row:not([hidden]) {

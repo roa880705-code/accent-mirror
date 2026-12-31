@@ -2378,6 +2378,7 @@
       updateWeeklyCalScrollbar();
       refitPlans();
       repositionSomedayConnectors();
+      repositionThisWeekDrilldowns();
     });
   }
   for (const [key, prefix] of [["weekly", "weekly"], ["daily", "calendar"]]) {
@@ -6654,6 +6655,7 @@
     line.style.width = `${Math.max(0, w)}px`;
     line.style.height = `${Math.max(0, h)}px`;
     containerEl.appendChild(line);
+    return line;
   }
 
   const SOMEDAY_BRANCH_LINE_W = 2;
@@ -6702,12 +6704,69 @@
     containerEl.hidden = false;
   }
 
+  // Side-panel tree geometry. The root needs its own outside lane: other
+  // top-level tasks can be listed between the root and its expansion.
+  // Nested parents lead out of their bottom edge into the next indent lane.
+  function sideTaskBranchSegments(parent, children, isRoot) {
+    if (!children.length) return [];
+    const firstChildLeft = Math.min(...children.map(c => c.left));
+    const spineX = isRoot ? parent.left - 5 :
+      firstChildLeft - Math.min(5, Math.max(2, (firstChildLeft - parent.left) / 2));
+    const startY = isRoot ? (parent.top + parent.bottom) / 2 : parent.bottom;
+    const endY = Math.max(...children.map(c => (c.top + c.bottom) / 2));
+    const half = SOMEDAY_BRANCH_LINE_W / 2;
+    const result = [{
+      kind: "spine", x: spineX - half, y: startY,
+      width: SOMEDAY_BRANCH_LINE_W, height: Math.max(0, endY - startY + half),
+    }];
+    if (isRoot) {
+      result.push({kind: "parent", x: spineX - half, y: startY - half,
+        width: parent.left - spineX + half, height: SOMEDAY_BRANCH_LINE_W});
+    }
+    children.forEach(c => {
+      result.push({kind: "child", childId: c.id, x: spineX - half, y: (c.top + c.bottom) / 2 - half,
+        width: Math.max(0, c.left - spineX + half), height: SOMEDAY_BRANCH_LINE_W});
+    });
+    return result;
+  }
+
+  // A zero-size, non-interactive overlay is positioned in the scroll
+  // content of the side stack, not the viewport. It scrolls with all chips
+  // automatically, including when the root itself is above the viewport.
+  function drawSideTaskTreeLines(drilldown, rootList, grid, pairs, attr) {
+    if (!rootList.getBoundingClientRect().width || !grid.getBoundingClientRect().width) return;
+    const host = document.createElement("div");
+    host.className = "daily-side-tree-lines";
+    host.setAttribute("aria-hidden", "true");
+    drilldown.appendChild(host);
+    const origin = host.getBoundingClientRect();
+    pairs.forEach(({ parentId, children }) => {
+      const rootChip = rootList.querySelector(`[${attr}="${parentId}"]`);
+      const parentChip = rootChip || grid.querySelector(`[${attr}="${parentId}"]`);
+      if (!parentChip || !parentChip.getBoundingClientRect().width) return;
+      const childRects = children.map(child => {
+        const el = grid.querySelector(`[${attr}="${child.id}"]`);
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return r.width ? {id: child.id, left: r.left, top: r.top, bottom: r.bottom} : null;
+      }).filter(Boolean);
+      const segments = sideTaskBranchSegments(parentChip.getBoundingClientRect(), childRects, !!rootChip);
+      segments.forEach(segment => {
+        const line = addSomedayBranchLine(host, segment.x - origin.left, segment.y - origin.top, segment.width, segment.height);
+        line.dataset.branchParent = parentId;
+        line.dataset.branchSegment = segment.kind;
+        if (segment.childId) line.dataset.branchChild = segment.childId;
+      });
+    });
+  }
+
   // Redraws every currently-visible parent-to-children branch. Cheap enough
   // (a handful of getBoundingClientRect calls) to run on every someday
   // render, plus on scroll/resize since a chip's on-screen position shifts
   // independently of any data change.
   function repositionSomedayConnectors() {
     somedayConnectorEls.forEach(row => row.forEach(el => { el.innerHTML = ""; el.hidden = true; }));
+    somedayLevelEls[1].boxes.forEach(box => box.querySelectorAll(".daily-side-tree-lines").forEach(el => el.remove()));
     const root = someday.find(t => t.id === activeSomedayIds[0]);
     if (!root || !isParentTask(root.id)) return;
     const pairs = [];
@@ -6721,7 +6780,10 @@
       const grid = list.querySelector(".cal-thisweek-children-grid");
       if (!grid || somedayLevelEls[1].boxes[i].hidden || !grid.getBoundingClientRect().width) return;
       grid.querySelectorAll(".someday-branch-line").forEach(el => el.remove());
-      if (list.closest(".daily-task-stack")) return;
+      if (list.closest(".daily-task-stack")) {
+        drawSideTaskTreeLines(somedayLevelEls[1].boxes[i], somedayLevelEls[0].lists[i], grid, pairs, "data-someday-id");
+        return;
+      }
       const rootEl = somedayConnectorRoots[i], connector = somedayConnectorEls[0][i];
       drawThisWeekConnectorLines(grid, grid, grid, pairs.filter(p => p.parentId !== root.id), null, "data-someday-id");
       connector.hidden = false;
@@ -8078,7 +8140,10 @@
     // ドリルダウン欄(いつかの子タスク欄と同じ位置づけ): 全展開中でなく、
     // かつ1件アクティブな時だけ表示する。
     const showDrilldown = !thisWeekExpandAll && !!activeThisWeekItem;
-    [weeklyThisWeekDrilldownEl, dailyThisWeekDrilldownEl].forEach((box) => (box.hidden = !showDrilldown));
+    [weeklyThisWeekDrilldownEl, dailyThisWeekDrilldownEl].forEach(box => {
+      box.hidden = !showDrilldown;
+      box.querySelectorAll(".daily-side-tree-lines").forEach(el => el.remove());
+    });
     if (!showDrilldown) return;
     [weeklyThisWeekDrilldownListEl, dailyThisWeekDrilldownListEl].forEach((listEl) => {
       listEl.innerHTML = "";
@@ -8099,9 +8164,11 @@
       const grid = childList.querySelector(".cal-thisweek-children-grid");
       if (!grid) return;
       drilldown.querySelectorAll(".someday-branch-line").forEach(el => el.remove());
-      // The narrow alternative daily layout uses the existing vertical
-      // task list, now depth-first with indentation to distinguish branches.
-      if (drilldown.closest(".daily-tasks-right")) return;
+      drilldown.querySelectorAll(".daily-side-tree-lines").forEach(el => el.remove());
+      if (drilldown.closest(".daily-task-stack")) {
+        drawSideTaskTreeLines(drilldown, rootList, grid, pairs, "data-thisweek-node-id");
+        return;
+      }
       const rootEl = drilldown.closest(".calendar, .page");
       if (!rootEl) return;
       drawThisWeekConnectorLines(grid, grid, grid, pairs.filter(p => p.parentId !== THISWEEK_ROOT_NODE_ID));
@@ -13260,8 +13327,9 @@
       updateWeeklyCalScrollbar();
       updateTasklistScrollbar();
       repositionSomedayConnectors();
+      repositionThisWeekDrilldowns();
     });
-    [document.getElementById("monthlyWeeksScroll"), dailyWeekBodyEl, weeklyWeekBodyEl, tasklistScrollArea].forEach(el => layoutObserver.observe(el));
+    [document.getElementById("monthlyWeeksScroll"), dailyWeekBodyEl, weeklyWeekBodyEl, tasklistScrollArea, dailyTaskStack].forEach(el => layoutObserver.observe(el));
   }
 
   setInterval(() => {

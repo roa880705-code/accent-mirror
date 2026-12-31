@@ -129,3 +129,26 @@ test('each weekly task subtree reserves disjoint leaf-column intervals',()=>{
   assert.deepEqual(grid.children.map(el=>el.textContent),['leaf','a','a1','a2','a21','a22','b','b1','b2','b21']);
   assert.equal(JSON.stringify(children),before);
 });
+
+test('vertical branch geometry uses an outside root lane and separate nested lanes',()=>{
+  const sandbox={SOMEDAY_BRANCH_LINE_W:2};
+  vm.runInNewContext(section('  function sideTaskBranchSegments(', '  // A zero-size,'),sandbox);
+  const box=(id,left,top,bottom)=>({id,left,top,bottom});
+  const root=box('root',10,10,44), other=box('other',10,51,85);
+  const a=box('a',24,100,134), b=box('b',24,250,284);
+  const aa=box('aa',33,141,175), ab=box('ab',33,182,216);
+  const ba=box('ba',33,291,325), bb=box('bb',33,332,366);
+  const rootLines=sandbox.sideTaskBranchSegments(root,[a,b],true);
+  const aLines=sandbox.sideTaskBranchSegments(a,[aa,ab],false);
+  const bLines=sandbox.sideTaskBranchSegments(b,[ba,bb],false);
+  const spine=lines=>lines.find(l=>l.kind==='spine');
+  const children=lines=>Array.from(lines.filter(l=>l.kind==='child'),l=>l.childId);
+  assert.deepEqual(children(rootLines),['a','b']);
+  assert.deepEqual(children(aLines),['aa','ab']);
+  assert.deepEqual(children(bLines),['ba','bb']);
+  assert(spine(rootLines).x+spine(rootLines).width<other.left);
+  assert(spine(aLines).x>a.left && spine(aLines).x+spine(aLines).width<aa.left);
+  assert(spine(aLines).y+spine(aLines).height<spine(bLines).y);
+  assert.equal(spine(aLines).y,a.bottom);
+  assert.equal(spine(bLines).y,b.bottom);
+});

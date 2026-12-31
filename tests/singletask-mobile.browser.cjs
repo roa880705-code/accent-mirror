@@ -4372,3 +4372,87 @@ test('all task categories expand every branch and today supports child creation 
 test('WebKit all task categories expand every branch and today supports child creation and reload',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();try{await verifyAllTaskCategories(engine);}finally{await engine.close();}
 });
+
+async function verifySidePanelConnectors(engine,width) {
+  const nodes=[
+    {id:'a',label:'子Ａ',parentId:null},{id:'b',label:'子Ｂ',parentId:null},
+    {id:'a1',label:'孫Ａ１',parentId:'a'},{id:'a2',label:'孫Ａ２',parentId:'a'},
+    {id:'b1',label:'孫Ｂ１',parentId:'b'},{id:'b2',label:'孫Ｂ２',parentId:'b'},
+    {id:'a21',label:'ひ孫Ａ',parentId:'a2'},{id:'b21',label:'ひ孫Ｂ',parentId:'b2'}
+  ];
+  const tasks=[{id:'root',label:'いつかの親',parentId:null},
+    ...nodes.map(n=>({...n,parentId:n.parentId||'root'})),
+    {id:'unrelated',label:'無関係な予定',parentId:null}];
+  const {page,context,errors}=await open(width,700,true,'light',tasks,engine);
+  try {
+    const {weekly}=await todayInfo(page);
+    await page.evaluate(({weekly,nodes})=>window.AppDataStorage.setItem('todoStopwatch:thisWeekTasks:v1',JSON.stringify({
+      [weekly]:[{label:'今週の親',children:nodes},{label:'別のタスク'}]
+    })),{weekly,nodes});
+    await page.reload();
+    await switchTab(page,'daily');
+    await page.locator('#calendarMoreBtn').tap();
+    await page.locator('#dailyLayoutToggleBtn').tap();
+    const stack=page.locator('#dailyTaskStack');
+    await stack.waitFor();
+    async function verifyCategory(rootListId,panelId,attr,rootId,rootLabel) {
+      const rootList=page.locator('#'+rootListId);
+      const root=rootList.getByText(rootLabel,{exact:true});
+      await root.scrollIntoViewIfNeeded();
+      await root.tap();
+      const panel=page.locator('#'+panelId);
+      await panel.waitFor();
+      const host=panel.locator('.daily-side-tree-lines');
+      await host.locator('[data-branch-child="b21"]').waitFor();
+      const measure=()=>panel.evaluate((el,{rootListId,attr,rootId})=>{
+        const rootList=document.getElementById(rootListId);
+        const rootNode=rootList.querySelector('['+attr+'="'+rootId+'"]');
+        const r=e=>{const x=e.getBoundingClientRect();return {left:x.left,right:x.right,top:x.top,bottom:x.bottom,width:x.width,height:x.height};};
+        const nodes=Object.fromEntries([...el.querySelectorAll('['+attr+']')].map(e=>[e.getAttribute(attr),r(e)]));
+        nodes[rootId]=r(rootNode);
+        const unrelated=[...rootList.querySelectorAll('.cal-unplanned-chip')].filter(e=>e!==rootNode).map(r);
+        const lines=[...el.querySelectorAll('.daily-side-tree-lines .someday-branch-line')].map(e=>({
+          ...r(e),parent:e.dataset.branchParent,kind:e.dataset.branchSegment,child:e.dataset.branchChild,
+          visible:getComputedStyle(e).display!=='none',interactive:getComputedStyle(e).pointerEvents!=='none'
+        }));
+        return {nodes,unrelated,lines,scroll:document.getElementById('dailyTaskStack').scrollTop};
+      },{rootListId,attr,rootId});
+      const expected=Object.fromEntries(nodes.map(n=>[n.id,n.parentId||rootId]));
+      const check=m=>{
+        const childLines=m.lines.filter(l=>l.kind==='child');
+        assert.equal(childLines.length,nodes.length,JSON.stringify(m));
+        assert.deepEqual(Object.fromEntries(childLines.map(l=>[l.child,l.parent])),expected);
+        assert(m.lines.every(l=>l.visible&&!l.interactive && l.width>0 && l.height>0),JSON.stringify(m.lines));
+        for(const l of childLines){
+          const rect=m.nodes[l.child];
+          assert(Math.abs(l.right-rect.left)<1.6 && Math.abs((l.top+l.bottom)/2-(rect.top+rect.bottom)/2)<1.6,JSON.stringify({l,rect}));
+        }
+        const rootSpine=m.lines.find(l=>l.parent===rootId&&l.kind==='spine');
+        assert(m.unrelated.every(r=>rootSpine.right<r.left),JSON.stringify({rootSpine,unrelated:m.unrelated}));
+        const a=m.lines.find(l=>l.parent==='a'&&l.kind==='spine');
+        const b=m.lines.find(l=>l.parent==='b'&&l.kind==='spine');
+        assert(a.bottom<b.top && a.left>rootSpine.left && b.left>rootSpine.left,JSON.stringify({a,b,rootSpine}));
+      };
+      const before=await measure();check(before);
+      await stack.evaluate(e=>e.scrollTop=e.scrollHeight);
+      await page.waitForFunction(previous=>document.getElementById('dailyTaskStack').scrollTop>previous,before.scroll);
+      const after=await measure();check(after);
+      assert(after.nodes[rootId].top<before.nodes[rootId].top);
+      await panel.locator('.drilldown-close-btn').tap();
+      await panel.waitFor({state:'hidden'});
+      assert.equal(await host.isVisible(),false);
+    }
+    await verifyCategory('calendarThisWeekList','calendarThisWeekDrilldown','data-thisweek-node-id','__thisweek_root__','今週の親');
+    await verifyCategory('calendarUnplannedList','calendarSubtaskBox','data-someday-id','root','いつかの親');
+    // Moving the same trays back to the bottom removes the side overlays.
+    await page.locator('#calendarMoreBtn').tap();
+    await page.locator('#dailyLayoutToggleBtn').tap();
+    await page.locator('#dailyTaskStack').waitFor({state:'hidden'});
+    assert.equal(await page.locator('.daily-side-tree-lines:visible').count(),0);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+test('side task panel connects only actual parents and children while scrolling',async()=>{await verifySidePanelConnectors(browser,320);});
+test('WebKit side task panel connects only actual parents and children while scrolling',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();try{await verifySidePanelConnectors(engine,390);}finally{await engine.close();}
+});

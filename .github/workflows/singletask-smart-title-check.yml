@@ -1,7 +1,7 @@
 name: Singletask smart title verification
 on:
   push:
-    branches: [chatgpt/singletask-smart-titles, chatgpt/singletask-daily-plan-display, chatgpt/singletask-arrow-spacing, chatgpt/singletask-weekly-title-density, chatgpt/singletask-live-memo-sync, chatgpt/singletask-idle-reload-fix, chatgpt/singletask-daily-arrow-layout, chatgpt/singletask-compact-daily-memo, chatgpt/singletask-compact-short-memo, chatgpt/singletask-weekend-visibility, chatgpt/singletask-precise-plan-edit, chatgpt/singletask-solid-buffer-arrow, chatgpt/singletask-task-placement-readout, chatgpt/singletask-fixed-memo, chatgpt/singletask-fixed-short-memo, chatgpt/singletask-memo-reverse, chatgpt/singletask-completion-ink, chatgpt/singletask-task-completion-archive, chatgpt/singletask-unified-task-log, chatgpt/singletask-inline-stopwatch, chatgpt/singletask-consecutive-daily-plans, chatgpt/singletask-compact-navigation, chatgpt/singletask-smooth-task-reorder, chatgpt/singletask-elapsed-appointments, chatgpt/singletask-carryover, chatgpt/singletask-manual-plan-time, chatgpt/singletask-work-hours, chatgpt/singletask-compact-work-hours, chatgpt/singletask-daily-arrangement, chatgpt/singletask-separate-task-branches, chatgpt/singletask-all-task-branches]
+    branches: [chatgpt/singletask-smart-titles, chatgpt/singletask-daily-plan-display, chatgpt/singletask-arrow-spacing, chatgpt/singletask-weekly-title-density, chatgpt/singletask-live-memo-sync, chatgpt/singletask-idle-reload-fix, chatgpt/singletask-daily-arrow-layout, chatgpt/singletask-compact-daily-memo, chatgpt/singletask-compact-short-memo, chatgpt/singletask-weekend-visibility, chatgpt/singletask-precise-plan-edit, chatgpt/singletask-solid-buffer-arrow, chatgpt/singletask-task-placement-readout, chatgpt/singletask-fixed-memo, chatgpt/singletask-fixed-short-memo, chatgpt/singletask-memo-reverse, chatgpt/singletask-completion-ink, chatgpt/singletask-task-completion-archive, chatgpt/singletask-unified-task-log, chatgpt/singletask-inline-stopwatch, chatgpt/singletask-consecutive-daily-plans, chatgpt/singletask-compact-navigation, chatgpt/singletask-smooth-task-reorder, chatgpt/singletask-elapsed-appointments, chatgpt/singletask-carryover, chatgpt/singletask-manual-plan-time, chatgpt/singletask-work-hours, chatgpt/singletask-compact-work-hours, chatgpt/singletask-daily-arrangement, chatgpt/singletask-separate-task-branches, chatgpt/singletask-all-task-branches, chatgpt/singletask-side-task-connectors]
 permissions:
   contents: read
 concurrency:
@@ -94,11 +94,11 @@ jobs:
           export SINGLETASK_TEST_WEBKIT=1
           node --test --test-name-pattern='daily arrangement|day and week task toggles|task tray placement readout|weekly task parents|manual plan time|work hours' tests/singletask-mobile.browser.cjs
       - name: Verify independent weekly task branches in both browsers
-        if: github.ref_name == 'chatgpt/singletask-separate-task-branches' || github.ref_name == 'chatgpt/singletask-all-task-branches'
+        if: github.ref_name == 'chatgpt/singletask-separate-task-branches' || github.ref_name == 'chatgpt/singletask-all-task-branches' || github.ref_name == 'chatgpt/singletask-side-task-connectors'
         run: |
           export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
           export SINGLETASK_TEST_WEBKIT=1
-          node --test --test-name-pattern='separate weekly task branches|weekly task parents|daily arrangement|all task categories expand every branch' tests/singletask-mobile.browser.cjs
+          node --test --test-name-pattern='separate weekly task branches|weekly task parents|daily arrangement|all task categories expand every branch|side task panel connects only actual parents' tests/singletask-mobile.browser.cjs
       - name: Test synthetic mobile and desktop layouts
         run: |
           export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
