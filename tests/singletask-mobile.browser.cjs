@@ -3847,6 +3847,7 @@ async function verifyHistoricalCarryoverRecovery(engine,width) {
   try {
     const {daily}=await todayInfo(page);
     const past=await page.evaluate(()=>{const d=new Date();d.setDate(d.getDate()-6);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');});
+    await page.waitForFunction(()=>window.AppDataStorage.getItem("todoStopwatch:v6")!==null);
     const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
     const item=(label,extra={})=>({label,priority:false,planId:null,elapsedMs:0,running:false,startedAt:null,showOnMonthly:false,completed:false,...extra});
     const source={id:'old-green',label:'救済対象',plannerInk:'green',startMin:480,endMin:540,memo:'元のメモ',
