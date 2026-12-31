@@ -4332,7 +4332,7 @@ async function verifyAllTaskCategories(engine) {
       await page.locator('#nameModalOk').click();
       await page.locator('#nameModal').waitFor({state:'hidden'});
     };
-    await page.getByRole('button',{name:'今日中のタスクを追加',exact:true}).tap();
+    await page.locator('#calendarUnscheduledRow').getByRole('button',{name:'今日中のタスクを追加',exact:true}).tap();
     await name('今日の親');
     let root=page.locator('#calendarUnscheduledRow .cal-unscheduled-row').getByText('今日の親',{exact:true});
     const panel=page.locator('#calendarTodayDrilldown');
