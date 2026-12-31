@@ -4089,7 +4089,8 @@ async function verifyDailyArrangement(engine, width) {
   const tasks = [
     {id:'side-root',label:'右側の親タスク',parentId:null,colorIdx:0},
     {id:'side-child',label:'右側の子タスク',parentId:'side-root'},
-    ...Array.from({length:18},(_,i)=>({id:'side-'+i,label:'いつか '+String(i+1).padStart(2,'0'),parentId:null}))
+    ...Array.from({length:18},(_,i)=>({id:'side-'+i,label:'いつか '+String(i+1).padStart(2,'0'),parentId:null})),
+    {id:'side-long',label:'長いタスク名でも読み取れるように複数行に折り返して表示します',parentId:null}
   ];
   const {page,context,errors}=await open(width,844,true,'light',tasks,engine);
   try {
@@ -4120,6 +4121,22 @@ async function verifyDailyArrangement(engine, width) {
     assert.equal(await somedayBox.isVisible(),true);
     assert.equal(await page.locator('#dailyTaskStack > #calendarThisWeekBox').count(),1);
     assert.equal(await page.locator('#dailyTaskStack > #calendarUnplannedBox').count(),1);
+    const density=await page.locator('#calendarUnplannedList').evaluate(el=>{
+      const chips=[...el.querySelectorAll('.cal-unplanned-chip')];
+      const short=chips[0], long=chips.find(e=>e.dataset.somedayId==='side-long');
+      const label=long.querySelector('.cal-unplanned-chip-label');
+      return {height:short.getBoundingClientRect().height,
+        leafHeight:chips[1].getBoundingClientRect().height,
+        font:parseFloat(getComputedStyle(short).fontSize)/parseFloat(getComputedStyle(document.documentElement).fontSize),
+        gap:parseFloat(getComputedStyle(el).rowGap),
+        longHeight:long.getBoundingClientRect().height,
+        labelWidth:label.clientWidth,labelScrollWidth:label.scrollWidth,
+        badge:short.querySelector('.cal-child-count-badge').getBoundingClientRect().height};
+    });
+    assert(density.height>=28&&density.height<=29&&density.leafHeight>=28&&density.leafHeight<=29,JSON.stringify(density));
+    assert(Math.abs(density.font-.70)<.01&&density.gap===5,JSON.stringify(density));
+    assert(density.longHeight>density.height&&density.labelScrollWidth<=density.labelWidth+1&&density.badge>=14,JSON.stringify(density));
+
     const boxes=await page.evaluate(()=>{
       const r=id=>{const b=document.getElementById(id).getBoundingClientRect();return {left:b.left,right:b.right,top:b.top,bottom:b.bottom,height:b.height};};
       return {time:r('calendarWeekBody'),stack:r('dailyTaskStack'),week:r('calendarThisWeekBox'),someday:r('calendarUnplannedBox'),memo:r('dailyMemoRow'),short:r('briefingMemoPanel'),note:r('dailyNotesPanel')};
@@ -4450,6 +4467,8 @@ async function verifySidePanelConnectors(engine,width) {
         assert(a.bottom<b.top && a.left>rootSpine.left && b.left>rootSpine.left,JSON.stringify({a,b,rootSpine}));
       };
       const before=await measure();check(before);
+      assert(Object.values(before.nodes).every(r=>r.height>=28&&r.height<=29),JSON.stringify(before.nodes));
+
       await stack.evaluate(e=>e.scrollTop=e.scrollHeight);
       await page.waitForFunction(previous=>document.getElementById('dailyTaskStack').scrollTop>previous,before.scroll);
       const after=await measure();check(after);
