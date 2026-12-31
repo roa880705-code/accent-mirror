@@ -4128,6 +4128,13 @@ async function verifyDailyArrangement(engine, width) {
     assert(boxes.week.bottom<=boxes.someday.top+1,JSON.stringify(boxes));
     assert(boxes.memo.top>=boxes.stack.bottom-1,JSON.stringify(boxes));
     assert(boxes.short.right<=boxes.note.left+1 && Math.abs(boxes.short.top-boxes.note.top)<1,JSON.stringify(boxes));
+    const shortWidth=boxes.short.right-boxes.short.left, noteWidth=boxes.note.right-boxes.note.left;
+    const ratio=shortWidth/(shortWidth+noteWidth);
+    // Approximately 40:60, with a 120px minimum for the compact memo.
+    assert(ratio>=.39&&ratio<=.44&&shortWidth>=119,JSON.stringify(boxes));
+    assert(Math.abs(boxes.short.height-boxes.note.height)<1&&Math.abs(boxes.short.bottom-boxes.note.bottom)<1,JSON.stringify(boxes));
+    assert(Math.abs(boxes.short.left-boxes.memo.left)<1&&Math.abs(boxes.note.right-boxes.memo.right)<1,JSON.stringify(boxes));
+
     assert.equal(await short.inputValue(),'短いメモの保持');
     assert.equal(await note.inputValue(),'日次メモの保持');
     const onHeight=await page.locator('#calendarWeekBody').evaluate(e=>e.clientHeight);
@@ -4144,8 +4151,17 @@ async function verifyDailyArrangement(engine, width) {
     await toggle.tap();
     assert.equal(await short.inputValue(),'短いメモの保持');
     assert.equal(await note.inputValue(),'日次メモの保持');
-    // Fixed memo switch is preserved as the actual original input.
+    // Fixed memo switch is preserved as the actual original input and
+    // the new width ratio is the same for either face of the memo.
+    await page.locator('#briefingMemoReverseBtn').tap();
     await page.locator('#dailyMemoReverseBtn').tap();
+    const fixedBoxes=await page.evaluate(()=>{
+      const r=id=>{const b=document.getElementById(id).getBoundingClientRect();return {width:b.width,height:b.height,top:b.top,bottom:b.bottom};};
+      return [r('fixedBriefingMemoPanel'),r('fixedMemoPanel')];
+    });
+    assert(Math.abs(fixedBoxes[0].width-shortWidth)<1&&Math.abs(fixedBoxes[1].width-noteWidth)<1,JSON.stringify(fixedBoxes));
+    assert(Math.abs(fixedBoxes[0].height-fixedBoxes[1].height)<1&&Math.abs(fixedBoxes[0].top-fixedBoxes[1].top)<1,JSON.stringify(fixedBoxes));
+    await page.locator('#briefingMemoReverseBtn').tap();
     await page.locator('#fixedMemoInput').fill('固定メモの保持');
     await page.locator('#dailyMemoReverseBtn').tap();
     assert.equal(await note.inputValue(),'日次メモの保持');

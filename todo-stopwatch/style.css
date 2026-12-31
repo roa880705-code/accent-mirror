@@ -6048,8 +6048,14 @@ body.account-gated #printArea {
   display: flex;
   gap: 8px;
 }
-#calendarCalendarView.daily-tasks-right .daily-memo-row > :is(.briefing-memo-section, .daily-memo-section) {
-  flex: 1 1 0;
+/* The compact daily memo needs less horizontal space than the free-form
+   memo. Keep a usable minimum width for its two corner controls on phones. */
+#calendarCalendarView.daily-tasks-right .daily-memo-row > .briefing-memo-section {
+  flex: 2 1 0;
+  min-width: min(120px, 48%);
+}
+#calendarCalendarView.daily-tasks-right .daily-memo-row > .daily-memo-section {
+  flex: 3 1 0;
   min-width: 0;
 }
 #calendarCalendarView.daily-tasks-right .daily-memo-row .briefing-memo-frame {
