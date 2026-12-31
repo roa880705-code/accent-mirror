@@ -1066,12 +1066,14 @@ async function verifyTaskTrayPlacementReadout(engine){
     const addDays=(date,n)=>{const d=new Date(date+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);};
     const monday=addDays(today.weekly,7),tuesday=addDays(monday,1);
     const item=label=>({label,elapsedMs:0,running:false,startedAt:null,planId:null,showOnMonthly:false,priority:false,completed:false});
-    await page.evaluate(({monday,weekTask,dayTask,today})=>{
-      window.AppDataStorage.setItem('todoStopwatch:thisWeekTasks:v1',JSON.stringify({[monday]:[weekTask]}));
-      window.AppDataStorage.setItem('todoStopwatch:drafts:v1',JSON.stringify({[monday]:[dayTask]}));
-      const state=JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')) || {day:today,items:[],sidework:{...dayTask,label:'割込'},interrupt:{...dayTask,label:'割込対応'},chore:{...dayTask,label:'予定外'},segments:[],completedTaskHistory:[],taskTimers:[]};
-      state.items.push({...dayTask,label:'日繰越',priority:true,carryoverFrom:state.day});
-      window.AppDataStorage.setItem('todoStopwatch:v6',JSON.stringify(state));
+    await context.addInitScript(({monday,weekTask,dayTask,today})=>{
+      if(localStorage.getItem('readout-fixture-ready'))return;
+      localStorage.setItem('readout-fixture-ready','1');
+      const prefix='todoStopwatch:profile:v1:guest:todoStopwatch:';
+      localStorage.setItem(prefix+'thisWeekTasks:v1',JSON.stringify({[monday]:[weekTask]}));
+      localStorage.setItem(prefix+'drafts:v1',JSON.stringify({[monday]:[dayTask]}));
+      const state={day:today,items:[{...dayTask,label:'日繰越',priority:true,carryoverFrom:today}],sidework:{...dayTask,label:'割込'},interrupt:{...dayTask,label:'割込対応'},chore:{...dayTask,label:'予定外'},segments:[],completedTaskHistory:[],taskTimers:[]};
+      localStorage.setItem(prefix+'v6',JSON.stringify(state));
       localStorage.setItem('todoStopwatch:weeklyWeekendVisible:v1','0');
     },{monday,weekTask:{label:'週今週中'},dayTask:item('週当日中'),today:today.daily});
     await page.reload();
@@ -4052,26 +4054,17 @@ async function verifyDailyArrangement(engine, width) {
     await page.locator('#calendarSubtaskBox').waitFor();
     await page.locator('#calendarSubtaskBox .drilldown-close-btn').tap();
     await page.locator('#calendarSubtaskBox').waitFor({state:'hidden'});
-    // Long press and vertical drag reorders within the same category.
-    const first=page.locator('#calendarUnplannedList [data-someday-id="side-0"]');
-    const second=page.locator('#calendarUnplannedList [data-someday-id="side-1"]');
-    await first.scrollIntoViewIfNeeded();
-    const a=await first.boundingBox(), b=await second.boundingBox();
-    await page.mouse.move(a.x+a.width/2,a.y+a.height/2);
-    await page.mouse.down();
-    await page.waitForFunction(()=>document.querySelector('#calendarUnplannedList [data-someday-id="side-0"]').classList.contains('armed'));
-    await page.mouse.move(b.x+b.width/2,b.y+b.height/2,{steps:10});
-    await page.mouse.up();
-    const reordered=await page.locator('#calendarUnplannedList [data-someday-id]').evaluateAll(nodes=>nodes.map(n=>n.dataset.somedayId));
-    assert(reordered.indexOf('side-1')<reordered.indexOf('side-0'),JSON.stringify(reordered));
     // Both groups can be browsed together by swiping directly on a chip.
-    await second.scrollIntoViewIfNeeded();
-    const swipe=await second.boundingBox();
+    await stack.evaluate(e=>e.scrollTop=0);
+    const swipeTarget=page.locator('#calendarUnplannedList [data-someday-id="side-2"]');
+    await swipeTarget.scrollIntoViewIfNeeded();
+    const swipe=await swipeTarget.boundingBox();
+    const beforeSwipe=await stack.evaluate(e=>e.scrollTop);
     await page.mouse.move(swipe.x+swipe.width/2,swipe.y+swipe.height/2);
     await page.mouse.down();
     await page.mouse.move(swipe.x+swipe.width/2,swipe.y+swipe.height/2-100,{steps:12});
     await page.mouse.up();
-    await page.waitForFunction(()=>document.getElementById('dailyTaskStack').scrollTop>30);
+    await page.waitForFunction(previous=>document.getElementById('dailyTaskStack').scrollTop>previous+30,beforeSwipe);
     // Stop momentum by tapping the top-level add control, then schedule a
     // visible "this week" item by moving horizontally into the time grid.
     await page.locator('#calendarThisWeekAddBtn').tap();
@@ -4091,6 +4084,19 @@ async function verifyDailyArrangement(engine, width) {
     await page.mouse.up();
     await page.locator('#calendarWeekGrid .cal-plan-block').filter({hasText:'右側から予定へ'}).waitFor();
     assert.equal(await task.count(),0);
+    // Long press and vertical drag reorders within the same category.
+    await stack.evaluate(e=>e.scrollTop=0);
+    const first=page.locator('#calendarUnplannedList [data-someday-id="side-0"]');
+    const second=page.locator('#calendarUnplannedList [data-someday-id="side-1"]');
+    await first.scrollIntoViewIfNeeded();
+    const a=await first.boundingBox(), b=await second.boundingBox();
+    await page.mouse.move(a.x+a.width/2,a.y+a.height/2);
+    await page.mouse.down();
+    await page.waitForFunction(()=>document.querySelector('#calendarUnplannedList [data-someday-id="side-0"]').classList.contains('armed'));
+    await page.mouse.move(b.x+b.width/2,b.y+b.height/2,{steps:10});
+    await page.mouse.up();
+    const reordered=await page.locator('#calendarUnplannedList [data-someday-id]').evaluateAll(nodes=>nodes.map(n=>n.dataset.somedayId));
+    assert(reordered.indexOf('side-1')<reordered.indexOf('side-0'),JSON.stringify(reordered));
     // Week remains independent, and the previous daily task setting
     // is restored when the original arrangement comes back.
     await switchTab(page,'weekly');
