@@ -10,7 +10,7 @@ function section(a,b) {
 }
 function makeScrollEl(top=0,max=1000) {
   return {scrollTop:top,clientHeight:200,scrollHeight:max+200,events:{},
-    addEventListener(type,fn){this.events[type]=fn;}};
+    addEventListener(type,fn){const previous=this.events[type];this.events[type]=previous?()=>{previous();fn();}:fn;}};
 }
 function fixture(overrides={}) {
   return { version:1,day:TODAY,daily:'2026-12-26',weekly:'2027-01-04',month:'2027-02-01',logDate:'2026-12-21',logOpen:true,
@@ -22,10 +22,10 @@ function harness({raw=JSON.stringify(fixture()),today=TODAY,throwStorage=false}=
   let counter=0;
   const sandbox={
     todayStr:()=>today,pad2:n=>String(n).padStart(2,'0'),VIEW_MEMORY_KEY:KEY,LAST_PAGE_KEY:'todoStopwatch:lastPage:v1',
-    SETTINGS_PAGE:0,TASKLIST_PAGE:1,MONTHLY_PAGE:2,WEEKLY_PAGE:3,DAILY_PAGE:4,LEGACY_LOG_PAGE:5,restoreLegacyLogPage:false,activePage:0,
+    SETTINGS_PAGE:0,TASKLIST_PAGE:1,MONTHLY_PAGE:2,WEEKLY_PAGE:3,DAILY_PAGE:4,LEGACY_LOG_PAGE:5,THREE_DAY_PAGE:6,multiDayViewKey:"weekly",restoreLegacyLogPage:false,activePage:0,
     tasklistTimerDetails:{open:false},scrollTasklistLogIntoView:()=>calls.push("log-scroll"),
-    viewMemoryReady:false,viewMemoryDay:null,viewScroll:{daily:null,weekly:null,tasklist:null,log:null},viewSaveTimer:null,pendingViewScrolls:new Map(),
-    dailyWeekAnchor:today,weeklyWeekAnchor:today,weekAnchor:today,monthAnchor:today,viewingDate:today,monthlyDisplayedMonth:today.slice(0,7),
+    viewMemoryReady:false,viewMemoryDay:null,viewScroll:{daily:null,weekly:null,threeDay:null,tasklist:null,log:null},viewSaveTimer:null,pendingViewScrolls:new Map(),
+    dailyWeekAnchor:today,weeklyWeekAnchor:today,threeDayAnchor:today,weekAnchor:today,monthAnchor:today,viewingDate:today,monthlyDisplayedMonth:today.slice(0,7),
     calendarAutoScrollPending:false, CAL_DAYS:1, calendarHourRange:{startMin:0,endMin:1440},CAL_HOUR_H:40,
     dailyWeekBodyEl:makeScrollEl(),weeklyWeekBodyEl:makeScrollEl(),tasklistScrollArea:makeScrollEl(0,1500),listWrap:makeScrollEl(0,400),
     document:{visibilityState:'visible',addEventListener:(key,fn)=>docEvents[key]=fn},
@@ -53,7 +53,7 @@ test('same-day boot restores independent calendar dates without reopening the re
   assert.equal(h.sandbox.weeklyWeekAnchor,'2027-01-04');
   assert.equal(h.sandbox.monthAnchor,'2027-02-01');
   assert.equal(h.sandbox.viewingDate,TODAY);
-  assert.deepEqual(h.plain(h.sandbox.viewScroll),{...fixture().scroll,log:null});
+  assert.deepEqual(h.plain(h.sandbox.viewScroll),{...fixture().scroll,threeDay:null,log:null});
   assert.equal(h.sandbox.tasklistTimerDetails.open,false);
   assert.deepEqual(h.calls,['month']);
 });
@@ -64,7 +64,7 @@ test('a fresh launch on a new date resets date, week, month, log and offsets to 
   assert.equal(h.sandbox.weeklyWeekAnchor,'2026-12-28');
   assert.equal(h.sandbox.monthAnchor,'2027-01-01');
   assert.equal(h.sandbox.viewingDate,'2027-01-01');
-  assert.deepEqual(h.plain(h.sandbox.viewScroll),{daily:null,weekly:null,tasklist:null,log:null});
+  assert.deepEqual(h.plain(h.sandbox.viewScroll),{daily:null,weekly:null,threeDay:null,tasklist:null,log:null});
 });
 test('invalid dates/offsets and corrupted storage fall back safely without throwing',()=>{
   const h=harness({raw:JSON.stringify(fixture({daily:'2026-02-31',weekly:'oops',month:'2026-13-01',
@@ -73,7 +73,7 @@ test('invalid dates/offsets and corrupted storage fall back safely without throw
   assert.equal(h.sandbox.dailyWeekAnchor,TODAY);
   assert.equal(h.sandbox.weeklyWeekAnchor,'2026-12-21');
   assert.equal(h.sandbox.monthAnchor,'2026-12-01');
-  assert.deepEqual(h.plain(h.sandbox.viewScroll),{daily:null,weekly:null,tasklist:null,log:null});
+  assert.deepEqual(h.plain(h.sandbox.viewScroll),{daily:null,weekly:null,threeDay:null,tasklist:null,log:null});
   assert.doesNotThrow(()=>harness({raw:'broken'}).sandbox.restoreViewMemoryForBoot(4));
   const blocked=harness({throwStorage:true});
   assert.equal(blocked.sandbox.loadLastPage(),4);
@@ -176,7 +176,7 @@ test('legacy log page migrates to task page history without opening the retired 
 });
 test('reopening the unified task page does not reset its selected timer date on tab navigation',()=>{
   const calls=[];
-  const sandbox={SETTINGS_PAGE:0,TASKLIST_PAGE:1,MONTHLY_PAGE:2,WEEKLY_PAGE:3,DAILY_PAGE:4,
+  const sandbox={SETTINGS_PAGE:0,TASKLIST_PAGE:1,MONTHLY_PAGE:2,WEEKLY_PAGE:3,DAILY_PAGE:4,THREE_DAY_PAGE:6,
     activePage:0,tasklistReorderCtx:null,selectedPlanId:null,planDetailTargetOverride:null,tasklistPlanDetailContent:{},
     state:{day:TODAY},isCalendarPage:i=>i===3||i===4,goToDate:date=>calls.push(date),
     tabBtns:Array.from({length:5},()=>({classList:{toggle(){}},setAttribute(k,v){this[k]=v}})),updateHeaderForTab(){},updateUndoBadges(){},
@@ -209,4 +209,26 @@ test('unified log groups history by date without inferring completion from same-
   assert.equal(result[0].totalMs,15);
   assert.equal(result[1].completed.length,0);
   assert.equal(result[1].work.length,1);
+});
+
+test('three-day memory restores exact start date, moves one day and keeps weekly scroll separate',()=>{
+  const h=harness({raw:JSON.stringify(fixture({threeDay:'2026-12-31',scroll:{...fixture().scroll,threeDay:{anchor:'2026-12-31',minute:480}}}))});
+  const s=h.sandbox;
+  h.rows.set('todoStopwatch:lastPage:v1','6');assert.equal(s.loadLastPage(),6);
+  s.restoreViewMemoryForBoot(6);
+  assert.equal(s.threeDayAnchor,'2026-12-31');
+  assert.equal(s.viewScroll.threeDay.minute,480);
+  s.CAL_DAYS=3;s.activePage=6;s.multiDayViewKey='threeDay';s.weekAnchor=s.threeDayAnchor;
+  s.shiftCalendarWeek(1);
+  assert.equal(s.threeDayAnchor,'2027-01-01');
+  assert.equal(h.stored().weekly,'2027-01-04');
+  assert.equal(h.stored().daily,'2026-12-26');
+  s.setupViewMemoryEvents(6);
+  s.weeklyWeekBodyEl.scrollTop=320;s.weeklyWeekBodyEl.events.scroll();
+  assert.equal(s.viewScroll.threeDay.minute,480);
+  assert.equal(s.viewScroll.weekly.minute,900);
+  s.scheduleViewScroll('threeDay',s.weeklyWeekBodyEl,10,s.threeDayAnchor);
+  s.multiDayViewKey='weekly';s.activePage=3;
+  h.flushFrames();
+  assert.equal(s.weeklyWeekBodyEl.scrollTop,320);
 });

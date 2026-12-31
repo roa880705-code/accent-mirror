@@ -152,11 +152,11 @@ test('desktop four-column layout preserved, keyboard edit and resize work',async
   }finally{await context.close();}
 });
 
-test('all five tabs open on small screens (light and dark)', async()=>{
+test('all six tabs open on small screens (light and dark)', async()=>{
   for(const color of ['light','dark']){
     const {page,context,errors}=await open(390,844,true,color);
     try{
-      for(const klass of ['settings','tasklist','monthly','weekly','daily']){
+      for(const klass of ['settings','tasklist','monthly','weekly','threeday','daily']){
         await page.locator('.tab-'+klass).tap();
         assert.equal(await page.locator('.tab-'+klass).evaluate(el=>el.classList.contains('active')),true);
       }
@@ -272,7 +272,7 @@ test('running timer strip tracks one task, survives reload, and focuses the corr
     assert.equal(await bar.locator('.active-timer-row').count(),1);
     const stop=bar.getByRole('button',{name:family[1].label+'の計測を停止'});
     await stop.waitFor();
-    for(const tab of ['settings','tasklist','monthly','weekly','daily']){
+    for(const tab of ['settings','tasklist','monthly','weekly','threeday','daily']){
       await switchTab(page,tab);
       assert.equal(await bar.locator('.active-timer-row').count(),1);
       assert(await bar.evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<innerHeight&&r.left>=0&&r.right<=innerWidth}));
@@ -1807,7 +1807,7 @@ async function verifyUnifiedTaskLog(engine){
     },{state,history});
     await page.reload();
     await page.locator('.tab-tasklist.active').waitFor();
-    assert.equal(await page.locator('.tab-btn').count(),5);
+    assert.equal(await page.locator('.tab-btn').count(),6);
     assert.equal(await page.locator('#pagesTrack > .page').count(),5);
     assert.equal(await page.locator('#tasklistTimerDetails').isVisible(),false);
     assert.equal(await page.evaluate(()=>localStorage.getItem('todoStopwatch:lastPage:v1')),'1');
@@ -4842,4 +4842,110 @@ test('task category backgrounds stay tinted for zero and nonzero counts across c
 test('WebKit task category backgrounds stay tinted for zero and nonzero counts across calendar layouts',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();
   try{await verifyTaskTrayBackgrounds(engine,390,'light');}finally{await engine.close();}
+});
+
+async function verifyThreeDayPage(engine,width,touch=true) {
+  const tasks=[{id:'three-parent',label:'親タスク',parentId:null},{id:'three-child',label:'子タスク',parentId:'three-parent'},
+    {id:'three-grand',label:'孫タスク',parentId:'three-child'},{id:'three-drag',label:'時間を確保',parentId:null}];
+  const {page,context,errors}=await open(width,844,touch,'light',tasks,engine);
+  try {
+    const {daily,weekly}=await todayInfo(page);
+    const addDays=(date,n)=>{const d=new Date(date+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);};
+    const week=addDays(weekly,7), saturday=addDays(week,5), sunday=addDays(week,6), monday=addDays(week,7);
+    const dates=[saturday,sunday,monday], item=label=>({label,elapsedMs:0,running:false,startedAt:null,planId:null,showOnMonthly:false,priority:false,completed:false});
+    await page.waitForFunction(()=>window.AppDataStorage.getItem("todoStopwatch:v6")!==null);
+    await page.evaluate(({daily,week,saturday,monday,dates,items})=>{
+      window.AppDataStorage.setItem('todoStopwatch:drafts:v1',JSON.stringify(Object.fromEntries(dates.map((date,i)=>[date,[items[i]]]))));
+      window.AppDataStorage.setItem('todoStopwatch:plans:v1',JSON.stringify({[saturday]:[{id:'three-plan',label:'土曜の予定',startMin:480,endMin:540,plannerInk:'pencil'}]}));
+      window.AppDataStorage.setItem('todoStopwatch:thisWeekTasks:v1',JSON.stringify({[week]:[{label:'初日の週のタスク'}],[monday]:[{label:'翌週のタスク'}]}));
+      window.AppDataStorage.setItem('todoStopwatch:workHours:v1',JSON.stringify({enabled:true,startMin:480,endMin:1020}));
+      localStorage.setItem('todoStopwatch:weeklyWeekendVisible:v1','0');
+      localStorage.setItem('todoStopwatch:calendarTaskTrays:v1',JSON.stringify({weekly:false,daily:false,threeDay:true}));
+      localStorage.setItem('todoStopwatch:lastPage:v1','6');
+    },{daily,week,saturday,monday,dates,items:dates.map((_,i)=>item('当日タスク'+i))});
+    await context.addInitScript(({daily,week,saturday})=>{
+      if(localStorage.getItem('three-day-fixture-ready'))return;
+      localStorage.setItem('three-day-fixture-ready','1');
+      localStorage.setItem('todoStopwatch:viewMemory:v1',JSON.stringify({version:1,day:daily,daily,weekly:week,threeDay:saturday,month:daily.slice(0,7)+'-01',scroll:{}}));
+    },{daily,week,saturday});
+    await page.reload();
+    await page.locator('.tab-threeday.active').waitFor();
+    const click=async selector=>touch?page.locator(selector).tap():page.locator(selector).click();
+    const grid=page.locator('#weeklyWeekGrid');
+    const cols=grid.locator('.calendar-day-col'), headers=page.locator('#weeklyWeekHeader .calendar-day-header'), trays=page.locator('#weeklyUnscheduledRow .cal-unscheduled-day');
+    const dateList=loc=>loc.evaluateAll(es=>es.map(e=>e.dataset.date));
+    for(const loc of [cols,headers,trays])assert.deepEqual(await dateList(loc),dates);
+    assert.equal(await page.locator('#weeklyWeekendVisibilityBtn').isVisible(),false);
+    assert.equal(await page.locator('#pagesTrack > .page:not([inert]) textarea').count(),0);
+    assert.equal(await page.locator('#weeklyThisWeekList').textContent(),'初日の週のタスク');
+    assert.deepEqual(await headers.locator('.cdh-work-minutes').allTextContents(),['480分','540分','540分']);
+    assert.equal(await page.locator('#weeklyUnscheduledRow .calendar-tray-count-label').getAttribute('data-count'),'3');
+    assert.equal(await page.locator('#weeklyUnplannedBox .calendar-tray-count-label').getAttribute('data-count'),'2');
+    const geo=await page.evaluate(()=>{
+      const read=s=>Array.from(document.querySelectorAll(s)).filter(e=>e.getClientRects().length).map(e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width};});
+      return {g:read('#weeklyWeekGrid .calendar-day-col'),h:read('#weeklyWeekHeader .calendar-day-header'),t:read('#weeklyUnscheduledRow .cal-unscheduled-day'),tabs:read('.tab-btn'),buttons:read('#weeklyCalendarView .calendar-header button')};
+    });
+    assert(geo.g.every((g,i)=>g.width>70&&Math.abs(g.left-geo.h[i].left)<1.5&&Math.abs(g.right-geo.t[i].right)<1.5),JSON.stringify(geo));
+    assert(geo.tabs.every(t=>t.width>=36&&t.right<=width+1&&t.bottom-t.top>=44),JSON.stringify(geo.tabs));
+    assert(geo.buttons.every(t=>t.right<=width+1&&t.left>=0&&t.width>=36),JSON.stringify(geo.buttons));
+    await click('#weeklyUnplannedList [data-someday-id="three-parent"]');
+    await page.locator('#weeklySubtaskBox').waitFor();
+    assert.match(await page.locator('#weeklySubtaskBox').textContent(),/子タスク.*孫タスク/);
+    await click('#weeklySubtaskBox .drilldown-close-btn');
+    await click('#weeklyNextBtn');
+    assert.deepEqual(await dateList(cols),[sunday,monday,addDays(monday,1)]);
+    await click('#weeklyNextBtn');
+    assert.equal(await page.locator('#weeklyThisWeekList').textContent(),'翌週のタスク');
+    await click('#weeklyPrevBtn');await click('#weeklyPrevBtn');
+    assert.deepEqual(await dateList(cols),dates);
+    // A task dragged to the third day saves in that day's actual date, not the
+    // first day or the Monday of the display week.
+    await page.locator('#weeklyWeekBody').evaluate(e=>e.scrollTop=330);
+    const source=page.locator('#weeklyUnplannedList [data-someday-id="three-drag"]');
+    const box=await source.boundingBox();
+    const target=await cols.nth(2).evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+600*2/3};});
+    const x=box.x+box.width/2,y=box.y+box.height/2;
+    await page.mouse.move(x,y);await page.mouse.down();
+    await page.mouse.move(x,y+Math.sign(target.y-y)*20,{steps:3});await page.mouse.move(target.x,target.y,{steps:8});
+    await page.locator('#planDrawReadout').waitFor({state:'visible'});
+    assert.equal(await grid.locator('.cal-plan-preview').evaluate(e=>e.parentElement.dataset.date),monday);
+    await page.mouse.up();
+    await page.locator('#planDrawReadout').waitFor({state:'hidden'});
+    const saved=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1')));
+    assert(saved[monday].some(p=>p.label==='時間を確保'&&p.startMin===600&&p.endMin===630));
+    // Switching to weekly restores its original range and task/weekday settings.
+    await switchTab(page,'weekly',touch);
+    assert.equal(await cols.count(),5);
+    assert.equal(await dateList(cols).then(d=>d[0]),week);
+    assert.equal(await page.locator('#weeklyTaskVisibilityBtn').getAttribute('aria-pressed'),'false');
+    assert.equal(await page.locator('#weeklyWeekendVisibilityBtn').getAttribute('aria-pressed'),'false');
+    await switchTab(page,'threeday',touch);
+    assert.deepEqual(await dateList(cols),dates);
+    assert.equal(await page.locator('#weeklyTaskVisibilityBtn').getAttribute('aria-pressed'),'true');
+    await click('#weeklyTaskVisibilityBtn');
+    assert.equal(await page.locator('#weeklyUnscheduledRow').isVisible(),false);
+    await page.reload();await page.locator('.tab-threeday.active').waitFor();
+    assert.deepEqual(await dateList(cols),dates);
+    assert.equal(await page.locator('#weeklyTaskVisibilityBtn').getAttribute('aria-pressed'),'false');
+    await click('#weeklyTaskVisibilityBtn');
+    // Printing is exactly three days, without diary memos.
+    await page.evaluate(()=>{window.print=()=>{};});
+    await click('#weeklyMoreBtn');await click('#weeklyPrintBtn');
+    assert.equal(await page.locator('#printArea .print-week-col').count(),3);
+    await click('#weeklyTodayBtn');
+    assert.deepEqual(await dateList(cols),[daily,addDays(daily,1),addDays(daily,2)]);
+    assert.equal((await readView(page)).weekly,week);
+    // Tapping a column header opens its date in the normal daily page.
+    await click('#weeklyWeekHeader .calendar-day-header:nth-child(3) .cdh-date');
+    await page.locator('.tab-daily.active').waitFor();
+    assert.equal(await page.locator('#calendarWeekGrid .calendar-day-col').getAttribute('data-date'),addDays(daily,1));
+    assert.deepEqual(errors,[]);
+  }finally {await context.close();}
+}
+test('three-day page aligns 3 consecutive dates, drag placement, print and independent preferences',async()=>{
+  await verifyThreeDayPage(browser,320);
+  await verifyThreeDayPage(browser,390);
+});
+test('WebKit three-day page aligns 3 consecutive dates, drag placement, print and independent preferences',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();try{await verifyThreeDayPage(engine,390);}finally{await engine.close();}
 });

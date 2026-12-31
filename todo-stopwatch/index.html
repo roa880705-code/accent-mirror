@@ -20,6 +20,7 @@
     <button class="tab-btn tab-tasklist" type="button">タスク</button>
     <button class="tab-btn tab-monthly" type="button">月<span class="tab-undo-badge" id="monthlyUndoBadge" hidden>↺</span><span class="tab-redo-badge" id="monthlyRedoBadge" role="button" tabindex="0" hidden>↷</span></button>
     <button class="tab-btn tab-weekly" type="button">週<span class="tab-undo-badge" id="weeklyUndoBadge" hidden>↺</span><span class="tab-redo-badge" id="weeklyRedoBadge" role="button" tabindex="0" hidden>↷</span></button>
+    <button class="tab-btn tab-threeday" type="button">3日<span class="tab-undo-badge" id="threeDayUndoBadge" hidden>↺</span><span class="tab-redo-badge" id="threeDayRedoBadge" role="button" tabindex="0" hidden>↷</span></button>
     <button class="tab-btn tab-daily" type="button">日<span class="tab-undo-badge" id="dailyUndoBadge" hidden>↺</span><span class="tab-redo-badge" id="dailyRedoBadge" role="button" tabindex="0" hidden>↷</span></button>
     <button class="tab-btn tab-settings" type="button" id="settingsTabBtn" aria-label="設定" aria-describedby="settingsSyncBadge" title="設定"><span class="settings-gear" aria-hidden="true">⚙︎</span><span class="tab-sync-badge" id="settingsSyncBadge" hidden></span></button>
   </nav>
@@ -77,7 +78,7 @@
           </details>
           <details class="settings-section">
             <summary class="settings-section-title">表示時間帯</summary>
-            <p class="settings-section-note">ウィークリー/デイリーの時間軸に表示する時間帯を絞れます。範囲外の時間は完全に非表示になります(スクロールしても出てきません)。</p>
+            <p class="settings-section-note">ウィークリー/3日/デイリーの時間軸に表示する時間帯を絞れます。範囲外の時間は完全に非表示になります(スクロールしても出てきません)。</p>
             <div class="period-row-time" id="calendarHourRangeRow">
               <select id="calendarHourRangeStartHour" class="period-hour-select" aria-label="表示開始時刻(時)"></select>
               <span class="period-row-time-sep">:</span>

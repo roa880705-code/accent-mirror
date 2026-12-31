@@ -6087,3 +6087,28 @@ body.account-gated #printArea {
   box-shadow: inset 0 0 0 2px var(--ink);
 }
 #weeklyUnscheduledRow[hidden] + #weeklyTodayDrilldown { display: none; }
+
+/* 3-day mode shares the weekly grid, keeping columns and drag targets aligned. */
+.tab-btn.tab-threeday.active {
+  background: var(--tab-daily-soft);
+  color: var(--tab-daily);
+  border-color: var(--tab-daily);
+}
+#weeklyCalendarView.three-day-mode #weeklyWeekendVisibilityBtn { display: none !important; }
+@media screen and (max-width: 360px) {
+  .tabs { gap: 3px; }
+  .tab-btn { padding-inline: 2px; }
+}
+
+#weeklyThisWeekBox > .calendar-unplanned-title.three-day-week-boundary {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1px;
+}
+.three-day-week-label {
+  font-size: .6rem;
+  font-weight: 500;
+  color: var(--muted);
+  line-height: 1.1;
+}

@@ -1280,6 +1280,7 @@
     // そのまま(勝手に今日へ引き戻さない)。ウィークリーは月曜始まりの暦週
     // 固定なので、日付そのものではなく「今日を含む週の月曜日」で比較する。
     const dailyWasFollowingToday = dailyWeekAnchor === state.day;
+    const threeDayWasFollowingToday = threeDayAnchor === state.day;
     const weeklyWasFollowingToday = weeklyWeekAnchor === mondayOfWeek(state.day);
     const weekAnchorWasFollowingToday =
       activePage === WEEKLY_PAGE ? weekAnchor === mondayOfWeek(state.day) : weekAnchor === state.day;
@@ -1292,7 +1293,7 @@
     state.taskTimers = [];
     // Undo is local to the day: yesterday's snapshots must not replace today's
     // active items or newly archived completion records after midnight.
-    for (const page of [MONTHLY_PAGE, WEEKLY_PAGE, DAILY_PAGE]) {
+    for (const page of [MONTHLY_PAGE, WEEKLY_PAGE, DAILY_PAGE, THREE_DAY_PAGE]) {
       undoStacks[page].length = 0;
       redoStacks[page].length = 0;
     }
@@ -1357,6 +1358,7 @@
 
     if (wasFollowingToday) viewingDate = today;
     if (dailyWasFollowingToday) dailyWeekAnchor = today;
+    if (threeDayWasFollowingToday) threeDayAnchor = today;
     if (weeklyWasFollowingToday) weeklyWeekAnchor = mondayOfWeek(today);
     if (weekAnchorWasFollowingToday) weekAnchor = activePage === WEEKLY_PAGE ? mondayOfWeek(today) : today;
     return true;
@@ -2423,11 +2425,13 @@
   // 端末ごと・日/週ごとの表示専用設定。予定やタスク、同期データは変更しない。
   // 新規・未設定時は予定を広く見るためOFF。各欄の個別設定とは独立する。
   const TASK_TRAY_VISIBILITY_KEY = "todoStopwatch:calendarTaskTrays:v1";
-  const calendarTaskTrays = { weekly: false, daily: false };
+  // Weekly and 3-day use the same visual DOM but keep separate device preferences.
+  let multiDayViewKey = "weekly";
+  const calendarTaskTrays = { weekly: false, daily: false, threeDay: true };
   try {
     const stored = JSON.parse(localStorage.getItem(TASK_TRAY_VISIBILITY_KEY) || "null");
     for (const key of Object.keys(calendarTaskTrays)) {
-      calendarTaskTrays[key] = stored?.[key] === true;
+      if (typeof stored?.[key] === "boolean") calendarTaskTrays[key] = stored[key];
     }
   } catch {}
   // Device-local daily arrangement; keep the original memo and task nodes,
@@ -2470,13 +2474,14 @@
     updateDailyLayoutUI();
     for (const [key, prefix] of [["weekly", "weekly"], ["daily", "calendar"]]) {
       const memoSwitch = key === "daily" && dailyLayout.tasksRight;
-      const visible = memoSwitch ? dailyLayout.memoVisible : calendarTaskTrays[key];
+      const trayKey = key === "weekly" ? multiDayViewKey : key;
+      const visible = memoSwitch ? dailyLayout.memoVisible : calendarTaskTrays[trayKey];
       const button = document.getElementById(prefix + "TaskVisibilityBtn");
       document.getElementById(prefix + "CalendarView").classList.toggle("task-trays-hidden", !memoSwitch && !visible);
       button.classList.toggle("active", visible);
       button.setAttribute("aria-pressed", String(visible));
       const subject = memoSwitch ? "メモ" : "タスク";
-      button.setAttribute("aria-label", (key === "weekly" ? "週" : "日") + "の" + subject + "表示");
+      button.setAttribute("aria-label", (key === "weekly" ? (multiDayViewKey === "threeDay" ? "3日" : "週") : "日") + "の" + subject + "表示");
       button.title = subject + "欄の表示切替";
       button.textContent = subject + (visible ? " ON" : " OFF");
     }
@@ -2501,15 +2506,16 @@
   for (const [key, prefix] of [["weekly", "weekly"], ["daily", "calendar"]]) {
     document.getElementById(prefix + "TaskVisibilityBtn").addEventListener("click", () => {
       const memoSwitch = key === "daily" && dailyLayout.tasksRight;
+      const trayKey = key === "weekly" ? multiDayViewKey : key;
       if (memoSwitch) {
         dailyLayout.memoVisible = !dailyLayout.memoVisible;
         saveDailyLayout();
       } else {
-        calendarTaskTrays[key] = !calendarTaskTrays[key];
+        calendarTaskTrays[trayKey] = !calendarTaskTrays[trayKey];
         try { localStorage.setItem(TASK_TRAY_VISIBILITY_KEY, JSON.stringify(calendarTaskTrays)); } catch {}
       }
       updateCalendarTaskTraysUI();
-      refreshCalendarTrayLayout(prefix, !memoSwitch && calendarTaskTrays[key]);
+      refreshCalendarTrayLayout(prefix, !memoSwitch && calendarTaskTrays[trayKey]);
     });
   }
   dailyLayoutToggleBtn.addEventListener("click", () => {
@@ -3138,6 +3144,7 @@
   // ものが上に来るよう配列の先頭に足す。ユーザー側で編集する仕組みでは
   // なく、開発側が更新を伝えるための一方向の掲示板。
   const ANNOUNCEMENTS = [
+    { date: "2026-12-31", text: "3日画面を追加しました。今日から連続3日間をメモ欄なしで表示し、左右で1日ずつ移動できます。今週中の欄は表示初日を含む週のタスクです。" },
     { date: "2026-12-27", text: "タスクページでカテゴリーをまたいで長押し移動できるようにしました。移動先のすき間にタスクを落とすとその位置に入り、スケジュール内へのドロップはできません。" },
     { date: "2026-12-27", text: "タスクページの長押し並べ替えを滑らかにしました。指にタスクが追従し、上下端で自動スクロールします。同じ区分の中で並べ替えられます。" },
     { date: "2026-12-27", text: "タスク群に小見出しを追加し、設定を歯車に変更しました。時間割は設定から有効にでき、カレンダーの子タスクは親をタップして個別に確認できます。" },
@@ -3971,7 +3978,7 @@
     printArea.appendChild(page);
   }
 
-  function renderPrintWeek(weekStart) {
+  function renderPrintWeek(weekStart, dayCount = 7) {
     printArea.innerHTML = "";
     const page = document.createElement("div");
     page.className = "print-page print-page-weekly";
@@ -3979,13 +3986,14 @@
     const h1 = document.createElement("h1");
     h1.className = "print-title";
     const s = parseDateStr(weekStart);
-    const e = parseDateStr(addDaysStr(weekStart, 6));
-    h1.textContent = `${s.getFullYear()}/${s.getMonth() + 1}/${s.getDate()} 〜 ${e.getMonth() + 1}/${e.getDate()} の週`;
+    const e = parseDateStr(addDaysStr(weekStart, dayCount - 1));
+    h1.textContent = `${s.getFullYear()}/${s.getMonth() + 1}/${s.getDate()} 〜 ${e.getMonth() + 1}/${e.getDate()} ${dayCount === 3 ? "の3日間" : "の週"}`;
     page.appendChild(h1);
 
     const grid = document.createElement("div");
     grid.className = "print-week-grid";
-    for (let i = 0; i < 7; i++) {
+    if (dayCount === 3) grid.style.gridTemplateColumns = "repeat(3, minmax(0, 1fr))";
+    for (let i = 0; i < dayCount; i++) {
       const dateStr = addDaysStr(weekStart, i);
       const d = parseDateStr(dateStr);
       const col = document.createElement("div");
@@ -4022,7 +4030,7 @@
       });
 
       const notes = (dailyNotes[dateStr] || "").trim();
-      if (notes) {
+      if (dayCount !== 3 && notes) {
         const p = document.createElement("p");
         p.className = "print-text-block print-text-block-compact";
         p.textContent = notes;
@@ -4033,7 +4041,7 @@
     }
     page.appendChild(grid);
 
-    page.appendChild(makePrintTreeSection("今週中", itemsArrayForWeek(weekStart), (n) => n.children || []));
+    page.appendChild(makePrintTreeSection("今週中", itemsArrayForWeek(mondayOfWeek(weekStart)), (n) => n.children || []));
     page.appendChild(makePrintTreeSection("いつか", topLevelSomeday(), (n) => childrenOf(n.id)));
 
     printArea.appendChild(page);
@@ -4133,7 +4141,7 @@
   });
 
   weeklyPrintBtn.addEventListener("click", () => {
-    renderPrintWeek(weeklyWeekAnchor);
+    renderPrintWeek(multiDayViewKey === "threeDay" ? threeDayAnchor : weeklyWeekAnchor, multiDayViewKey === "threeDay" ? 3 : 7);
     triggerPrint("landscape");
   });
 
@@ -4280,6 +4288,7 @@
   // separately in dailyWeekAnchor/weeklyWeekAnchor while the other is active.
   let weekAnchor = state.day;
   let dailyWeekAnchor = state.day;
+  let threeDayAnchor = state.day;
   let weeklyWeekAnchor = mondayOfWeek(state.day); // ウィークリーは月曜始まりの暦週固定(月〜日)で表示
   let monthAnchor = state.day; // any date string within the displayed month (マンスリーカレンダー)
   let selectedDayDetail = null; // date string whose textual summary is shown below the grid
@@ -4287,7 +4296,7 @@
   let calendarAutoScrollPending = true;
   let viewMemoryReady = false;
   let viewMemoryDay = null;
-  let viewScroll = { daily: null, weekly: null, tasklist: null, log: null };
+  let viewScroll = { daily: null, weekly: null, threeDay: null, tasklist: null, log: null };
   let viewSaveTimer = null;
   const pendingViewScrolls = new Map();
   // live-updating pieces, refreshed every second without a full rebuild
@@ -4475,12 +4484,13 @@
 
   function shiftCalendarWeek(delta) {
     const start = parseDateStr(weekAnchor);
-    start.setDate(start.getDate() + delta * CAL_DAYS);
+    start.setDate(start.getDate() + delta * (CAL_DAYS === 7 ? 7 : 1));
     weekAnchor = `${start.getFullYear()}-${pad2(start.getMonth() + 1)}-${pad2(start.getDate())}`;
     // Keep each tab's own anchor current even when switching through the
     // task/month/settings tabs (not just when entering another calendar).
-    const key = CAL_DAYS === 7 ? "weekly" : "daily";
+    const key = CAL_DAYS === 7 ? "weekly" : CAL_DAYS === 3 ? "threeDay" : "daily";
     if (key === "weekly") weeklyWeekAnchor = weekAnchor;
+    else if (key === "threeDay") threeDayAnchor = weekAnchor;
     else dailyWeekAnchor = weekAnchor;
     viewScroll[key] = null;
     calendarAutoScrollPending = true;
@@ -12095,6 +12105,24 @@
 
     renderTodayDrilldown();
     renderThisWeekTray();
+    if (CAL_DAYS !== 1) {
+      const weekTitle = weeklyThisWeekBoxEl.querySelector(".calendar-unplanned-title");
+      const weekStart = mondayOfWeek(dayDates[0]);
+      const weekEnd = addDaysStr(weekStart, 6);
+      weekTitle.title = CAL_DAYS === 3 ? `表示初日を含む週（${formatDateLabel(weekStart)}〜${formatDateLabel(weekEnd)}）` : "";
+      // At a Sunday/Monday boundary the date columns span two weeks. Make
+      // the task tray's actual week visible even on touch-only devices.
+      weekTitle.querySelector(".three-day-week-label")?.remove();
+      const crossesWeek = CAL_DAYS === 3 && dayDates.at(-1) > weekEnd;
+      weekTitle.classList.toggle("three-day-week-boundary", crossesWeek);
+      if (crossesWeek) {
+        const range = document.createElement("span");
+        const date = parseDateStr(weekStart);
+        range.className = "three-day-week-label";
+        range.textContent = `${date.getMonth() + 1}/${date.getDate()}の週`;
+        weekTitle.appendChild(range);
+      }
+    }
     // renderSomedayList()が末尾でrenderTasklistUnifiedList()も呼ぶので
     // タスクページ全体(最優先/スケジュール内/今日中/今週中/いつか)は
     // ここで自動的に同期される。
@@ -12104,7 +12132,7 @@
 
     if (calendarAutoScrollPending) {
       calendarAutoScrollPending = false;
-      const key = CAL_DAYS === 7 ? "weekly" : "daily";
+      const key = CAL_DAYS === 7 ? "weekly" : CAL_DAYS === 3 ? "threeDay" : "daily";
       // Capture the actual body/date so switching tabs before the frame
       // executes cannot accidentally scroll the other calendar.
       const body = calendarWeekBody;
@@ -12544,12 +12572,15 @@
     if (page === MONTHLY_PAGE) {
       monthAnchor = firstOfMonthStr(today);
       renderMonthlyGrid();
-    } else if (page === WEEKLY_PAGE || page === DAILY_PAGE) {
+    } else if (isCalendarPage(page)) {
       selectedPlanId = null;
       selectedDayDetail = null;
       if (page === WEEKLY_PAGE) {
         weekAnchor = weeklyWeekAnchor = mondayOfWeek(today);
         viewScroll.weekly = null;
+      } else if (page === THREE_DAY_PAGE) {
+        weekAnchor = threeDayAnchor = today;
+        viewScroll.threeDay = null;
       } else {
         weekAnchor = dailyWeekAnchor = today;
         viewScroll.daily = null;
@@ -12561,7 +12592,7 @@
   }
 
   document.getElementById("monthlyTodayBtn").addEventListener("click", () => returnCalendarToToday(MONTHLY_PAGE));
-  document.getElementById("weeklyTodayBtn").addEventListener("click", () => returnCalendarToToday(WEEKLY_PAGE));
+  document.getElementById("weeklyTodayBtn").addEventListener("click", () => returnCalendarToToday(multiDayViewKey === "threeDay" ? THREE_DAY_PAGE : WEEKLY_PAGE));
   document.getElementById("calendarTodayBtn").addEventListener("click", () => returnCalendarToToday(DAILY_PAGE));
   monthlyPrevBtn.addEventListener("click", () => shiftMonthlyMonth(-1));
   monthlyNextBtn.addEventListener("click", () => shiftMonthlyMonth(1));
@@ -12669,9 +12700,15 @@
   const WEEKLY_PAGE = 3;
   const DAILY_PAGE = 4;
   const LEGACY_LOG_PAGE = 5;
+  // Keep persisted numeric IDs and legacy log migration intact. Both multi-day
+  // tabs use the same physical page/DOM, but are separate logical views.
+  const THREE_DAY_PAGE = 6;
   let restoreLegacyLogPage = false;
   const pagesTrack = document.getElementById("pagesTrack");
   const tabBtns = ["settings", "tasklist", "monthly", "weekly", "daily"].map(name => document.querySelector(".tab-" + name));
+  tabBtns[THREE_DAY_PAGE] = document.querySelector(".tab-threeday");
+  const threeDayUndoBadge = document.getElementById("threeDayUndoBadge");
+  const threeDayRedoBadge = document.getElementById("threeDayRedoBadge");
   const monthlyUndoBadge = document.getElementById("monthlyUndoBadge");
   const weeklyUndoBadge = document.getElementById("weeklyUndoBadge");
   const dailyUndoBadge = document.getElementById("dailyUndoBadge");
@@ -12681,11 +12718,11 @@
   let activePage = 0;
 
   function isCalendarPage(i) {
-    return i === WEEKLY_PAGE || i === DAILY_PAGE;
+    return i === WEEKLY_PAGE || i === DAILY_PAGE || i === THREE_DAY_PAGE;
   }
 
   function isUndoablePage(i) {
-    return i === MONTHLY_PAGE || i === WEEKLY_PAGE || i === DAILY_PAGE;
+    return i === MONTHLY_PAGE || isCalendarPage(i);
   }
 
   // --- 月/週/日: 操作を1つ戻す/進める ---
@@ -12711,8 +12748,8 @@
   // Snapshot)が入った時点でそのページの「進む」履歴は破棄する(戻した
   // 後に別の変更をしたら、その先の「進む」はもう意味を持たないため)。
   const UNDO_MAX_DEPTH = 20;
-  const undoStacks = { [MONTHLY_PAGE]: [], [WEEKLY_PAGE]: [], [DAILY_PAGE]: [] };
-  const redoStacks = { [MONTHLY_PAGE]: [], [WEEKLY_PAGE]: [], [DAILY_PAGE]: [] };
+  const undoStacks = { [MONTHLY_PAGE]: [], [WEEKLY_PAGE]: [], [DAILY_PAGE]: [], [THREE_DAY_PAGE]: [] };
+  const redoStacks = { [MONTHLY_PAGE]: [], [WEEKLY_PAGE]: [], [DAILY_PAGE]: [], [THREE_DAY_PAGE]: [] };
 
   function snapshotUndoData(scope) {
     if (scope === "dayTitles") {
@@ -12814,9 +12851,11 @@
     monthlyUndoBadge.hidden = !(activePage === MONTHLY_PAGE && undoStacks[MONTHLY_PAGE].length > 0);
     weeklyUndoBadge.hidden = !(activePage === WEEKLY_PAGE && undoStacks[WEEKLY_PAGE].length > 0);
     dailyUndoBadge.hidden = !(activePage === DAILY_PAGE && undoStacks[DAILY_PAGE].length > 0);
+    threeDayUndoBadge.hidden = !(activePage === THREE_DAY_PAGE && undoStacks[THREE_DAY_PAGE].length > 0);
     monthlyRedoBadge.hidden = !(activePage === MONTHLY_PAGE && redoStacks[MONTHLY_PAGE].length > 0);
     weeklyRedoBadge.hidden = !(activePage === WEEKLY_PAGE && redoStacks[WEEKLY_PAGE].length > 0);
     dailyRedoBadge.hidden = !(activePage === DAILY_PAGE && redoStacks[DAILY_PAGE].length > 0);
+    threeDayRedoBadge.hidden = !(activePage === THREE_DAY_PAGE && redoStacks[THREE_DAY_PAGE].length > 0);
   }
 
   // Swaps the calendarWeekGrid-etc. pointers (see their declaration above)
@@ -12829,9 +12868,20 @@
   function enterCalendarPage(target) {
     if (activePage === WEEKLY_PAGE) weeklyWeekAnchor = weekAnchor;
     else if (activePage === DAILY_PAGE) dailyWeekAnchor = weekAnchor;
+    else if (activePage === THREE_DAY_PAGE) threeDayAnchor = weekAnchor;
 
-    if (target === WEEKLY_PAGE) {
-      CAL_DAYS = 7;
+    if (target === WEEKLY_PAGE || target === THREE_DAY_PAGE) {
+      const threeDay = target === THREE_DAY_PAGE;
+      CAL_DAYS = threeDay ? 3 : 7;
+      multiDayViewKey = threeDay ? "threeDay" : "weekly";
+      document.getElementById("weeklyCalendarView").classList.toggle("three-day-mode", threeDay);
+      weeklyWeekendVisibilityBtn.hidden = threeDay;
+      weeklyPrevBtn.setAttribute("aria-label", threeDay ? "前の日" : "前の週");
+      weeklyNextBtn.setAttribute("aria-label", threeDay ? "次の日" : "次の週");
+      document.getElementById("weeklyTodayBtn").setAttribute("aria-label", threeDay ? "今日から3日間に戻る" : "今週に戻る");
+      document.getElementById("weeklyMoreBtn").setAttribute("aria-label", threeDay ? "3日のその他の操作" : "週のその他の操作");
+      weeklyPrintBtn.title = threeDay ? "この3日間をA4横向きで印刷" : "この週をA4横向きで印刷";
+      updateCalendarTaskTraysUI();
       calendarWeekLabel = weeklyWeekLabelEl;
       calendarWeekHeader = weeklyWeekHeaderEl;
       calendarWeekBody = weeklyWeekBodyEl;
@@ -12841,7 +12891,7 @@
       calendarUnscheduledRow = weeklyUnscheduledRowEl;
       calendarUnplannedBox = weeklyUnplannedBoxEl;
       calendarThisWeekBox = weeklyThisWeekBoxEl;
-      weekAnchor = weeklyWeekAnchor;
+      weekAnchor = threeDay ? threeDayAnchor : weeklyWeekAnchor;
     } else {
       CAL_DAYS = 1;
       calendarWeekLabel = dailyWeekLabelEl;
@@ -12863,6 +12913,7 @@
     draftBadge.hidden = isLive();
   }
 
+  let threeDayEverShown = false;
   let weeklyEverShown = false; // so ウィークリー auto-scrolls to "now" on its first visit only, like デイリー already does at boot
 
   function setActiveTab(i, restoring = false) {
@@ -12879,9 +12930,18 @@
     }
     if (isCalendarPage(i)) {
       const firstWeeklyVisit = i === WEEKLY_PAGE && !weeklyEverShown;
+      const firstThreeDayVisit = i === THREE_DAY_PAGE && !threeDayEverShown;
+      const switchingMultiDay = (i === WEEKLY_PAGE || i === THREE_DAY_PAGE) &&
+        multiDayViewKey !== (i === THREE_DAY_PAGE ? "threeDay" : "weekly");
+      if (switchingMultiDay) {
+        pendingViewScrolls.delete(multiDayViewKey);
+        selectedPlanId = null;
+        selectedDayDetail = null;
+      }
       enterCalendarPage(i);
-      if (firstWeeklyVisit) {
-        weeklyEverShown = true;
+      if (firstWeeklyVisit || firstThreeDayVisit || switchingMultiDay) {
+        if (i === WEEKLY_PAGE) weeklyEverShown = true;
+        if (i === THREE_DAY_PAGE) threeDayEverShown = true;
         calendarAutoScrollPending = true;
       }
       if (i !== activePage) {
@@ -12896,7 +12956,7 @@
     });
     // Off-screen pages remain laid out for the horizontal slide, but cannot
     // receive keyboard focus or be exposed as active controls to assistive tech.
-    Array.from(pagesTrack.children).forEach((page, idx) => { page.inert = idx !== i; });
+    Array.from(pagesTrack.children).forEach((page, idx) => { page.inert = idx !== (i === THREE_DAY_PAGE ? WEEKLY_PAGE : i); });
     updateHeaderForTab();
     updateUndoBadges();
   }
@@ -12906,7 +12966,7 @@
     if (!restoring) captureActiveView();
     // 初期表示だけは横スライドせず、保存されたページを即座に表示する。
     if (restoring) pagesTrack.style.transition = "none";
-    pagesTrack.style.transform = `translateX(-${i * 100}%)`;
+    pagesTrack.style.transform = `translateX(-${(i === THREE_DAY_PAGE ? WEEKLY_PAGE : i) * 100}%)`;
     setActiveTab(i, restoring);
     if (restoring) {
       void pagesTrack.offsetWidth;
@@ -12924,7 +12984,7 @@
         restoreLegacyLogPage = true;
         return TASKLIST_PAGE;
       }
-      return Number.isInteger(i) && i >= SETTINGS_PAGE && i <= DAILY_PAGE ? i : DAILY_PAGE;
+      return (i === THREE_DAY_PAGE || (Number.isInteger(i) && i >= SETTINGS_PAGE && i <= DAILY_PAGE)) ? i : DAILY_PAGE;
     } catch {
       return DAILY_PAGE;
     }
@@ -12951,6 +13011,7 @@
       if (!raw || raw.version !== 1 || raw.day !== today) return null;
       const daily = validViewDate(raw.daily) ? raw.daily : today;
       const weekly = validViewDate(raw.weekly) ? mondayOfWeek(raw.weekly) : mondayOfWeek(today);
+      const threeDay = validViewDate(raw.threeDay) ? raw.threeDay : today;
       const month = validViewDate(raw.month) ? firstOfMonthStr(raw.month) : firstOfMonthStr(today);
       const logDate = validViewDate(raw.logDate) ? raw.logDate : today;
       const scroll = (key, anchor, max, field) => {
@@ -12959,9 +13020,10 @@
         return value?.anchor === anchor && offset !== null ? { anchor, [field]: offset } : null;
       };
       const tasklist = validViewOffset(raw.scroll?.tasklist, 10_000_000);
-      return { daily, weekly, month, logDate, logOpen: raw.logOpen === true, scroll: {
+      return { daily, weekly, threeDay, month, logDate, logOpen: raw.logOpen === true, scroll: {
         daily: scroll("daily", daily, 1440, "minute"),
         weekly: scroll("weekly", weekly, 1440, "minute"),
+        threeDay: scroll("threeDay", threeDay, 1440, "minute"),
         tasklist,
         log: scroll("log", logDate, 10_000_000, "top"),
       }};
@@ -12978,12 +13040,13 @@
     viewMemoryDay = today;
     dailyWeekAnchor = saved?.daily || today;
     weeklyWeekAnchor = saved?.weekly || mondayOfWeek(today);
+    threeDayAnchor = saved?.threeDay || today;
     monthAnchor = saved?.month || firstOfMonthStr(today);
     weekAnchor = dailyWeekAnchor; // initial calendar pointers are daily
     const showLog = false;
     tasklistTimerDetails.open = showLog;
     viewingDate = showLog ? (saved?.logDate || today) : today;
-    viewScroll = saved?.scroll || { daily: null, weekly: null, tasklist: null, log: null };
+    viewScroll = saved?.scroll || { daily: null, weekly: null, threeDay: null, tasklist: null, log: null };
     viewScroll.log = null; // The unified task page has a single scroll position.
     calendarAutoScrollPending = true;
     if (monthlyDisplayedMonth !== monthAnchor.slice(0, 7)) renderMonthlyGrid();
@@ -12997,7 +13060,7 @@
     try {
       localStorage.setItem(VIEW_MEMORY_KEY, JSON.stringify({
         version: 1, day: viewMemoryDay,
-        daily: dailyWeekAnchor, weekly: weeklyWeekAnchor, month: monthAnchor,
+        daily: dailyWeekAnchor, weekly: weeklyWeekAnchor, threeDay: threeDayAnchor, month: monthAnchor,
         logDate: viewingDate, logOpen: tasklistTimerDetails.open, scroll: viewScroll,
       }));
     } catch { /* optional convenience only */ }
@@ -13015,7 +13078,7 @@
     // clamped to the existing content instead of that transient value.
     const top = Math.max(0, Math.min(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight)));
     if (!Number.isFinite(top)) return;
-    if (key === "daily" || key === "weekly") {
+    if (key === "daily" || key === "weekly" || key === "threeDay") {
       // Absolute time-of-day survives display-hour-range adjustments.
       viewScroll[key] = { anchor, minute: Math.min(1440, Math.max(0, pxToDayMin(top))) };
     } else if (key === "log") {
@@ -13029,6 +13092,7 @@
     if (!viewMemoryReady) return;
     if (activePage === DAILY_PAGE) rememberScroll("daily", dailyWeekBodyEl, dailyWeekAnchor);
     else if (activePage === WEEKLY_PAGE) rememberScroll("weekly", weeklyWeekBodyEl, weeklyWeekAnchor);
+    else if (activePage === THREE_DAY_PAGE) rememberScroll("threeDay", weeklyWeekBodyEl, threeDayAnchor);
     else if (activePage === TASKLIST_PAGE) rememberScroll("tasklist", tasklistScrollArea, null);
   }
 
@@ -13039,9 +13103,10 @@
       // New navigation may have replaced this request in the same frame.
       if (pendingViewScrolls.get(key) !== ticket) return;
       const currentAnchor = key === "daily" ? dailyWeekAnchor : key === "weekly" ? weeklyWeekAnchor :
-        key === "log" ? viewingDate : null;
+        key === "threeDay" ? threeDayAnchor : key === "log" ? viewingDate : null;
       pendingViewScrolls.delete(key);
       if (currentAnchor !== anchor || el.clientHeight <= 0) return;
+      if (el === weeklyWeekBodyEl && key !== multiDayViewKey) return;
       const limit = Math.max(0, el.scrollHeight - el.clientHeight);
       el.scrollTop = Math.max(0, Math.min(top, limit));
       rememberScroll(key, el, anchor);
@@ -13053,6 +13118,7 @@
     const entries = [
       ["daily", DAILY_PAGE, dailyWeekBodyEl, () => dailyWeekAnchor],
       ["weekly", WEEKLY_PAGE, weeklyWeekBodyEl, () => weeklyWeekAnchor],
+      ["threeDay", THREE_DAY_PAGE, weeklyWeekBodyEl, () => threeDayAnchor],
       ["tasklist", TASKLIST_PAGE, tasklistScrollArea, () => null],
     ];
     entries.forEach(([key, page, el, anchor]) => {
@@ -13095,6 +13161,7 @@
   [
     [MONTHLY_PAGE, monthlyRedoBadge],
     [WEEKLY_PAGE, weeklyRedoBadge],
+    [THREE_DAY_PAGE, threeDayRedoBadge],
     [DAILY_PAGE, dailyRedoBadge],
   ].forEach(([page, badge]) => {
     badge.addEventListener("click", (e) => {
