@@ -7867,8 +7867,26 @@
     const chip = createThisWeekChildChip(child, item);
     chip.style.cursor = "pointer";
     chip.style.touchAction = "pan-y";
+    // A parent opens the drilldown on pointerup, before the browser's
+    // compatibility click. That trailing click can land on a newly
+    // rendered descendant. Require a real new press on this exact chip.
+    let press = null;
+    chip.addEventListener("pointerdown", (e) => {
+      if (e.isPrimary !== false && e.button === 0) {
+        press = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      }
+    });
+    const checkMove = (e) => {
+      if (press?.id === e.pointerId &&
+          Math.hypot(e.clientX - press.x, e.clientY - press.y) > PLAN_MOVE_TOLERANCE) press = null;
+    };
+    chip.addEventListener("pointermove", checkMove);
+    chip.addEventListener("pointerup", checkMove);
+    chip.addEventListener("pointercancel", () => { press = null; });
     chip.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (e.detail !== 0 && !press) return;
+      press = null;
       vibrate(10);
       promptTasklistThisWeekChildEdit(weekStart, item, child, depth);
     });
@@ -8013,7 +8031,7 @@
     const items = itemsArrayForWeek(weekStart);
     // ドリルダウン中のアイテムが週の切り替え等で今の一覧に無くなったら
     // 状態を捨てる(いつかのstale activeSomedayId処理と同じ考え方)。
-    if (activeThisWeekItem && !items.includes(activeThisWeekItem)) activeThisWeekItem = null;
+    if (activeThisWeekItem && (!items.includes(activeThisWeekItem) || !activeThisWeekItem.children?.length)) activeThisWeekItem = null;
 
 
     // 全展開中だけ、今週中の行自体を「1行だけの横スクロール」から
