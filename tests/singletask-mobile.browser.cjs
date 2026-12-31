@@ -4126,6 +4126,7 @@ async function verifyDailyArrangement(engine, width) {
       const short=chips[0], long=chips.find(e=>e.dataset.somedayId==='side-long');
       const label=long.querySelector('.cal-unplanned-chip-label');
       return {height:short.getBoundingClientRect().height,
+        parentLabelHeight:short.querySelector('.cal-unplanned-chip-label').getBoundingClientRect().height,
         leafHeight:chips[1].getBoundingClientRect().height,
         font:parseFloat(getComputedStyle(short).fontSize)/parseFloat(getComputedStyle(document.documentElement).fontSize),
         gap:parseFloat(getComputedStyle(el).rowGap),
@@ -4133,7 +4134,9 @@ async function verifyDailyArrangement(engine, width) {
         labelWidth:label.clientWidth,labelScrollWidth:label.scrollWidth,
         badge:short.querySelector('.cal-child-count-badge').getBoundingClientRect().height};
     });
-    assert(density.height>=28&&density.height<=29&&density.leafHeight>=28&&density.leafHeight<=29,JSON.stringify(density));
+    // At 320px the longer parent title can need two lines. All cards
+    // preserve wrapped text, while single-line leaves stay at 28px.
+    assert(density.height>=28&&density.height<=Math.max(29,density.parentLabelHeight+12)&&density.leafHeight>=28&&density.leafHeight<=29,JSON.stringify(density));
     assert(Math.abs(density.font-.70)<.01&&density.gap===5,JSON.stringify(density));
     assert(density.longHeight>density.height&&density.labelScrollWidth<=density.labelWidth+1&&density.badge>=14,JSON.stringify(density));
 
