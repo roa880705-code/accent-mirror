@@ -2104,6 +2104,16 @@
         nameModalOk.focus();
       }
 
+      // The date-title editor can open on pointerup; WebKit may still
+      // dispatch the compatibility mouse events of that same touch over
+      // the newly opened dialog. Require a fresh physical press for
+      // date-title dialog actions, as in the task choice dialog.
+      let dateDialogPressed = false;
+      const backdropEvent = showDateRange ? "pointerdown" : "mousedown";
+      function acceptsAction(e) {
+        return !showDateRange || !e || e.detail === 0 || dateDialogPressed;
+      }
+
       function cleanup(result) {
         nameModal.hidden = true;
         nameModalInput.hidden = false;
@@ -2113,11 +2123,12 @@
         nameModalOk.removeEventListener("click", onOk);
         nameModalDelete.removeEventListener("click", onDelete);
         nameModalCancel.removeEventListener("click", onCancel);
-        nameModal.removeEventListener("mousedown", onBackdrop);
+        nameModal.removeEventListener(backdropEvent, onBackdrop);
         document.removeEventListener("keydown", onKeydown);
         resolve(result);
       }
-      function onOk() {
+      function onOk(e) {
+        if (!acceptsAction(e)) return;
         if (showDateRange) {
           let start = dateRangeStartInput.value || initialStart || todayStr();
           let end = dateRangeEndInput.value || start;
@@ -2139,15 +2150,18 @@
       }
       // 削除は「名前欄を空にしてOKする」のと同じ扱い(既存の空欄=削除の
       // 判定ロジックをそのまま使い回す)。
-      function onDelete() {
+      function onDelete(e) {
+        if (!acceptsAction(e)) return;
         nameModalInput.value = "";
         onOk();
       }
-      function onCancel() {
+      function onCancel(e) {
+        if (!acceptsAction(e)) return;
         cleanup(showInput || showDuration || showDateRange ? null : false);
       }
       function onBackdrop(e) {
         if (e.target === nameModal) onCancel();
+        else dateDialogPressed = true;
       }
       function onKeydown(e) {
         if (e.key === "Enter") {
@@ -2161,7 +2175,7 @@
       nameModalOk.addEventListener("click", onOk);
       nameModalDelete.addEventListener("click", onDelete);
       nameModalCancel.addEventListener("click", onCancel);
-      nameModal.addEventListener("mousedown", onBackdrop);
+      nameModal.addEventListener(backdropEvent, onBackdrop);
       document.addEventListener("keydown", onKeydown);
     });
   }

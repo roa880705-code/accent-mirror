@@ -5025,8 +5025,19 @@ async function verifyMultiDateTitles(engine,width,scheme='light') {
     assert.equal(await weekly.locator('.calendar-day-header').count(),7);
     await assertSpan(band(weekly,'travel'),header('2026-12-11'),header('2026-12-13'),false,true);
     assert.equal(await band(weekly,'meeting').count(),1);
+    // Diagnose touch compatibility events without relying on a synthetic
+    // click; a real mobile tap must keep the date-range editor open.
+    await page.evaluate(()=>{
+      window.titleTapEvents=[];
+      for(const type of ['pointerdown','pointerup','pointercancel','mousedown','mouseup','click']){
+        document.addEventListener(type,e=>{
+          if(window.titleTapEvents.length<40)window.titleTapEvents.push([type,String(e.target.className||e.target.id),e.detail,document.getElementById('nameModal').hidden]);
+        },true);
+      }
+    });
     await band(weekly,'travel').tap();
-    await page.locator('#nameModal').waitFor();
+    try { await page.locator('#nameModal').waitFor(); }
+    catch(error) { throw new Error('Date-title tap did not keep editor open: '+JSON.stringify(await page.evaluate(()=>window.titleTapEvents)),{cause:error}); }
     assert.equal(await page.locator('#nameModalInput').inputValue(),'旅行・変更');
     await page.locator('#nameModalCancel').tap();
     assert.equal(await page.locator('.tab-weekly.active').count(),1);
