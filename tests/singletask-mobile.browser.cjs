@@ -5646,7 +5646,10 @@ async function verifyTaskWorkflow(engine, width=390, scheme='light') {
       assert.equal(await badge.count(),next?1:0,label);
       if(next){
         assert.equal(await badge.getAttribute('data-count'),String(count),label);
-        assert.equal(await badge.evaluate(e=>getComputedStyle(e,'::before').content),'"→'+count+'"');
+        // WebKit serializes adjacent generated strings separately; Chromium
+        // combines them into one string. Both render the same arrow and count.
+        const content=await badge.evaluate(e=>getComputedStyle(e,'::before').content);
+        assert.equal(content.replace(/"\s+"/g,''),'"→'+count+'"');
       }
       assert.equal(await c.locator('.cal-unplanned-chip-label').textContent(),label);
     };
