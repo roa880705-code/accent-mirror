@@ -152,3 +152,41 @@ test('vertical branch geometry uses an outside root lane and separate nested lan
   assert.equal(spine(aLines).y,a.bottom);
   assert.equal(spine(bLines).y,b.bottom);
 });
+
+test('unlimited tree retains every level on narrow and wide layouts',()=>{
+  for(const mobile of [true,false]){
+    const {sandbox}=harness(mobile);
+    const deep=Array.from({length:12},(_,i)=>node('level'+i));
+    deep.slice(0,-1).forEach((n,i)=>n.children.push(deep[i+1]));
+    const result=sandbox.buildTasklistTreeGrid(deep[0],t=>t.children,Infinity,chip);
+    assert.deepEqual(buttons(result).map(e=>e.textContent),deep.map(t=>t.id));
+    if(!mobile){
+      assert.equal(result.children.length,12);
+      assert.equal(result.children[11].children[0].textContent,'第11階層');
+      assert.match(result.style.gridTemplateColumns,/repeat\(12,/);
+    }
+  }
+});
+
+test('parent completion checks all descendants, not just leaves or tasks with successors',()=>{
+  const notices=[];
+  const sandbox={openModal:opt=>notices.push(opt),workflowNextTasks:()=>[]};
+  vm.runInNewContext(section('  function unfinishedPlanDescendantCount(', '  function workflowSignature('),sandbox);
+  const children=[
+    {id:'a',parentId:null,done:false},
+    {id:'b',parentId:'a',done:true},
+    {id:'c',parentId:'b',done:false},
+    {id:'d',parentId:'c',done:false},
+    {id:'other',parentId:null,done:false},
+  ];
+  const root={children};
+  assert.equal(sandbox.unfinishedPlanDescendantCount(root),4);
+  assert.equal(sandbox.unfinishedPlanDescendantCount(root,'a'),2);
+  assert.equal(sandbox.unfinishedPlanDescendantCount(root,'b'),2);
+  assert.equal(sandbox.workflowCanAdvance(root),false);
+  assert.match(notices[0].title,/4件あるため、完了できません/);
+  assert.equal(notices[0].notice,true);
+  assert.equal(sandbox.hasFinishedPlanAncestor(root,children[3]),true);
+  children.forEach(c=>c.done=true);
+  assert.equal(sandbox.workflowCanAdvance(root),true);
+});

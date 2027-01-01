@@ -2098,13 +2098,14 @@
   const nameModalOk = document.getElementById("nameModalOk");
   const nameModalCancel = document.getElementById("nameModalCancel");
 
-  function openModal({ title, showInput, showDuration, showDateRange, showDelete, initialValue, initialStart, initialEnd }) {
+  function openModal({ title, showInput, showDuration, showDateRange, showDelete, initialValue, initialStart, initialEnd, notice = false }) {
     return new Promise((resolve) => {
       nameModalTitle.textContent = title;
       nameModalInput.hidden = !showInput;
       nameModalDuration.hidden = !showDuration;
       nameModalDateRange.hidden = !showDateRange;
       nameModalDelete.hidden = !showDelete;
+      nameModalCancel.hidden = notice;
       if (showInput) nameModalInput.value = initialValue || "";
       if (showDuration) {
         durationHoursInput.value = "0";
@@ -2141,6 +2142,7 @@
         nameModalDuration.hidden = true;
         nameModalDateRange.hidden = true;
         nameModalDelete.hidden = true;
+        nameModalCancel.hidden = false;
         nameModalOk.removeEventListener("click", onOk);
         nameModalDelete.removeEventListener("click", onDelete);
         nameModalCancel.removeEventListener("click", onCancel);
@@ -3469,6 +3471,7 @@
   // ものが上に来るよう配列の先頭に足す。ユーザー側で編集する仕組みでは
   // なく、開発側が更新を伝えるための一方向の掲示板。
   const ANNOUNCEMENTS = [
+    { date: "2027-01-02", text: "子タスクの階層制限をなくし、未完了の子孫がある親タスクは完了できないようにしました。タスクページもよりコンパクトに表示します。" },
     { date: "2027-01-01", text: "タスクに「待」の印と次タスクを設定できます。次タスクは完了時に発生し、予定化したタスクは同じ日時を引き継ぎます。" },
     { date: "2027-01-01", text: "予定の詳細を開いたり高さを調整したりしても、選択中の予定が時間軸から見切れないよう自動調整します。閉じると元のスクロール位置に戻ります。" },
     { date: "2027-01-01", text: "デイリー・3日・ウィークリーの過ぎた日の青い斜線を日付ヘッダーだけに表示し、時間帯のスケジュール欄を見やすくしました。" },
@@ -3581,7 +3584,7 @@
   // --- 設定ページ: よくある質問 ---
   const FAQ_ITEMS = [
     { q: "繰越・今日中・今週中・いつか・スケジュールは何が違いますか?", a: "「繰越」は日付をまたいだ未完了タスクの置き場です。時間付きの緑のタスクも時間指定を解除して繰り越します。以前の緑のタスクが取り残された場合は、過去の予定の詳細から「今日の繰越へ追加」を選べます。「今日中」「今週中」「いつか」は期限ごとのタスクの置き場です。「週」「日」のタスク表示をONにすると、タスクを時間軸にドラッグして取り組む時間を決められます。" },
-    { q: "子タスクはどうやって追加しますか?", a: "いつか欄や予定詳細のタスクを長押しせずに軽くタップすると、変更・削除に加えて「子タスクを追加」の選択肢が出ます。子タスク・孫タスク・ひ孫タスクまで階層を持たせられます。" },
+    { q: "子タスクはどうやって追加しますか?", a: "いつか欄や予定詳細のタスクを長押しせずに軽くタップすると、変更・削除に加えて「子タスクを追加」の選択肢が出ます。子タスクは何階層でも追加できます。未完了の子孫タスクがある親は完了できません。" },
     { q: "タスクの並び順はどうやって変えますか?", a: "チップを長押しして保持してから、横方向にドラッグすると並べ替えられます。保持後は指が多少上下にぶれても並べ替えのまま続けられ、トレイの端まで持っていくと自動でスクロールして見えていなかった項目も並べ替え対象にできます。" },
     { q: "バッファ(移動時間)とは何ですか?どう設定しますか?", a: "予定の前後に確保しておきたい移動時間などの余白です。予定をタップして詳細を開くと「バッファ」欄があり、前後それぞれ何分か入力できます。不要になったら「クリア」で一括で外せます。" },
     { q: "時限・時間割の設定はどこでしますか?", a: "歯車の設定から「時間割」を開き、「時間割を利用する」をオンにします。時限表示で各コマの時刻・記号を設定し、曜日ごとに科目名を入力できます。週の日付欄・日の「…」内で、その日の時間割を切り替えられます。" },
@@ -4942,10 +4945,10 @@
   }
 
   // 予定にぶら下げる子タスク: 要素の形(id/parentId)はいつかツリーと揃えて
-  // あり、深さも同じ3段(子/孫/ひ孫)まで対応しているので、将来「いつかの
+  // あり、任意の深さに対応しているので、将来「いつかの
   // 親タスクを子孫ごとスケジュールにはめ込む」機能が来た時に、そのツリーを
   // そのままコピーしてこられる下地になっている。
-  const PLAN_CHILD_MAX_DEPTH = 3; // 子=1, 孫=2, ひ孫=3(いつかツリーのSOMEDAY_MAX_DEPTHと同じ深さ)
+  const PLAN_CHILD_MAX_DEPTH = Infinity; // 階層に固定上限を設けない
   const PLAN_CHILD_LABELS = ["子タスク名を入力", "孫タスク名を入力", "ひ孫タスク名を入力"];
 
   function planLeafChildCount(plan) {
@@ -4990,8 +4993,7 @@
   // ドロップした時に使う: rootTaskの子孫全員を、いつか側のid/parentIdでは
   // なく新しいplanchild id/parentIdへ振り直しつつコピーする(いつか側の
   // idを再利用すると、後で片方だけ削除・編集した時に意図せずもう片方の
-  // データへ影響してしまうため)。深さはいつか・予定どちらもmax 3階層
-  // (子/孫/ひ孫)で揃えてあるので、そのまま収まる。
+  // データへ影響してしまうため)。深さに関係なく階層構造をそのまま引き継ぐ。
   function buildPlanChildrenFromSomedayTask(rootTask) {
     const result = [];
     // several ids can be minted within the same millisecond here (a
@@ -5013,14 +5015,13 @@
 
   // 上のbuildPlanChildrenFromSomedayTaskの逆向き: 予定をいつかトレイへ
   // ドラッグで戻した時、その予定の子タスクツリーの階層構造を保ったまま
-  // いつか側へ複製する。スケジュール中に完了扱いにした子タスク(葉のみ
-  // 完了にできる)は戻さず除外する。
+  // いつか側へ複製する。スケジュール中に完了扱いにした子タスクは戻さず除外する。
   function restorePlanChildrenToSomeday(plan, rootSomedayId) {
     const stamp = Date.now();
     let counter = 0;
     function walk(planParentId, somedayParentId) {
       planChildrenOf(plan, planParentId).forEach((child) => {
-        if (child.done) return; // スケジュール中に完了した子タスクは戻さない
+        if (child.done) { walk(child.id, somedayParentId); return; }
         const newId = `someday_${stamp}_${counter++}_${Math.random().toString(36).slice(2, 7)}`;
         someday.push({ id: newId, label: child.label, parentId: somedayParentId, ...taskTimerLink(child),
           ...(child.memo !== undefined ? {memo: child.memo} : {}) });
@@ -5030,31 +5031,9 @@
     walk(null, rootSomedayId);
   }
 
-  // 予定の子タスクツリーの実際の深さ(完了済み=戻らない葉は数えない) —
-  // 元ひ孫だった予定が、スケジュール中に自分の子タスクを新しく抱えた
-  // ケースで、元の場所へ戻すと深さ超過にならないかを調べるのに使う。
-  function planChildrenSubtreeMaxDepth(plan) {
-    function depthOf(parentId) {
-      const kids = planChildrenOf(plan, parentId).filter((k) => !k.done);
-      if (!kids.length) return 0;
-      return 1 + Math.max(...kids.map((k) => depthOf(k.id)));
-    }
-    return depthOf(null);
-  }
-
-  // 予定をいつかトレイへ戻す際の入口: 予定自身をルートとして追加した
-  // うえで、子タスクツリーがあれば(完了済みを除いて)そのまま複製する。
-  // 例えば元々ひ孫階層だったタスクが、予定として存在していた間に自分の
-  // 子タスクを新たに抱えていた場合、元の親(孫)の下へそのまま戻すと
-  // いつかツリーの上限(ひ孫まで)を超えてしまう — その時は元の親には
-  // 戻さず、収まるようトップレベルへ戻す(子タスクを失わせないため)。
+  // 予定と未完了の子孫を、元の親が残っている場合はその下に戻す。
   function restorePlanToSomeday(plan, parentId, linkedItem = plan) {
-    let targetParentId = parentId;
-    if (targetParentId) {
-      const parentDepth = somedayTaskDepth(someday.find((t) => t.id === targetParentId));
-      const childDepth = plan.children && plan.children.length ? planChildrenSubtreeMaxDepth(plan) : 0;
-      if (parentDepth + 1 + childDepth > SOMEDAY_MAX_DEPTH) targetParentId = null;
-    }
+    const targetParentId = somedayRestoreParentId(parentId);
     const rootId = `someday_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     someday.push({ id: rootId, label: plan.label, parentId: targetParentId, ...taskTimerLink(linkedItem), ...taskWorkflowLink(plan), ...(plan.memo !== undefined ? {memo: plan.memo} : {}) });
     if (plan.children && plan.children.length) restorePlanChildrenToSomeday(plan, rootId);
@@ -5068,14 +5047,14 @@
   // 同じ方針)。
   function planChildrenSubtreeForThisWeek(plan) {
     const result = [];
-    function walk(planParentId) {
+    function walk(planParentId, activeParentId) {
       planChildrenOf(plan, planParentId).forEach((child) => {
-        if (child.done) return;
-        result.push({ id: child.id, label: child.label, parentId: child.parentId || null, done: false, ...taskTimerLink(child) });
-        walk(child.id);
+        if (child.done) { walk(child.id, activeParentId); return; }
+        result.push({ id: child.id, label: child.label, parentId: activeParentId, done: false, ...taskTimerLink(child), ...(child.memo !== undefined ? {memo: child.memo} : {}) });
+        walk(child.id, child.id);
       });
     }
-    walk(null);
+    walk(null, null);
     return result;
   }
 
@@ -5096,11 +5075,16 @@
   // 掘り下げ中の1本」だけでなく、木全体を常に全展開した状態で見せるため、
   // 一つ上の階層の全ノードそれぞれの子をまとめて返す。
   function planChildrenAtDepth(plan, depth) {
-    if (depth <= 1) return planChildrenOf(plan, null);
-    const parents = planChildrenAtDepth(plan, depth - 1);
-    const result = [];
-    parents.forEach((p) => result.push(...planChildrenOf(plan, p.id)));
-    return result;
+    let level = planChildrenOf(plan, null);
+    const visited = new Set(level.map(c => c.id));
+    for (let i = 1; i < depth && level.length; i++) {
+      level = level.flatMap(p => planChildrenOf(plan, p.id)).filter(c => {
+        if (visited.has(c.id)) return false;
+        visited.add(c.id);
+        return true;
+      });
+    }
+    return level;
   }
 
   // 子を持つノード(=線を引く必要がある箇所)を、そのノードと直接の子の
@@ -5154,7 +5138,7 @@
     titleEl.className = "calendar-unplanned-title";
     titleEl.textContent = title;
     header.appendChild(titleEl);
-    if (depth === 1) {
+    if (depth === 1 && !itemsArrayForDate(dateStr).find(it => it.planId === plan.id)?.completed) {
       const addBtn = document.createElement("button");
       addBtn.type = "button";
       addBtn.className = "calendar-someday-add";
@@ -5188,12 +5172,13 @@
     const wrap = document.createElement("div");
     wrap.className = "cal-plan-children";
 
-    const col1 = buildPlanChildColumn(dateStr, plan, "子タスク", 1);
-    wrap.appendChild(col1);
-    const col2 = buildPlanChildColumn(dateStr, plan, "孫タスク", 2);
-    if (col2) wrap.appendChild(col2);
-    const col3 = buildPlanChildColumn(dateStr, plan, "ひ孫タスク", 3);
-    if (col3) wrap.appendChild(col3);
+    const titles = ["子タスク", "孫タスク", "ひ孫タスク"];
+    for (let depth = 1; depth <= PLAN_CHILD_MAX_DEPTH; depth++) {
+      const col = buildPlanChildColumn(dateStr, plan, titles[depth - 1] || `第${depth}階層`, depth);
+      if (!col) break;
+      wrap.appendChild(col);
+      if (depth > 3) wrap.classList.add("deep-tree");
+    }
 
     requestAnimationFrame(() => drawPlanChildConnectorLines(wrap, plan));
     return wrap;
@@ -5217,11 +5202,11 @@
       const parentRect = parentChip.getBoundingClientRect();
       const childRects = childChips.map((el) => el.getBoundingClientRect());
 
-      const parentY = parentRect.top + parentRect.height / 2 - rootRect.top;
-      const stemLeft = parentRect.right - rootRect.left;
+      const parentY = parentRect.top + parentRect.height / 2 - rootRect.top + containerEl.scrollTop;
+      const stemLeft = parentRect.right - rootRect.left + containerEl.scrollLeft;
       const childAnchors = childRects.map((r) => ({
-        y: r.top + r.height / 2 - rootRect.top,
-        left: r.left - rootRect.left,
+        y: r.top + r.height / 2 - rootRect.top + containerEl.scrollTop,
+        left: r.left - rootRect.left + containerEl.scrollLeft,
       }));
       const branchX = Math.max(stemLeft + 2, Math.min(...childAnchors.map((a) => a.left)) - SOMEDAY_BRANCH_GAP);
       const allY = [parentY, ...childAnchors.map((a) => a.y)];
@@ -5237,11 +5222,11 @@
   }
 
   function promptPlanChildEditOrAddChild(dateStr, plan, child, depth) {
-    // 子を持つノードは掘り下げ途中の未確定な括りなので、いつかと同じく
-    // 葉タスクだけ完了を出す。
-    const showComplete = !planChildrenOf(plan, child.id).length;
+    // 親も完了できるが、未完了の子孫がある間は保存処理で拒否する。
+    const rootCompleted = !!itemsArrayForDate(dateStr).find(it => it.planId === plan.id)?.completed;
+    const showComplete = true;
     openTaskChoiceModal(child, {
-      showAddChild: depth < PLAN_CHILD_MAX_DEPTH,
+      showAddChild: !child.done && !rootCompleted && !hasFinishedPlanAncestor(plan, child),
       showComplete,
       completeLabel: child.done ? "完了を取り消す" : "完了",
       showMemo: true,
@@ -5273,7 +5258,7 @@
           showPlanDetail(dateStr, plan);
         });
       } else if (choice === "addChild") {
-        openNameModal("", PLAN_CHILD_LABELS[depth]).then((name) => {
+        openNameModal("", (PLAN_CHILD_LABELS[depth] || "子タスク名を入力")).then((name) => {
           if (name === null || !name.trim()) return;
           const label = name.trim();
           if (!label) return;
@@ -5284,8 +5269,7 @@
           showPlanDetail(dateStr, plan);
         });
       } else if (choice === "complete") {
-        captureUndoSnapshot();
-        if (!toggleWorkflowChild(plan, child)) return;
+        if (!toggleWorkflowChild(plan, child, rootCompleted)) return;
         if (child.done) recordTasklistCompletion(child, todayStr(), plan.label);
         else forgetTasklistCompletion(child);
         saveState();
@@ -5641,7 +5625,7 @@
         // 完了にしてもplan自体はグリッドに残るので、monthlyBtnと同じく
         // パネルを作り直して
         // ボタンのラベル切り替えを反映する。
-        toggleItemCompleted(dateStr, item);
+        if (toggleItemCompleted(dateStr, item) === false) return;
         // A successor takes the exact slot; the predecessor survives in history.
         const successor = item.flowAdvance?.originalPlan && plansForDate(dateStr).find(p => p.flow?.id === item.flowAdvance.id);
         if (successor) {
@@ -7303,7 +7287,7 @@
   // a top-level task with at least one child renders filled-in as a
   // "parent" and, once tapped, shows its children in a second tray
   // ("子タスク") instead of opening the rename/add-subtask choice.
-  const SOMEDAY_MAX_DEPTH = 3; // deepest tappable level (0=いつか .. 3=ひ孫タスク)
+  const SOMEDAY_MAX_DEPTH = Infinity; // 任意の深さまで追加可能
   const SOMEDAY_CHILD_LABELS = ["子タスク名を入力", "孫タスク名を入力", "ひ孫タスク名を入力"];
   // activeSomedayIds[i] = the task (at depth i) whose children populate the
   // depth-(i+1) tray; e.g. activeSomedayIds[0] drives 子タスク's contents.
@@ -7594,13 +7578,6 @@
   // 移動)の両方を、いつかチップの長押し→ドラッグ(reorderフェーズ)から
   // 続けて行えるようにする(onSomedayChipDragMove/End参照)。
 
-  // taskId自身のサブツリー(子孫)の最大の深さ — 子を持たない葉なら0。
-  function subtreeMaxDepth(taskId) {
-    const children = childrenOf(taskId);
-    if (!children.length) return 0;
-    return 1 + Math.max(...children.map((c) => subtreeMaxDepth(c.id)));
-  }
-
   // ancestorId が taskId の祖先(親、親の親、…)かどうか — これが真の
   // 相手の下へ移動しようとするのは、自分の子孫の下へ潜り込むことになり
   // 循環が生まれるので禁止する。
@@ -7614,15 +7591,12 @@
   }
 
   // taskをnewParentId(nullならトップレベル)の下へ配置転換してよいか —
-  // 自分自身/自分の子孫の下(循環)、既に今の親と同じ(無意味)、移動後に
-  // 自分のサブツリーの最深部がひ孫より深くなってしまう場合は不可。
+  // 自分自身・自分の子孫の下(循環)、既に今の親と同じ場合は不可。
   function canReparentSomedayUnder(task, newParentId) {
     if (newParentId === task.id) return false;
     if ((task.parentId || null) === (newParentId || null)) return false;
     if (newParentId && isSomedayAncestor(task.id, newParentId)) return false;
-    const newParentDepth = newParentId ? somedayTaskDepth(someday.find((t) => t.id === newParentId)) : -1;
-    const newDepth = newParentDepth + 1;
-    return newDepth + subtreeMaxDepth(task.id) <= SOMEDAY_MAX_DEPTH;
+    return !newParentId || someday.some(t => t.id === newParentId);
   }
 
   // 実際に配置転換を行う — 子孫はtask.parentIdの変更だけで自動的に一緒に
@@ -7663,7 +7637,7 @@
       if (activeSomedayIds.includes(task.id)) chip.classList.add("active-parent");
       const base = ensureParentColor(rootSomedayTask(task));
       chip.style.borderColor = base;
-      chip.style.background = lightenHex(base, SOMEDAY_FILL_LIGHTEN[depth] || 0);
+      chip.style.background = lightenHex(base, SOMEDAY_FILL_LIGHTEN[Math.min(depth, SOMEDAY_FILL_LIGHTEN.length - 1)] || 0);
       // the class's white text (for a full-strength fill) stops reading
       // well once the fill has faded most of the way toward white
       chip.style.color = depth >= 2 ? "var(--ink)" : "#fff";
@@ -7728,7 +7702,7 @@
     function walk(task, depth) {
       if (depth >= SOMEDAY_MAX_DEPTH) return;
       sortSomedayChildrenForTree(childrenOf(task.id)).forEach((child) => {
-        levels[depth + 1].push(child);
+        (levels[depth + 1] ||= []).push(child);
         walk(child, depth + 1);
       });
     }
@@ -8033,14 +8007,49 @@
     };
   }
 
+  // Every active descendant must finish, including intermediate parents.
+  // Plan children are a flat array; a nested child itself has no children property.
+  function unfinishedPlanDescendantCount(root, parentId = null) {
+    const nodes = root.children || [];
+    if (parentId === null) return nodes.filter(c => !c.done).length;
+    const reached = new Set([parentId]);
+    const pending = [parentId];
+    let count = 0;
+    while (pending.length) {
+      const id = pending.pop();
+      for (const child of nodes) {
+        if (child.parentId !== id || reached.has(child.id)) continue;
+        reached.add(child.id);
+        pending.push(child.id);
+        if (!child.done) count++;
+      }
+    }
+    return count;
+  }
+
+  function requireFinishedDescendants(count) {
+    if (!count) return true;
+    openModal({ title: `未完了の子タスクが${count}件あるため、完了できません。すべての子タスクを完了してください。`, notice: true });
+    return false;
+  }
+
+  function hasFinishedPlanAncestor(root, child) {
+    const visited = new Set([child.id]);
+    let parentId = child.parentId;
+    while (parentId && !visited.has(parentId)) {
+      visited.add(parentId);
+      const parent = (root.children || []).find(c => c.id === parentId);
+      if (!parent) break;
+      if (parent.done) return true;
+      parentId = parent.parentId;
+    }
+    return false;
+  }
+
   function workflowCanAdvance(task) {
+    if (!requireFinishedDescendants(unfinishedPlanDescendantCount(task))) return false;
     const next = workflowNextTasks(task)[0];
     if (!next) return true;
-    const children = task.children || [];
-    if (children.some(child => !child.done && !children.some(t => t.parentId === child.id))) {
-      openConfirmModal("未完了の子タスクがあります。子タスクを完了してから次タスクへ進んでください。");
-      return false;
-    }
     // IDs are unique, independent of labels. Refuse to overwrite or duplicate
     // an active successor if it already exists (e.g. a partially synced edit).
     const contains = tasks => tasks.some(t => !t.completed && !t.done && t.flow?.id === next.id ||
@@ -8155,14 +8164,20 @@
     return true;
   }
 
-  function toggleWorkflowChild(root, child) {
-    if (!child.done && !workflowCanAdvance(child)) return false;
+  function toggleWorkflowChild(root, child, rootCompleted = false) {
+    if (child.done && (rootCompleted || hasFinishedPlanAncestor(root, child))) {
+      openModal({ title: "親タスクが完了済みです。先に親タスクの完了を取り消してください。", notice: true });
+      return false;
+    }
+    if (!child.done && (!requireFinishedDescendants(unfinishedPlanDescendantCount(root, child.id)) || !workflowCanAdvance(child))) return false;
     if (child.done && child.flowAdvance) {
       const next = root.children?.find(t => t.flow?.id === child.flowAdvance.id);
       if (!next || !workflowUntouched(next, child.flowAdvance) || planChildrenOf(root, next.id).length) return workflowUndoBlocked();
+      captureUndoSnapshot();
       root.children.splice(root.children.indexOf(next), 1);
       delete child.flowAdvance;
     } else if (!child.done) {
+      captureUndoSnapshot();
       const next = nextWorkflowTask(child);
       if (next) {
         const successor = { ...next, id: next.flow.id, parentId: child.parentId || null, done: false };
@@ -8170,6 +8185,7 @@
         child.flowAdvance = workflowAdvanceRecord(successor, "child");
       }
     }
+    else captureUndoSnapshot();
     child.done = !child.done;
     return true;
   }
@@ -8515,16 +8531,15 @@
   // so either one offers the same 変更修正/子タスク追加/削除 choice instead
   // of a parent tap ever forcing straight into rename.
   function promptSomedayEditOrAddChild(task, depth) {
-    // 親(子タスクを持つ)は掘り下げ途中の未確定な括りなので、確定した1件
-    // として完了扱いにはできない — 葉タスクだけ完了を出す。
-    const showComplete = !isParentTask(task.id);
+    // 子を持つ親の完了は、子孫がすべて完了した後だけ許可する。
+    const showComplete = true;
     openTaskChoiceModal(task, { showAddChild: depth < SOMEDAY_MAX_DEPTH, showComplete, showMemo: true }).then((choice) => {
       if (choice === "workflow" || choice === "waiting") {
         applyWorkflowChoice(task, choice, saveSomeday, null);
       } else if (choice === "edit") {
         renameSomedayTask(task);
       } else if (choice === "addChild") {
-        openNameModal("", SOMEDAY_CHILD_LABELS[depth]).then((name) => {
+        openNameModal("", (SOMEDAY_CHILD_LABELS[depth] || "子タスク名を入力")).then((name) => {
           if (name === null) return;
           const label = name.trim();
           if (!label) return;
@@ -8557,7 +8572,7 @@
   // 外れて今日のitemになる」変換 — ただしplanIdは持たず、completed:trueで
   // 今日のログにだけ実績として残る(今日のロールオーバーで消える)。
   function completeSomedayTask(task) {
-    if (!workflowCanAdvance(task)) return;
+    if (!requireFinishedDescendants(tasklistSomedayFamily(task).length - 1) || !workflowCanAdvance(task)) return;
     captureUndoSnapshot();
     const sourceIndex = someday.indexOf(task);
     const sourceTask = JSON.parse(JSON.stringify(task));
@@ -8653,10 +8668,18 @@
   // なら逆に取り消して現役へ戻す。
   function toggleItemCompleted(dateStr, item) {
     const sourcePlan = item.planId && plansForDate(dateStr).find(p => p.id === item.planId);
-    if (!item.completed && !workflowCanAdvance(sourcePlan || item)) return;
+    if (!item.completed && !workflowCanAdvance(sourcePlan || item)) return false;
+    if (item.completed && item.tasklistSource?.kind === "someday") {
+      const parentId = item.tasklistSource.task.parentId;
+      if (parentId && !someday.some(t => t.id === parentId) &&
+          completedSourceItems("someday").some(t => t.tasklistSource.task.id === parentId)) {
+        openModal({ title: "親タスクが完了済みです。先に親タスクの完了を取り消してください。", notice: true });
+        return false;
+      }
+    }
     captureUndoSnapshot();
     if (item.completed) {
-      if (item.flowAdvance && !undoWorkflowSuccessor(item)) return;
+      if (item.flowAdvance && !undoWorkflowSuccessor(item)) return false;
       if (item.tasklistSource) {
         const source = item.tasklistSource;
         const restored = { ...source.task, label: item.label };
@@ -9026,6 +9049,11 @@
       chip.style.gridRow = String(depth);
       chip.style.gridColumn = first + " / " + nextColumn;
       chip.style.setProperty("--thisweek-depth", String(depth - 1));
+      if (depth > 3) wrap.classList.add("deep-tree");
+      if (depth >= 5) {
+        const label = chip.querySelector?.(".cal-unplanned-chip-label");
+        if (label) label.dataset.treeDepth = String(depth);
+      }
     }
     roots.forEach(child => appendSubtree(child, 1));
     return wrap;
@@ -10157,7 +10185,12 @@
 
     function appendBranch(list, task, depth) {
       const item = document.createElement("li");
+      item.dataset.treeDepth = String(depth);
       const chip = createChipFn(task, depth);
+      if (depth >= 5) {
+        const label = chip.querySelector?.(".cal-unplanned-chip-label");
+        if (label) label.dataset.treeDepth = String(depth);
+      }
       chip.dataset.somedayId = getId(task);
       item.appendChild(wrapTasklistStopwatch(chip));
       list.appendChild(item);
@@ -10166,6 +10199,7 @@
       if (children.length) {
         const branch = document.createElement("ul");
         branch.setAttribute("role", "list");
+        if (depth >= 4) branch.dataset.deep = "true";
         item.appendChild(branch);
         children.forEach((child) => appendBranch(branch, child, depth + 1));
       }
@@ -10186,7 +10220,7 @@
     function walk(task, depth) {
       if (depth >= maxDepth) return;
       getChildren(task).forEach((child) => {
-        levels[depth + 1].push(child);
+        (levels[depth + 1] ||= []).push(child);
         walk(child, depth + 1);
       });
     }
@@ -10194,6 +10228,10 @@
 
     const grid = document.createElement("div");
     grid.className = "tasklist-family-tree";
+    if (levels.length > 4) {
+      grid.classList.add("deep-tree");
+      grid.style.gridTemplateColumns = `repeat(${levels.length}, minmax(115px, 1fr))`;
+    }
     // 中身の有無に関わらず親/子/孫/ひ孫の4列を常に作る — 縦線と見出しで
     // 「どの列が何段目か」をどの家族(樹形図)でも同じ位置関係で示すため。
     levels.forEach((tasksAtDepth, depth) => {
@@ -10208,7 +10246,7 @@
 
       const label = document.createElement("div");
       label.className = "tasklist-family-tree-col-label";
-      label.textContent = TASKLIST_TREE_DEPTH_LABELS[depth] || "";
+      label.textContent = TASKLIST_TREE_DEPTH_LABELS[depth] || `第${depth}階層`;
       col.appendChild(label);
 
       const cell = document.createElement("div");
@@ -10364,7 +10402,7 @@
     if (isParentTask(task.id)) {
       const base = ensureParentColor(rootSomedayTask(task));
       chip.style.borderColor = base;
-      chip.style.background = lightenHex(base, SOMEDAY_FILL_LIGHTEN[depth] || 0);
+      chip.style.background = lightenHex(base, SOMEDAY_FILL_LIGHTEN[Math.min(depth, SOMEDAY_FILL_LIGHTEN.length - 1)] || 0);
       chip.style.color = depth >= 2 ? "var(--ink)" : "#fff";
     } else if (task.parentId) {
       chip.style.borderColor = ensureParentColor(rootSomedayTask(task));
@@ -10853,9 +10891,10 @@
   }
 
   function promptUnscheduledChildEdit(item, child, depth, persist) {
-    const showComplete = !planChildrenOf(item, child.id).length;
+    const rootCompleted = !!item.completed;
+    const showComplete = true;
     openTaskChoiceModal(child, {
-      showAddChild: depth < PLAN_CHILD_MAX_DEPTH,
+      showAddChild: !child.done && !rootCompleted && !hasFinishedPlanAncestor(item, child),
       showComplete,
       completeLabel: child.done ? "完了を取り消す" : "完了",
       showMemo: true,
@@ -10885,7 +10924,7 @@
           renderCalendar();
         });
       } else if (choice === "addChild") {
-        openNameModal("", PLAN_CHILD_LABELS[depth]).then((name) => {
+        openNameModal("", (PLAN_CHILD_LABELS[depth] || "子タスク名を入力")).then((name) => {
           if (name === null || !name.trim()) return;
           captureUndoSnapshot();
           addPlanChildToTree(item, child.id, name.trim());
@@ -10893,8 +10932,7 @@
           renderCalendar();
         });
       } else if (choice === "complete") {
-        captureUndoSnapshot();
-        if (!toggleWorkflowChild(item, child)) return;
+        if (!toggleWorkflowChild(item, child, rootCompleted)) return;
         if (child.done) recordTasklistCompletion(child, todayStr(), item.label);
         else forgetTasklistCompletion(child);
         saveState();
@@ -12065,13 +12103,6 @@
   function handleSomedayChipTap(task, forceExpanded) {
     const depth = somedayTaskDepth(task);
     const expandAll = somedayExpandAll || forceExpanded;
-
-    if (depth >= SOMEDAY_MAX_DEPTH) {
-      // the deepest level (ひ孫タスク): always a leaf, so no 子タスク追加
-      // option, but 変更修正/削除 is still offered like every other level
-      promptSomedayEditOrAddChild(task, depth);
-      return;
-    }
 
     if (isParentTask(task.id)) {
       // already has subtasks of its own: tapping it drills into the next

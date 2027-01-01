@@ -73,7 +73,7 @@ for (const width of [320, 390, 430]) {
       const labels = await tree.locator('.cal-unplanned-chip-label').allTextContents();
       assert.deepEqual(labels,expected);
       const rects = await tree.locator('button.cal-unplanned-chip').evaluateAll(els => els.map(e => {const r=e.getBoundingClientRect(); return {x:r.x,right:r.right,w:r.width,h:r.height,scroll:e.querySelector('span').scrollWidth,client:e.querySelector('span').clientWidth};}));
-      assert(rects.every(r=>r.x>=0 && r.right<=width && r.h>=44 && r.w>=170 && r.scroll<=r.client+1),JSON.stringify(rects));
+      assert(rects.every(r=>r.x>=0 && r.right<=width && r.h>=36 && r.w>=170 && r.scroll<=r.client+1),JSON.stringify(rects));
       assert(rects[0].x<rects[1].x && rects[1].x<rects[2].x && rects[2].x<rects[3].x && rects[1].x===rects[4].x);
       const tabs=await page.locator('.tab-btn').evaluateAll(els=>els.map(e=>({h:e.getBoundingClientRect().height,w:e.getBoundingClientRect().width})));
       assert(tabs.every(t=>t.h>=44 && t.w>=36));
@@ -1283,21 +1283,24 @@ async function verifyWeeklyChildCreation(engine) {
     await drill('calendar').getByText('新しい孫',{exact:true}).tap();
     await addChild('新しいひ孫','ひ孫タスク名を入力');
     await drill('calendar').getByText('新しいひ孫',{exact:true}).waitFor();
-    // Weekly view: edit the deepest node, but do not allow a fourth level.
+    // Weekly view: a great-grandchild can now have its own child.
     await switchTab(page,'weekly');
     if((await page.locator('#weeklyTaskVisibilityBtn').textContent())==='タスク OFF')await page.locator('#weeklyTaskVisibilityBtn').tap();
     await openFamily('weekly');
     await drill('weekly').getByText('新しいひ孫',{exact:true}).tap();
     await modal(page).waitFor();
-    assert.equal(await page.locator('#somedayChoiceAddChildBtn').isVisible(),false);
+    assert.equal(await page.locator('#somedayChoiceAddChildBtn').isVisible(),true);
     await page.locator('#somedayChoiceEditBtn').tap();
     await name('変更したひ孫');
     await drill('weekly').getByText('変更したひ孫',{exact:true}).waitFor();
+    await drill('weekly').getByText('変更したひ孫',{exact:true}).tap();
+    await addChild('第4階層','子タスク名を入力');
+    await drill('weekly').getByText('第4階層',{exact:true}).waitFor();
     const [item]=await saved();
-    const [child,second,grand,great]=item.children;
-    assert.deepEqual(item.children.map(c=>c.label),['新しい子','二番目の子','新しい孫','変更したひ孫']);
-    assert.deepEqual(item.children.map(c=>c.parentId),[null,null,child.id,grand.id]);
-    assert.equal(new Set(item.children.map(c=>c.id)).size,4);
+    const [child,second,grand,great,fourth]=item.children;
+    assert.deepEqual(item.children.map(c=>c.label),['新しい子','二番目の子','新しい孫','変更したひ孫','第4階層']);
+    assert.deepEqual(item.children.map(c=>c.parentId),[null,null,child.id,grand.id,great.id]);
+    assert.equal(new Set(item.children.map(c=>c.id)).size,5);
     // Confirm the actual stored tree survives reload.
     await page.reload();
     await switchTab(page,'tasklist');
@@ -1305,7 +1308,7 @@ async function verifyWeeklyChildCreation(engine) {
     // A descendant's child-count badge participates in its accessible
     // name. Match the exact visible label, not that combined name.
     const savedFamily=list(page).locator('.tasklist-family-block').filter({hasText:familyName});
-    for(const label of [familyName,child.label,second.label,grand.label,great.label])await savedFamily.getByText(label,{exact:true}).waitFor();
+    for(const label of [familyName,child.label,second.label,grand.label,great.label,fourth.label])await savedFamily.getByText(label,{exact:true}).waitFor();
     // Drag the parent from the alternate daily tray into the time grid.
     await switchTab(page,'daily');
     await changeLayout();
@@ -5817,3 +5820,82 @@ async function verifyWorkflowCountBadge(engine,width=390,scheme='light'){
 }
 test('task workflow count badges stay in 30-minute slots and coexist with child counts',async()=>{await verifyWorkflowCountBadge(browser,390);await verifyWorkflowCountBadge(browser,320,'dark');});
 test('WebKit task workflow count badges stay in 30-minute slots and coexist with child counts',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{const engine=await webkit.launch();try{await verifyWorkflowCountBadge(engine,390);await verifyWorkflowCountBadge(engine,320,'dark');}finally{await engine.close();}});
+
+async function verifyUnlimitedTaskHierarchy(engine, width=390, scheme='light'){
+  const somedayDeep=Array.from({length:9},(_,i)=>({id:'deep-s'+i,label:'いつか階層'+i,parentId:i?'deep-s'+(i-1):null}));
+  const {page,context,errors}=await open(width,844,true,scheme,somedayDeep,engine);
+  try{
+    const {daily,weekly}=await todayInfo(page);
+    await page.waitForFunction(()=>!!window.AppDataStorage.getItem("todoStopwatch:v6"));
+    const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    state.day=daily;
+    const rows=Array.from({length:6},(_,i)=>({id:'deep-p'+i,label:'予定階層'+(i+1),parentId:i?'deep-p'+(i-1):null,done:false}));
+    const plan={id:'deep-plan',label:'深い親予定',startMin:600,endMin:630,plannerKind:'task',blockDisplay:'children',children:rows,flow:{id:'deep-flow',waiting:false,next:[{id:'deep-next',label:'次の予定',waiting:false}]}};
+    const plain={id:'plain-plan',label:'通常の親タスク',startMin:660,endMin:690,plannerKind:'task',children:[{id:'plain-child',label:'未完了の子',parentId:null,done:false}]};
+    const item=(label,extra={})=>({label,elapsedMs:0,running:false,startedAt:null,planId:null,completed:false,priority:false,showOnMonthly:false,...extra});
+    state.items=[item(plan.label,{planId:plan.id}),item(plain.label,{planId:plain.id}),item('今日中の親',{children:[{id:'t-child',label:'今日中の子',parentId:null,done:false}]})];
+    await context.addInitScript(({daily,weekly,state,plan,plain})=>{
+      if(localStorage.getItem('deep-fixture'))return;
+      localStorage.setItem('deep-fixture','1');
+      const p='todoStopwatch:profile:v1:guest:todoStopwatch:';
+      localStorage.setItem(p+'v6',JSON.stringify(state));
+      localStorage.setItem(p+'plans:v1',JSON.stringify({[daily]:[plan,plain]}));
+      localStorage.setItem(p+'thisWeekTasks:v1',JSON.stringify({[weekly]:[{label:'今週中の親',children:[{id:'w-child',label:'今週中の子',parentId:null,done:false}]}]}));
+    },{daily,weekly,state,plan,plain});
+    await page.reload();
+    const read=key=>page.evaluate(k=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:'+k)||'null'),key);
+    const choose=async(locator,action)=>{
+      await locator.scrollIntoViewIfNeeded();
+      await locator.tap();
+      await modal(page).waitFor();
+      await page.locator('#somedayChoice'+action+'Btn').tap();
+    };
+    const blocked=async(count)=>{
+      await page.locator('#nameModal').waitFor();
+      assert.match(await page.locator('#nameModalTitle').textContent(),new RegExp('未完了の子タスクが'+count+'件'));
+      assert.equal(await page.locator('#nameModalCancel').isVisible(),false);
+      await page.locator('#nameModalOk').tap();
+      await page.locator('#nameModal').waitFor({state:'hidden'});
+    };
+    const deepFamily=list(page).locator('.tasklist-family-tree-compact').filter({hasText:'いつか階層0'});
+    assert.equal(await deepFamily.locator('button.cal-unplanned-chip').count(),9);
+    const bounds=await deepFamily.locator('button.cal-unplanned-chip').evaluateAll(els=>els.map(e=>{const r=e.getBoundingClientRect();return [r.left,r.right,r.width,r.height];}));
+    assert(bounds.every(([l,r,w,h])=>l>=0&&r<=width&&w>=160&&h>=36),JSON.stringify(bounds));
+    assert(bounds.slice(5).every(b=>b[0]===bounds[4][0]));
+    if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'deep-tasklist-'+width+'.png')});
+    await choose(chip(page,'いつか階層0'),'Complete');await blocked(8);
+    await choose(chip(page,'今週中の親'),'Complete');await blocked(1);
+    await choose(chip(page,'今日中の親'),'Complete');await blocked(1);
+    await choose(chip(page,'いつか階層8'),'AddChild');
+    await page.locator('#nameModalInput').fill('いつか階層9');
+    await page.locator('#nameModalOk').tap();
+    await chip(page,'いつか階層9').waitFor();
+    assert.equal((await read('someday:v1')).find(t=>t.label==='いつか階層9').parentId,'deep-s8');
+    await chip(page,'通常の親タスク').tap();
+    const detail=page.locator('#tasklistPlanDetailContent');
+    await detail.locator('.cal-plan-complete').tap();await blocked(1);
+    assert.equal((await read('v6')).items.find(t=>t.planId===plain.id).completed,false);
+    await page.locator('#tasklistPlanDetailCloseBtn').tap();
+    // Use the actual daily schedule editor for the parent with a successor.
+    await switchTab(page,'daily'); await page.locator('#calendarTodayBtn').tap();
+    await page.locator('#calendarWeekGrid .cal-plan-block').filter({hasText:'深い親予定'}).tap();
+    const calendarDetail=page.locator('#calendarDetail');
+    await calendarDetail.locator('.cal-plan-complete').tap();await blocked(6);
+    assert.equal((await read('plans:v1'))[daily].some(p=>p.label==='次の予定'),false);
+    assert.equal(await calendarDetail.locator('.cal-plan-child-col').count(),6);
+    await choose(calendarDetail.locator('[data-plan-child-id="deep-p0"]'),'Complete');await blocked(5);
+    // Complete from deepest to root in the scrollable plan detail.
+    for(let i=5;i>=0;i--){
+      await choose(calendarDetail.locator('[data-plan-child-id="deep-p'+i+'"]'),'Complete');
+      await page.waitForFunction(({daily,i})=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1'))[daily].find(p=>p.id==='deep-plan').children[i].done,{daily,i});
+    }
+    await calendarDetail.locator('.cal-plan-complete').tap();
+    await page.waitForFunction(daily=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1'))[daily].some(p=>p.label==='次の予定'),daily);
+    const after=(await read('plans:v1'))[daily];
+    assert.deepEqual(after.find(p=>p.label==='次の予定') && [after.find(p=>p.label==='次の予定').startMin,after.find(p=>p.label==='次の予定').endMin],[600,630]);
+    assert.equal(after.some(p=>p.id===plan.id),false);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+test('unlimited task hierarchy, compact deep trees and guarded parent completion in schedule and lists',async()=>{await verifyUnlimitedTaskHierarchy(browser);});
+test('WebKit unlimited task hierarchy and guarded parent completion',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{const engine=await webkit.launch();try{await verifyUnlimitedTaskHierarchy(engine,320,'dark');}finally{await engine.close();}});

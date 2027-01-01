@@ -5013,7 +5013,7 @@ body.account-gated #printArea {
   background: var(--planner-green-fill) !important;
   color: var(--planner-on-fill) !important;
 }
-:root[data-planner-colors="paper"] button.cal-unplanned-chip.parent:is([data-depth="1"],[data-depth="2"],[data-depth="3"]),
+:root[data-planner-colors="paper"] button.cal-unplanned-chip.parent:is([data-depth]:not([data-depth="0"])),
 :root[data-planner-colors="paper"] button.cal-unplanned-chip.parent[data-planner-ink] {
   background: color-mix(in srgb, var(--planner-ink, var(--planner-green)) 8%, var(--card-bg)) !important;
   color: var(--planner-ink, var(--planner-green)) !important;
@@ -5625,15 +5625,11 @@ body.account-gated #printArea {
 :root[data-planner-colors="paper"] .tasklist-timed-chip:has(> button.parent) > .tasklist-stopwatch:not(.completed):not(.running) {
   color: var(--planner-on-fill);
 }
-:root[data-planner-colors="paper"] .tasklist-timed-chip:has(> button.parent:is([data-depth="1"],[data-depth="2"],[data-depth="3"],[data-planner-ink])) > .tasklist-stopwatch:not(.completed):not(.running) {
+:root[data-planner-colors="paper"] .tasklist-timed-chip:has(> button.parent:is([data-depth]:not([data-depth="0"]),[data-planner-ink])) > .tasklist-stopwatch:not(.completed):not(.running) {
   color: var(--planner-green);
 }
 .tasklist-stopwatch.completed { color: var(--muted); cursor: default; }
 .tasklist-stopwatch:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
-@container (max-width: 185px) {
-  .tasklist-timed-chip > button.cal-unplanned-chip { min-height: 92px; padding: 8px 8px 44px; }
-  .tasklist-stopwatch { top: auto; bottom: 0; transform: none; min-height: 44px; }
-}
 .tasklist-timer-details[hidden] { display: none !important; }
 .tasklist-today-total {
   display: flex;
@@ -6554,4 +6550,91 @@ body:has(#tasklistPlanDetailModal:not([hidden])) #nameModal:not([hidden]) { z-in
   #weeklyWeekGrid .cal-plan-block.task-flow-next:not(.arrow-plan-block) .task-flow-count-badge { padding-inline: 1px; }
   #weeklyWeekGrid .cal-plan-block.task-flow-next:not(.arrow-plan-block) .cal-child-count-badge { min-width: 11px; height: 11px; }
   #weeklyWeekGrid .cal-plan-block.task-flow-next:not(.arrow-plan-block) .cal-child-count-badge::before { padding-inline: 1px; font-size: .46rem; line-height: 11px; }
+}
+
+/* Compact task page; calendar chips, dialog buttons and tabs keep their
+   existing touch dimensions. Deep trees scroll instead of crowding out time. */
+.tasklist-unified-list { gap: 6px; }
+.tasklist-unified-list .tasklist-list { gap: 4px; }
+.tasklist-unified-list button.cal-unplanned-chip {
+  min-height: 36px;
+  padding: 5px 9px;
+  font-size: .76rem;
+  line-height: 1.28;
+  border-radius: 8px;
+}
+.tasklist-unified-list .calendar-someday-add {
+  min-height: 36px;
+  padding: 5px 9px;
+  font-size: .76rem;
+}
+.tasklist-unified-list .tasklist-family-tree-cell,
+.tasklist-unified-list .tasklist-family-tree-col { gap: 4px; }
+.tasklist-timed-chip > button.cal-unplanned-chip {
+  min-height: 36px;
+  padding-right: 75px;
+}
+.tasklist-stopwatch {
+  min-width: 64px;
+  min-height: 36px;
+  gap: 3px;
+  padding: 3px 4px;
+  font-size: .65rem;
+}
+.tasklist-stopwatch-icon { font-size: .66rem; }
+@container (max-width: 145px) {
+  .tasklist-timed-chip > button.cal-unplanned-chip {
+    min-height: 64px;
+    padding: 5px 6px 32px;
+  }
+  .tasklist-stopwatch { top: auto; bottom: 0; transform: none; min-height: 32px; }
+}
+@media screen and (max-width: 600px) {
+  .tasklist-family-tree-compact li > ul {
+    margin: 4px 0 0 7px;
+    padding-left: 7px;
+  }
+  .tasklist-family-tree-compact li + li { margin-top: 4px; }
+  .tasklist-family-tree-compact li > ul > li::before {
+    left: -7px;
+    top: 18px;
+    width: 7px;
+  }
+  .tasklist-family-tree-compact li > ul[data-deep] {
+    margin-left: 0;
+    padding-left: 0;
+    border-left: 0;
+  }
+  .tasklist-family-tree-compact li > ul[data-deep] > li::before { display: none; }
+}
+.cal-unplanned-chip-label[data-tree-depth]::after {
+  content: " · " attr(data-tree-depth) "層";
+  font-size: .65em;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.cal-plan-children.deep-tree > .cal-plan-child-col {
+  flex: 0 0 96px;
+}
+.cal-plan-children.deep-tree .cal-unplanned-chip { touch-action: pan-x pan-y; }
+.tasklist-family-tree.deep-tree {
+  overflow-x: auto;
+  padding: 4px 0;
+}
+.tasklist-family-tree.deep-tree .cal-unplanned-chip:not(.tasklist-reorder-handle) { touch-action: pan-x pan-y; }
+.cal-thisweek-children:has(> .deep-tree),
+.calendar-unplanned-list:has(> .deep-tree) {
+  max-height: min(25dvh, 210px);
+  overflow-y: auto;
+  align-items: flex-start;
+}
+.cal-thisweek-children-grid.deep-tree > .cal-unplanned-chip { touch-action: pan-y; }
+#calendarCalendarView.daily-tasks-right .daily-task-stack .cal-thisweek-children:has(> .deep-tree),
+#calendarCalendarView.daily-tasks-right .daily-task-stack .calendar-unplanned-list:has(> .deep-tree) {
+  max-height: none;
+  overflow: visible;
+}
+#calendarCalendarView.daily-tasks-right .daily-task-stack .cal-thisweek-children-grid > .cal-unplanned-chip {
+  margin-left: calc(min(var(--thisweek-depth, 0), 4) * 9px);
+  width: calc(100% - min(var(--thisweek-depth, 0), 4) * 9px);
 }
