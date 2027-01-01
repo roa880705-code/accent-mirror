@@ -5193,6 +5193,14 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
     await page.exposeFunction('recordDateMarkVibrate',ms=>vibrates.push(ms));
     await page.evaluate(()=>Object.defineProperty(navigator,'vibrate',{configurable:true,value:ms=>window.recordDateMarkVibrate(ms)}));
     const point=async target=>{
+      // Raw pointer coordinates do not get Playwright's normal actionability
+      // checks. The active tab changes before its animated page is in place.
+      await page.waitForFunction(() => {
+        const p=document.querySelector('#pagesTrack > .page:not([inert])').getBoundingClientRect();
+        const v=document.getElementById('pages').getBoundingClientRect();
+        return Math.abs(p.left-v.left)<1 && Math.abs(p.width-v.width)<1;
+      });
+      await target.scrollIntoViewIfNeeded();
       const r=await target.boundingBox();
       return {x:r.x+r.width/2,y:r.y+r.height/2};
     };

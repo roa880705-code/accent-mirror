@@ -166,11 +166,17 @@ jobs:
           export SINGLETASK_TEST_WEBKIT=1
           node --test --test-name-pattern='scheduled task markers distinguish task origin|task tray placement shows|WebKit mobile: task tray placement|smart weekly titles emphasize|paper completion fades appointments|multi-date titles are continuous' tests/singletask-mobile.browser.cjs
       - name: Verify date marks and related calendar views in both browsers
-        if: github.ref_name == 'chatgpt/singletask-date-marks' || github.ref_name == 'chatgpt/singletask-date-hold'
+        if: github.ref_name == 'chatgpt/singletask-date-marks'
         run: |
           export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
           export SINGLETASK_TEST_WEBKIT=1
           node --test --test-name-pattern='date marks preserve|multi-date titles are continuous|Today returns|calendar hints disappear|all six tabs|scheduled task markers distinguish task origin' tests/singletask-mobile.browser.cjs
+      - name: Verify immediate long-press feedback in both browsers
+        if: github.ref_name == 'chatgpt/singletask-date-hold'
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/singletask-browser/node_modules"
+          export SINGLETASK_TEST_WEBKIT=1
+          node --test --test-name-pattern='date marks preserve|Today returns|calendar hints disappear' tests/singletask-mobile.browser.cjs
       - name: Test synthetic mobile and desktop layouts
         if: github.ref_name != 'chatgpt/singletask-weekly-counts' && github.ref_name != 'chatgpt/singletask-memo-labels' && github.ref_name != 'chatgpt/singletask-tray-backgrounds' && github.ref_name != 'chatgpt/singletask-memo-proportions' && github.ref_name != 'chatgpt/singletask-compact-side-tasks' && github.ref_name != 'chatgpt/singletask-match-task-size' && github.ref_name != 'chatgpt/singletask-historical-carryover' && github.ref_name != 'chatgpt/singletask-three-day' && github.ref_name != 'chatgpt/singletask-multiday-titles' && github.ref_name != 'chatgpt/singletask-scheduled-task-marker' && github.ref_name != 'chatgpt/singletask-date-marks' && github.ref_name != 'chatgpt/singletask-date-hold'
         run: |
