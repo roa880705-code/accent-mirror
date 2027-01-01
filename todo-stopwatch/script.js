@@ -5924,6 +5924,22 @@
     return nameInput;
   }
 
+  // A pointerup opens or resizes the editor before some browsers dispatch
+  // their compatibility click. Its new controls may be under the same finger;
+  // never let that single gesture also delete, complete, or edit a plan.
+  let ignorePlanCompatibilityClickUntil = 0;
+  function suppressPlanCompatibilityClick() {
+    ignorePlanCompatibilityClickUntil = performance.now() + 1000;
+  }
+  document.addEventListener("pointerdown", () => { ignorePlanCompatibilityClickUntil = 0; }, true);
+  document.addEventListener("click", e => {
+    if (e.detail !== 0 && performance.now() < ignorePlanCompatibilityClickUntil) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      ignorePlanCompatibilityClickUntil = 0;
+    }
+  }, true);
+
   // calendarDetailの上端のつまみをドラッグして、パネルの高さ(CSSの
   // max-height:28%の代わりに使うインラインmax-height)を調整する。上へ
   // ドラッグするほど広がる(つまみがパネルの上端にあり、下端は画面下に
@@ -5954,6 +5970,7 @@
       document.removeEventListener("pointermove", onMove);
       document.removeEventListener("pointerup", onUp);
       document.removeEventListener("pointercancel", onUp);
+      suppressPlanCompatibilityClick();
       keepSelectedPlanInView();
       schedulePlanViewport();
     }
@@ -5971,6 +5988,7 @@
   // 側の処理)ので、こちらはタップの場合にしか呼ばれない。
   function onPlanBlockClick(e, dateStr, plan) {
     if (e) {
+      if (e.type === "pointerup") suppressPlanCompatibilityClick();
       e.stopPropagation();
       vibrate(10);
     }
