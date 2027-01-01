@@ -3037,9 +3037,19 @@
     }) : null;
 
   const PLANNER_INKS = { pencil: "シャーペン", green: "緑", red: "赤", blue: "青", black: "黒" };
+  // Task origin is independent of the chosen ink. Older someday plans
+  // retain their origin field even when scheduled before plannerKind existed.
+  function isTaskOriginPlan(plan) {
+    return plan.plannerKind === "task" || Object.hasOwn(plan, "somedayParentId");
+  }
+
+  function calendarPlanTitleText(plan, name = plan.label) {
+    return isTaskOriginPlan(plan) ? `◦${name}` : name;
+  }
+
   function plannerInkForPlan(plan) {
     if (Object.hasOwn(PLANNER_INKS, plan.plannerInk)) return plan.plannerInk;
-    return plan.plannerKind === "task" || Object.hasOwn(plan, "somedayParentId") ? "green" : "pencil";
+    return isTaskOriginPlan(plan) ? "green" : "pencil";
   }
 
   // An elapsed appointment is a visual state only. Do not mark it completed
@@ -3277,6 +3287,7 @@
   // ものが上に来るよう配列の先頭に足す。ユーザー側で編集する仕組みでは
   // なく、開発側が更新を伝えるための一方向の掲示板。
   const ANNOUNCEMENTS = [
+    { date: "2027-01-01", text: "タスクをスケジュールに配置した予定は、日・3日・週の予定名の先頭に小さな丸（◦）を表示します。通常の予定には付きません。" },
     { date: "2026-12-31", text: "複数日の日付タイトルをマンスリー・週・3日の画面で日付をまたぐ1本の帯にまとめました。表示範囲をまたぐ端には継続マークを表示します。" },
     { date: "2026-12-31", text: "3日画面を追加しました。今日から連続3日間をメモ欄なしで表示し、左右で1日ずつ移動できます。今週中の欄は表示初日を含む週のタスクです。" },
     { date: "2026-12-27", text: "タスクページでカテゴリーをまたいで長押し移動できるようにしました。移動先のすき間にタスクを落とすとその位置に入り、スケジュール内へのドロップはできません。" },
@@ -5513,7 +5524,7 @@
     inkCaption.textContent = "インク色";
     const inkSelect = document.createElement("select");
     inkSelect.setAttribute("aria-label", "予定のインク色");
-    const autoInk = plan.plannerKind === "task" || Object.hasOwn(plan, "somedayParentId") ? "green" : "pencil";
+    const autoInk = isTaskOriginPlan(plan) ? "green" : "pencil";
     for (const [value, label] of [["auto", "自動（" + PLANNER_INKS[autoInk] + "）"], ...Object.entries(PLANNER_INKS)]) {
       const option = document.createElement("option");
       option.value = value;
@@ -12089,11 +12100,14 @@
               // still use the same plan object and pointer handler below.
               block.title = p.label;
               block.setAttribute("aria-label", p.label);
-              appendSmartPlanTitle(titleRow, smartCalendarTitles.get(p) || smartTitleParts(p.label));
+              const parts = smartCalendarTitles.get(p) || smartTitleParts(p.label);
+              // Prefix only the rendered primary run, after phrase analysis.
+              // The fitting algorithm measures the mark together with the text.
+              appendSmartPlanTitle(titleRow, { ...parts, primary: calendarPlanTitleText(p, parts.primary) });
             } else {
               const label = document.createElement("span");
               label.className = "cal-plan-name";
-              label.textContent = p.label;
+              label.textContent = calendarPlanTitleText(p);
               titleRow.appendChild(label);
             }
             const timeEl = document.createElement("span");

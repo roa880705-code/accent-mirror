@@ -1141,6 +1141,8 @@ async function verifyTaskTrayPlacementReadout(engine){
         const plans=await readPlans();
         const saved=plans[finalDate].find(p=>p.label===label);
         assert.deepEqual([saved.startMin,saved.endMin,saved.plannerKind],[minute+15,minute+45,'task']);
+        const rendered=page.locator('#'+prefix+'WeekGrid .calendar-day-col[data-date="'+finalDate+'"] .cal-plan-name').filter({hasText:'◦'+label});
+        assert.equal(await rendered.count(),1,'newly scheduled task shows the marker without changing the saved label');
         assert.equal(await source.count(),0);
       }
     };
@@ -5077,4 +5079,77 @@ test('multi-date titles are continuous across month, week and 3-day rows with ed
 });
 test('WebKit multi-date titles are continuous across month, week and 3-day rows',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();try{await verifyMultiDateTitles(engine,390);}finally{await engine.close();}
+});
+
+async function verifyScheduledTaskMarker(engine,width=390,scheme='light') {
+  const {page,context,errors}=await open(width,844,true,scheme,[],engine);
+  try {
+    const {daily,weekly}=await todayInfo(page);
+    const d=new Date(weekly+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+7);
+    const date=d.toISOString().slice(0,10);
+    const specs=[
+      {label:'普通の予定',task:false},
+      {label:'緑の通常予定',plannerInk:'green',task:false},
+      {label:'子なし',plannerKind:'task',task:true},
+      {label:'田中さんに資料を送付する',plannerKind:'task',plannerInk:'red',task:true},
+      {label:'旧いつか',somedayParentId:null,task:true},
+      {label:'授業',fromTimetable:true,task:false},
+      {label:'子つき予定',children:[{id:'child',label:'確認',parentId:null}],task:false}
+    ];
+    const plans=specs.map(({task,...p},i)=>({id:'marker-'+i,startMin:360+120*i,endMin:450+120*i,...p}));
+    const fixture={ [date]:plans };
+    await context.addInitScript(({daily,date,fixture})=>{
+      if(localStorage.getItem('task-marker-fixture'))return;
+      localStorage.setItem('task-marker-fixture','1');
+      const p='todoStopwatch:profile:v1:guest:todoStopwatch:';
+      localStorage.setItem(p+'plans:v1',JSON.stringify(fixture));
+      localStorage.setItem(p+'calendarHourRange:v1',JSON.stringify({startMin:300,endMin:1380}));
+      localStorage.setItem('todoStopwatch:weeklyWeekendVisible:v1','1');
+      localStorage.setItem('todoStopwatch:viewMemory:v1',JSON.stringify({version:1,day:daily,daily:date,weekly:date,threeDay:date,month:date.slice(0,7)+'-01',scroll:{}}));
+      for(const k of ['dailyArrowPlans','weeklyArrowPlans','dailySmartPlanTitles','smartPlanTitles'])localStorage.setItem('todoStopwatch:'+k+':v1','0');
+    },{daily,date,fixture});
+    await page.reload();
+    const saved=()=>page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1')));
+    const before=await saved();
+    const check=async (tab,smart,arrow)=>{
+      await switchTab(page,tab);
+      const grid=page.locator(tab==='daily'?'#calendarWeekGrid':'#weeklyWeekGrid');
+      const blocks=grid.locator('.calendar-day-col[data-date="'+date+'"] .cal-plan-block');
+      assert.equal(await blocks.count(),specs.length,tab);
+      assert.equal(await blocks.filter({has:page.locator('.plan-duration-arrow')}).count(),arrow?specs.length:0);
+      for(let i=0;i<specs.length;i++){
+        const p=specs[i],block=blocks.nth(i);
+        const label=block.locator(smart?'.smart-plan-primary':'.cal-plan-name');
+        const visible=await label.textContent();
+        assert.equal(visible.startsWith('◦'),p.task,JSON.stringify({tab,smart,arrow,label:p.label,visible}));
+        assert(!visible.startsWith('◦◦'));
+        if(!smart)assert.equal(visible,(p.task?'◦':'')+p.label);
+        if(smart||arrow)assert.equal(await block.getAttribute('title'),p.label);
+      }
+      assert.deepEqual(await saved(),before);
+    };
+    const setModes=async(smart,arrow)=>{
+      await switchTab(page,'settings');
+      if(!await page.locator('#smartPlanTitlesToggle').isVisible())await page.getByText('表示設定',{exact:true}).tap();
+      for(const id of ['smartPlanTitlesToggle','dailySmartPlanTitlesToggle'])await page.locator('#'+id).setChecked(smart);
+      for(const id of ['weeklyArrowPlansToggle','dailyArrowPlansToggle'])await page.locator('#'+id).setChecked(arrow);
+    };
+    for(const [smart,arrow] of [[false,false],[false,true],[true,true],[true,false]]){
+      await setModes(smart,arrow);
+      for(const tab of ['daily','threeday','weekly'])await check(tab,smart,arrow);
+    }
+    await page.reload();
+    await page.locator('.tab-weekly.active').waitFor();
+    await check('weekly',true,false);
+    assert.deepEqual((await saved())[date].map(p=>p.label),specs.map(p=>p.label));
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+
+test('scheduled task markers distinguish task origin in daily, three-day and weekly plain/smart/arrow titles',async()=>{
+  await verifyScheduledTaskMarker(browser,390);
+  await verifyScheduledTaskMarker(browser,320,'dark');
+});
+test('WebKit scheduled task markers distinguish task origin in all three calendar views',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();try{await verifyScheduledTaskMarker(engine);}finally{await engine.close();}
 });
