@@ -5153,3 +5153,107 @@ test('scheduled task markers distinguish task origin in daily, three-day and wee
 test('WebKit scheduled task markers distinguish task origin in all three calendar views',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();try{await verifyScheduledTaskMarker(engine);}finally{await engine.close();}
 });
+
+async function verifyDateMarks(engine, width=390, scheme='light') {
+  const {page,context,errors}=await open(width,844,true,scheme,[],engine);
+  try {
+    const {daily}=await todayInfo(page);
+    const addDays=(date,n)=>{const d=new Date(date+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);};
+    const yesterday=addDays(daily,-1), tomorrow=addDays(daily,1);
+    const cell=date=>page.locator('#monthlyWeeks .monthly-cell[data-date="'+date+'"]');
+    const header=date=>page.locator('#weeklyWeekHeader .calendar-day-header[data-date="'+date+'"] .cdh-date');
+    const col=(prefix,date)=>page.locator('#'+prefix+'WeekGrid .calendar-day-col[data-date="'+date+'"]');
+    const popup=page.locator('#dateMarkModal');
+    const choose=async mark=>{
+      await popup.waitFor();
+      await popup.locator('button[data-mark-choice="'+mark+'"]').tap();
+      await popup.waitFor({state:'hidden'});
+    };
+    const saved=()=>page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:dayMarks:v1')));
+    const assertElapsed=async(el,yes)=>{
+      assert.equal(await el.evaluate(e=>e.classList.contains('date-elapsed')),yes);
+      if(yes) assert.equal(await el.evaluate(e=>getComputedStyle(e,'::after').pointerEvents),'none');
+    };
+    const assertToday=async el=>{
+      assert.equal(await el.evaluate(e=>e.classList.contains('date-is-today')),true);
+      assert.match(await el.evaluate(e=>getComputedStyle(e).textDecorationLine),/underline/);
+      assert.equal(await el.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+    };
+    await switchTab(page,'monthly');
+    await page.locator('#monthlyTodayBtn').tap();
+    const todayNumeral=cell(daily).locator('.mc-date');
+    await assertToday(todayNumeral);
+    await assertElapsed(cell(daily),false);
+    if(await cell(yesterday).count()) await assertElapsed(cell(yesterday),true);
+    if(await cell(tomorrow).count()) await assertElapsed(cell(tomorrow),false);
+    // A real long pointer press directly on the number opens the editor,
+    // without navigating or selecting an option via the compatibility click.
+    await todayNumeral.scrollIntoViewIfNeeded();
+    const r=await todayNumeral.boundingBox();
+    if (engine === browser) {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:r.x+r.width/2,y:r.y+r.height/2}]});
+      await page.waitForTimeout(550);
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    } else {
+      await page.mouse.move(r.x+r.width/2,r.y+r.height/2);
+      await page.mouse.down(); await page.waitForTimeout(550); await page.mouse.up();
+    }
+    await choose('holiday');
+    assert.equal(await page.locator('.tab-monthly.active').count(),1);
+    assert.equal(await todayNumeral.getAttribute('data-day-mark'),'holiday');
+    assert.deepEqual(await saved(),{[daily]:'holiday'});
+    await assertToday(todayNumeral);
+    assert.equal(await todayNumeral.evaluate(e=>getComputedStyle(e).borderTopLeftRadius),'50%');
+    if(process.env.SCREENSHOT_DIR) await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'date-marks-month-'+width+'.png')});
+    // Short tap still opens daily; its own date button edits the same record.
+    await todayNumeral.tap();
+    await page.locator('.tab-daily.active').waitFor();
+    const dateButton=page.locator('#calendarWeekLabel .daily-date-number');
+    await assertToday(dateButton);
+    assert.equal(await dateButton.getAttribute('data-day-mark'),'holiday');
+    await dateButton.tap(); await choose('paidLeave');
+    assert.deepEqual(await saved(),{[daily]:'paidLeave'});
+    assert.equal(await dateButton.getAttribute('data-day-mark'),'paidLeave');
+    assert.equal(await dateButton.evaluate(e=>getComputedStyle(e).borderTopLeftRadius),'2px');
+    await page.locator('#calendarPrevBtn').tap();
+    await assertElapsed(col('calendar',yesterday),true);
+    assert.equal(await dateButton.getAttribute('data-day-mark'),'');
+    await page.locator('#calendarTodayBtn').tap();
+    await assertElapsed(col('calendar',daily),false);
+    await switchTab(page,'weekly');
+    await page.locator('#weeklyTodayBtn').tap();
+    await assertToday(header(daily));
+    assert.equal(await header(daily).getAttribute('data-day-mark'),'paidLeave');
+    await assertElapsed(col('weekly',daily),false);
+    if(await col('weekly',yesterday).count()) await assertElapsed(col('weekly',yesterday),true);
+    if(process.env.SCREENSHOT_DIR) await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'date-marks-week-'+width+'.png')});
+    await switchTab(page,'threeday');
+    await page.locator('#weeklyTodayBtn').tap();
+    await assertToday(header(daily));
+    assert.equal(await header(daily).getAttribute('data-day-mark'),'paidLeave');
+    await assertElapsed(col('weekly',tomorrow),false);
+    await page.reload();
+    await page.locator('.tab-threeday.active').waitFor();
+    assert.equal(await header(daily).getAttribute('data-day-mark'),'paidLeave');
+    await switchTab(page,'daily');
+    await page.locator('#calendarTodayBtn').tap();
+    await page.locator('#calendarMoreBtn').tap();
+    await page.locator('#calendarDateMarkBtn').tap();
+    assert.equal(await popup.locator('[data-mark-choice="paidLeave"]').getAttribute('aria-pressed'),'true');
+    await choose('');
+    assert.deepEqual(await saved(),{});
+    assert.equal(await dateButton.getAttribute('data-day-mark'),'');
+    await assertToday(dateButton);
+    await switchTab(page,'monthly');
+    assert.equal(await todayNumeral.getAttribute('data-day-mark'),'');
+    assert.deepEqual(errors,[]);
+  }finally { await context.close(); }
+}
+test('date marks preserve date navigation, cross-view persistence and automatic elapsed cell slashes',async()=>{
+  await verifyDateMarks(browser);
+  await verifyDateMarks(browser,320,'dark');
+});
+test('WebKit date marks preserve date navigation and past-day slashes',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();try{await verifyDateMarks(engine);}finally{await engine.close();}
+});

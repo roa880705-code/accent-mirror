@@ -36,7 +36,7 @@ from jsonb_to_recordset(p_rows) as r(key text,value jsonb,captured_at timestampt
 
 create function singletask_sync_private.restore_keys()
 returns text[] language sql immutable security invoker set search_path=''
-as $$ select array['v6','history:v1','drafts:v1','plans:v1','someday:v1','dayTitles:v1','briefingMemo:v1','dailyNotes:v1','priorityTasks:v1','timetable:v1','periodSettings:v1','calendarHourRange:v1','thisWeekTasks:v1','displaySettings:v1']::text[] $$;
+as $$ select array['v6','history:v1','drafts:v1','plans:v1','someday:v1','dayTitles:v1','dayMarks:v1','briefingMemo:v1','dailyNotes:v1','priorityTasks:v1','timetable:v1','periodSettings:v1','calendarHourRange:v1','thisWeekTasks:v1','displaySettings:v1']::text[] $$;
 create function singletask_sync_private.valid_restore_value(k text, v jsonb)
 returns boolean language plpgsql immutable security invoker set search_path=''
 as $$

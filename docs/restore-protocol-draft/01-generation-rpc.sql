@@ -55,7 +55,7 @@ begin
   if v_uid is null then raise exception 'Authentication required' using errcode = '28000'; end if;
   if p_generation is null or p_generation !~ '^(0|[1-9][0-9]{0,18})$' or
      p_key is null or p_key not in (
-       'v6','history:v1','drafts:v1','plans:v1','someday:v1','dayTitles:v1',
+       'v6','history:v1','drafts:v1','plans:v1','someday:v1','dayTitles:v1','dayMarks:v1',
        'briefingMemo:v1','dailyNotes:v1','priorityTasks:v1','timetable:v1',
        'periodSettings:v1','calendarHourRange:v1','thisWeekTasks:v1','displaySettings:v1'
      ) or p_value is null or jsonb_typeof(p_value) not in ('array','object') then

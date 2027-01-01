@@ -26,6 +26,7 @@
     "plans:v1": "todoStopwatch:plans:v1",
     "someday:v1": "todoStopwatch:someday:v1",
     "dayTitles:v1": "todoStopwatch:dayTitles:v1",
+    "dayMarks:v1": "todoStopwatch:dayMarks:v1",
     "briefingMemo:v1": "todoStopwatch:briefingMemo:v1",
     "dailyNotes:v1": "todoStopwatch:dailyNotes:v1",
     "priorityTasks:v1": "todoStopwatch:priorityTasks:v1",
@@ -462,6 +463,8 @@
     if (key === "v6") return objectValue(value) && typeof value.day === "string" &&
       Array.isArray(value.items) && ["sidework", "interrupt", "chore"].every(k => objectValue(value[k]));
     if (["history:v1", "someday:v1"].includes(key)) return Array.isArray(value);
+    if (key === "dayMarks:v1") return objectValue(value) && Object.entries(value).every(([date, mark]) =>
+      /^\d{4}-\d{2}-\d{2}$/.test(date) && ["holiday", "paidLeave"].includes(mark));
     if (key === "dayTitles:v1") return Array.isArray(value) || objectValue(value);
     if (key === "periodSettings:v1") return objectValue(value) && Array.isArray(value.periods);
     if (key === "calendarHourRange:v1") return objectValue(value) &&

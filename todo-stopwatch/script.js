@@ -38,6 +38,7 @@
   const PLANS_KEY = "todoStopwatch:plans:v1";
   const SOMEDAY_KEY = "todoStopwatch:someday:v1";
   const DAY_TITLES_KEY = "todoStopwatch:dayTitles:v1";
+  const DAY_MARKS_KEY = "todoStopwatch:dayMarks:v1";
   const BRIEFING_MEMO_KEY = "todoStopwatch:briefingMemo:v1";
   const DAILY_NOTES_KEY = "todoStopwatch:dailyNotes:v1";
   // Reserved non-date entry: the existing memo map already merges each
@@ -586,6 +587,15 @@
   // start, end}, since one title can span a range of dates (no time-of-day
   // or all-day setting, always date-only).
   let dayTitles = loadDayTitles();
+  // Independent date decorations; never modify task, title or work-hour data.
+  let dayMarks = {};
+  try {
+    const saved = JSON.parse(dataStorage.getItem(DAY_MARKS_KEY) || "{}");
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      dayMarks = Object.fromEntries(Object.entries(saved).filter(([date, mark]) =>
+        /^\d{4}-\d{2}-\d{2}$/.test(date) && ["holiday", "paidLeave"].includes(mark)));
+    }
+  } catch {}
   // デイリーページ上部のブリーフィングメモ、およびスケジュール欄右半分の
   // 自由記述メモ。どちらも表示中の日付(dateStr)をキーに持つ。
   let briefingMemos = loadBriefingMemos();
@@ -650,6 +660,11 @@
   function persistItemsForWeek(weekStart) {
     if (thisWeekTasks[weekStart] && !thisWeekTasks[weekStart].length) delete thisWeekTasks[weekStart];
     saveThisWeekTasks();
+  }
+
+  function saveDayMarks() {
+    dataStorage.setItem(DAY_MARKS_KEY, JSON.stringify(dayMarks));
+    window.AppSync?.markDirty("dayMarks:v1", dayMarks);
   }
 
   function saveDayTitles() {
@@ -2691,6 +2706,99 @@
   updateWeeklyWeekendUI();
 
   // Calendar controls are presentation-only, with no effect on cloud data.
+  // A short press retains calendar navigation. Press and hold just the
+  // date numeral (or right-click on desktop) to edit its own decoration.
+  const dateMarkModal = document.getElementById("dateMarkModal");
+  const dateMarkChoices = [...dateMarkModal.querySelectorAll("[data-mark-choice]")];
+  let editingMarkDate = null;
+  let dateMarkOpener = null;
+  let ignoreDateMarkClickUntil = 0;
+  function openDateMarkEditor(dateStr, opener) {
+    closeCalendarMenus();
+    editingMarkDate = dateStr;
+    dateMarkOpener = opener;
+    document.getElementById("dateMarkTitle").textContent = formatDateLabel(dateStr) + " の印";
+    dateMarkChoices.forEach(btn => btn.setAttribute("aria-pressed",
+      String(btn.dataset.markChoice === (dayMarks[dateStr] || ""))));
+    dateMarkModal.hidden = false;
+    dateMarkChoices.find(btn => btn.getAttribute("aria-pressed") === "true")?.focus({preventScroll:true});
+  }
+  function closeDateMarkEditor() {
+    dateMarkModal.hidden = true;
+    editingMarkDate = null;
+    if (dateMarkOpener?.isConnected) dateMarkOpener.focus({preventScroll:true});
+    dateMarkOpener = null;
+  }
+  document.addEventListener("pointerdown", () => { ignoreDateMarkClickUntil = 0; }, true);
+  document.addEventListener("click", e => {
+    // A compatibility click from the press which opened the popup must
+    // neither navigate to another page nor choose a mark.
+    if (Date.now() < ignoreDateMarkClickUntil) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      ignoreDateMarkClickUntil = 0;
+    }
+  }, true);
+  function applyDateMark(el, dateStr) {
+    el.classList.add("planner-date-mark");
+    el.classList.toggle("date-is-today", dateStr === todayStr());
+    el.dataset.dayMark = dayMarks[dateStr] || "";
+    el.title = (dayMarks[dateStr] === "holiday" ? "休日・" :
+      dayMarks[dateStr] === "paidLeave" ? "有給・" : "") + "長押しで日付の印を設定";
+  }
+  function bindDateMarkPress(el, dateStr) {
+    let press = null;
+    el.addEventListener("pointerdown", e => {
+      if (e.button !== 0 || !e.isPrimary) return;
+      press = { id: e.pointerId, x: e.clientX, y: e.clientY, time: Date.now() };
+    });
+    el.addEventListener("pointermove", e => {
+      if (press?.id === e.pointerId && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8) press = null;
+    });
+    el.addEventListener("pointerleave", () => { press = null; });
+    el.addEventListener("pointercancel", () => { press = null; });
+    el.addEventListener("pointerup", e => {
+      const held = press?.id === e.pointerId && Date.now() - press.time >= 450;
+      press = null;
+      if (!held) return;
+      e.preventDefault();
+      ignoreDateMarkClickUntil = Date.now() + 800;
+      openDateMarkEditor(dateStr, el);
+    });
+    el.addEventListener("contextmenu", e => {
+      e.preventDefault();
+      e.stopPropagation();
+      // Touch context menus may fire before release; wait for pointerup.
+      if (!press && dateMarkModal.hidden) openDateMarkEditor(dateStr, el);
+    });
+  }
+  dateMarkChoices.forEach(btn => btn.addEventListener("click", () => {
+    if (!editingMarkDate) return;
+    const date = editingMarkDate;
+    const mark = btn.dataset.markChoice;
+    if ((dayMarks[date] || "") === mark) { closeDateMarkEditor(); return; }
+    captureUndoSnapshot("dayMark:" + date);
+    if (mark) dayMarks[date] = mark;
+    else delete dayMarks[date];
+    saveDayMarks();
+    closeDateMarkEditor();
+    renderCalendar();
+  }));
+  document.getElementById("dateMarkCancel").addEventListener("click", closeDateMarkEditor);
+  dateMarkModal.addEventListener("click", e => { if (e.target === dateMarkModal) closeDateMarkEditor(); });
+  dateMarkModal.addEventListener("keydown", e => {
+    if (e.key === "Escape") { e.preventDefault(); closeDateMarkEditor(); }
+    if (e.key === "Tab") {
+      const buttons = [...dateMarkModal.querySelectorAll("button")];
+      if (e.shiftKey && document.activeElement === buttons[0]) { e.preventDefault(); buttons.at(-1).focus(); }
+      else if (!e.shiftKey && document.activeElement === buttons.at(-1)) { e.preventDefault(); buttons[0].focus(); }
+    }
+  });
+  dailyWeekLabelEl.addEventListener("click", () =>
+    openDateMarkEditor(dailyWeekAnchor, dailyWeekLabelEl));
+  document.getElementById("calendarDateMarkBtn").addEventListener("click", () =>
+    openDateMarkEditor(dailyWeekAnchor, document.getElementById("calendarMoreBtn")));
+
   function closeCalendarMenus() {
     for (const prefix of ["weekly", "calendar"]) {
       document.getElementById(prefix + "MorePanel").hidden = true;
@@ -3287,6 +3395,7 @@
   // ものが上に来るよう配列の先頭に足す。ユーザー側で編集する仕組みでは
   // なく、開発側が更新を伝えるための一方向の掲示板。
   const ANNOUNCEMENTS = [
+    { date: "2027-01-01", text: "日付の数字を長押しすると、休日（赤丸）・有給（赤四角）を設定できます。今日の印を下線に変更し、過ぎた日には青い斜線を自動表示します。" },
     { date: "2027-01-01", text: "タスクをスケジュールに配置した予定は、日・3日・週の予定名の先頭に小さな丸（◦）を表示します。通常の予定には付きません。" },
     { date: "2026-12-31", text: "複数日の日付タイトルをマンスリー・週・3日の画面で日付をまたぐ1本の帯にまとめました。表示範囲をまたぐ端には継続マークを表示します。" },
     { date: "2026-12-31", text: "3日画面を追加しました。今日から連続3日間をメモ欄なしで表示し、左右で1日ずつ移動できます。今週中の欄は表示初日を含む週のタスクです。" },
@@ -3470,6 +3579,7 @@
     "plans:v1": "予定",
     "someday:v1": "いつか",
     "dayTitles:v1": "日付タイトル",
+    "dayMarks:v1": "日付の印",
     "briefingMemo:v1": "日次メモ・固定メモ（小）",
     "dailyNotes:v1": "メモ・固定メモ",
     "priorityTasks:v1": "最優先タスク(旧形式)",
@@ -11798,7 +11908,14 @@
     const end = new Date(start);
     end.setDate(end.getDate() + visibleDayCount - 1);
     if (CAL_DAYS === 1) {
-      calendarWeekLabel.textContent = `${start.getMonth() + 1}/${start.getDate()}(${WEEKDAYS[start.getDay()]})`;
+      const dateEl = document.createElement("span");
+      dateEl.className = "daily-date-number";
+      dateEl.textContent = String(start.getDate());
+      applyDateMark(dateEl, weekAnchor);
+      calendarWeekLabel.setAttribute("aria-label", formatDateLabel(weekAnchor) + " の印を設定");
+      calendarWeekLabel.title = "日付の印を設定";
+      calendarWeekLabel.replaceChildren(document.createTextNode(`${start.getMonth() + 1}/`),
+        dateEl, document.createTextNode(`(${WEEKDAYS[start.getDay()]})`));
       briefingMemoInput.value = briefingMemos[weekAnchor] || "";
       dailyNotesInput.value = dailyNotes[weekAnchor] || "";
       // Fixed notes are the same document on every day. Preserve caret and
@@ -11885,7 +12002,7 @@
       header.type = "button";
       header.className = "calendar-day-header";
       header.dataset.date = dateStr;
-      if (dateStr === state.day) header.classList.add("today");
+      if (dateStr === todayStr()) header.classList.add("today");
       if (dateStr === selectedDayDetail) header.classList.add("selected");
       if (d.getDay() === 6) header.classList.add("saturday");
       if (d.getDay() === 0) header.classList.add("sunday");
@@ -11904,6 +12021,8 @@
         const dateEl = document.createElement("span");
         dateEl.className = "cdh-date";
         dateEl.textContent = String(d.getDate());
+        applyDateMark(dateEl, dateStr);
+        bindDateMarkPress(dateEl, dateStr);
         header.append(weekdayEl, dateEl);
         const workFree = buildWorkFreeLabel(dateStr, false);
         if (workFree) header.appendChild(workFree);
@@ -11950,6 +12069,7 @@
       const dayCol = document.createElement("div");
       dayCol.className = "calendar-day-col";
       dayCol.dataset.date = dateStr;
+      dayCol.classList.toggle("date-elapsed", dateStr < todayStr());
       const dayStart = new Date(`${dateStr}T00:00:00`).getTime();
 
       let segs = closedSegmentsForDate(dateStr).map((seg) => ({ ...seg, live: false }));
@@ -12518,6 +12638,7 @@
   // interaction is added here later.
   function refreshMonthlyCellContent(cell, dateStr, layout, index) {
     cell.classList.toggle("today", dateStr === todayStr());
+    cell.classList.toggle("date-elapsed", dateStr < todayStr());
     cell.classList.toggle("other-month", dateStr.slice(0, 7) !== monthlyDisplayedMonth);
 
     const d = parseDateStr(dateStr);
@@ -12528,9 +12649,11 @@
     if (!dateEl) {
       dateEl = document.createElement("span");
       dateEl.className = "mc-date";
+      bindDateMarkPress(dateEl, dateStr);
       cell.appendChild(dateEl);
     }
     dateEl.textContent = String(d.getDate());
+    applyDateMark(dateEl, dateStr);
 
     let tagEl = cell.querySelector(".mc-month-tag");
     if (d.getDate() === 1) {
@@ -12887,6 +13010,9 @@
   const redoStacks = { [MONTHLY_PAGE]: [], [WEEKLY_PAGE]: [], [DAILY_PAGE]: [], [THREE_DAY_PAGE]: [] };
 
   function snapshotUndoData(scope) {
+    if (scope.startsWith("dayMark:")) {
+      return { scope, mark: dayMarks[scope.slice(8)] || "" };
+    }
     if (scope === "dayTitles") {
       return { scope, dayTitles: JSON.parse(JSON.stringify(dayTitles)) };
     }
@@ -12921,6 +13047,13 @@
   }
 
   function restoreUndoData(snap) {
+    if (snap.scope.startsWith("dayMark:")) {
+      const date = snap.scope.slice(8);
+      if (snap.mark) dayMarks[date] = snap.mark;
+      else delete dayMarks[date];
+      saveDayMarks();
+      return;
+    }
     if (snap.scope === "dayTitles") {
       dayTitles = snap.dayTitles;
       saveDayTitles();
