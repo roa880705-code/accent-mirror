@@ -6290,3 +6290,19 @@ body.account-gated #printArea {
   border: 2px solid transparent;
   box-sizing: border-box;
 }
+
+/* Date-mark controls are actions, not selectable text. On iOS an open
+   dialog is hit-tested again while the original long press is still down. */
+#dateMarkModal, #dateMarkModal *,
+.daily-date-label, .daily-date-label * {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.planner-date-mark, .daily-date-label {
+  touch-action: none;
+}
+#dateMarkModal.date-mark-hold-active .modal-box,
+#dateMarkModal.date-mark-hold-active .modal-box * {
+  pointer-events: none;
+}

@@ -5219,11 +5219,19 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
     const hold=async(target, linger=0)=>{
       await down(await point(target));
       await popup.waitFor({timeout:1800});
+      assert.equal(await popup.evaluate(e=>e.classList.contains('date-mark-hold-active')),true);
+      assert(await popup.locator('button').evaluateAll(els=>els.every(e=>getComputedStyle(e).pointerEvents==='none')),
+        'the visible options cannot receive the original press');
+      assert(await popup.locator('*').evaluateAll(els=>els.every(e=>getComputedStyle(e).userSelect==='none')),
+        'all picker text must be nonselectable');
       if(linger) await page.waitForTimeout(linger);
       assert.equal(await popup.isVisible(),true,'visible while finger is held down');
       await up();
       await page.waitForTimeout(100);
       assert.equal(await popup.isVisible(),true,'release must not dismiss or choose');
+      assert.equal(await popup.evaluate(e=>e.classList.contains('date-mark-hold-active')),false);
+      assert(await popup.locator('button').evaluateAll(els=>els.every(e=>getComputedStyle(e).pointerEvents!=='none')),
+        'options are tappable after release');
     };
     await todayNumeral.scrollIntoViewIfNeeded();
     // Swiping from a date numeral before the hold threshold must cancel it.
@@ -5235,6 +5243,29 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
     await up();
     await page.locator('#monthlyTodayBtn').tap();
     await hold(todayNumeral,1000);
+    // WebKit's platform copy menu itself cannot be captured by a desktop
+    // browser. Verify both defenses against native selection on its labels.
+    const selectionProbe=await popup.locator('[data-mark-choice="holiday"]').evaluate(e=>{
+      const selectStart = new Event('selectstart',{cancelable:true,bubbles:true});
+      const menu = new MouseEvent('contextmenu',{cancelable:true,bubbles:true});
+      const prevented = !e.dispatchEvent(selectStart) && !e.dispatchEvent(menu);
+      const range=document.createRange();
+      range.selectNodeContents(e);
+      const selection=getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      // Some engines immediately refuse selection in user-select:none.
+      document.dispatchEvent(new Event('selectionchange'));
+      return {prevented,remaining:getSelection().toString()};
+    });
+    assert.equal(selectionProbe.prevented,true);
+    assert.equal(selectionProbe.remaining,'');
+    const cancelSelection=await popup.locator('#dateMarkCancel').evaluate(e=>{
+      const r=document.createRange();r.selectNodeContents(e);
+      const s=getSelection();s.removeAllRanges();s.addRange(r);
+      document.dispatchEvent(new Event('selectionchange'));return s.toString();
+    });
+    assert.equal(cancelSelection,'','selection on Cancel also cleared');
     assert(vibrates.includes(20),'hold triggers short feedback when vibration is supported');
     await choose('holiday');
     assert.equal(await page.locator('.tab-monthly.active').count(),1);
@@ -5249,6 +5280,17 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
     const dateButton=page.locator('#calendarWeekLabel .daily-date-number');
     await assertToday(dateButton);
     assert.equal(await dateButton.getAttribute('data-day-mark'),'holiday');
+    const memoProbe=await page.locator('#briefingMemoInput').evaluate(e=>{
+      const old=e.value;
+      e.value='メモの文字選択';
+      e.focus();
+      e.setSelectionRange(0,3);
+      document.dispatchEvent(new Event('selectionchange'));
+      const selected=e.value.slice(e.selectionStart,e.selectionEnd);
+      e.value=old;e.blur();
+      return selected;
+    });
+    assert.equal(memoProbe,'メモの','normal memo text selection remains available');
     await hold(dateButton); await choose('paidLeave');
     assert.deepEqual(await saved(),{[daily]:'paidLeave'});
     assert.equal(await dateButton.getAttribute('data-day-mark'),'paidLeave');

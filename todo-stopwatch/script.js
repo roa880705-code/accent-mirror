@@ -2713,17 +2713,44 @@
   let editingMarkDate = null;
   let dateMarkOpener = null;
   let ignoreDateMarkClickUntil = 0;
-  function openDateMarkEditor(dateStr, opener) {
+  // The iOS long-press may retarget to a newly displayed button. Prevent
+  // selection/callouts only in these controls, never in editable memos.
+  function isDateMarkControl(node) {
+    const element = node?.nodeType === 1 ? node : node?.parentElement;
+    return !!element?.closest("#dateMarkModal, .planner-date-mark, .daily-date-label");
+  }
+  function clearDateMarkSelection() {
+    const selection = window.getSelection();
+    if (selection?.rangeCount &&
+        (isDateMarkControl(selection.anchorNode) || isDateMarkControl(selection.focusNode))) {
+      selection.removeAllRanges();
+    }
+  }
+  document.addEventListener("selectstart", e => {
+    if (isDateMarkControl(e.target)) e.preventDefault();
+  }, true);
+  document.addEventListener("selectionchange", clearDateMarkSelection);
+  dateMarkModal.addEventListener("contextmenu", e => e.preventDefault());
+  function focusDateMarkChoice() {
+    dateMarkChoices.find(btn => btn.getAttribute("aria-pressed") === "true")?.focus({preventScroll:true});
+  }
+  function openDateMarkEditor(dateStr, opener, duringHold = false) {
     closeCalendarMenus();
     editingMarkDate = dateStr;
     dateMarkOpener = opener;
     document.getElementById("dateMarkTitle").textContent = formatDateLabel(dateStr) + " の印";
     dateMarkChoices.forEach(btn => btn.setAttribute("aria-pressed",
       String(btn.dataset.markChoice === (dayMarks[dateStr] || ""))));
+    // Visible immediately, but don't let Safari hit-test or focus option
+    // text beneath the original finger until that gesture has ended.
+    dateMarkModal.classList.toggle("date-mark-hold-active", duringHold);
     dateMarkModal.hidden = false;
-    dateMarkChoices.find(btn => btn.getAttribute("aria-pressed") === "true")?.focus({preventScroll:true});
+    clearDateMarkSelection();
+    if (!duringHold) focusDateMarkChoice();
   }
   function closeDateMarkEditor() {
+    clearDateMarkSelection();
+    dateMarkModal.classList.remove("date-mark-hold-active");
     dateMarkModal.hidden = true;
     editingMarkDate = null;
     if (dateMarkOpener?.isConnected) dateMarkOpener.focus({preventScroll:true});
@@ -2764,7 +2791,12 @@
         if (press === ctx) press = null;
         // The finger may remain down far longer than the hold threshold.
         // Keep the compatibility click suppressed until after it is released.
-        if (ctx.opened) ignoreDateMarkClickUntil = Date.now() + 800;
+        if (ctx.opened) {
+          ignoreDateMarkClickUntil = Date.now() + 800;
+          dateMarkModal.classList.remove("date-mark-hold-active");
+          clearDateMarkSelection();
+          if (!dateMarkModal.hidden) focusDateMarkChoice();
+        }
       }
       function onMove(ev) {
         if (ev.pointerId !== ctx.id) return;
@@ -2794,7 +2826,7 @@
         ctx.opened = true;
         ignoreDateMarkClickUntil = Infinity;
         vibrate(20);
-        openDateMarkEditor(ctx.date, el);
+        openDateMarkEditor(ctx.date, el, true);
       }, 450);
     });
     el.addEventListener("contextmenu", e => {
