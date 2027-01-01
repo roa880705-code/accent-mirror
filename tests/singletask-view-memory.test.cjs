@@ -26,7 +26,7 @@ function harness({raw=JSON.stringify(fixture()),today=TODAY,throwStorage=false}=
     tasklistTimerDetails:{open:false},scrollTasklistLogIntoView:()=>calls.push("log-scroll"),
     viewMemoryReady:false,viewMemoryDay:null,viewScroll:{daily:null,weekly:null,threeDay:null,tasklist:null,log:null},viewSaveTimer:null,pendingViewScrolls:new Map(),
     dailyWeekAnchor:today,weeklyWeekAnchor:today,threeDayAnchor:today,weekAnchor:today,monthAnchor:today,viewingDate:today,monthlyDisplayedMonth:today.slice(0,7),
-    calendarAutoScrollPending:false, CAL_DAYS:1, calendarHourRange:{startMin:0,endMin:1440},CAL_HOUR_H:40,
+    calendarAutoScrollPending:false, planViewportSession:null, CAL_DAYS:1, calendarHourRange:{startMin:0,endMin:1440},CAL_HOUR_H:40,
     dailyWeekBodyEl:makeScrollEl(),weeklyWeekBodyEl:makeScrollEl(),tasklistScrollArea:makeScrollEl(0,1500),listWrap:makeScrollEl(0,400),
     document:{visibilityState:'visible',addEventListener:(key,fn)=>docEvents[key]=fn},
     window:{addEventListener:(key,fn)=>windowEvents[key]=fn},
@@ -120,6 +120,16 @@ test('pagehide flushes the actual current scroll even if the throttled write or 
   const stored=h.stored();
   assert.equal(stored.scroll.daily.minute,660);
   assert.equal(stored.daily,'2026-12-26');
+});
+test('temporary selected-plan scrolling does not replace the ordinary saved calendar position',()=>{
+  const h=harness();const s=h.sandbox;s.restoreViewMemoryForBoot(4);s.activePage=4;
+  s.setupViewMemoryEvents(4);s.dailyWeekBodyEl.scrollTop=440;
+  s.planViewportSession={body:s.dailyWeekBodyEl,anchor:s.dailyWeekAnchor,originalMinute:600};
+  h.windowEvents.pagehide();
+  assert.equal(h.stored().scroll.daily.minute,600);
+  s.planViewportSession=null;
+  h.windowEvents.pagehide();
+  assert.equal(h.stored().scroll.daily.minute,660);
 });
 test('pagehide before first restoration frame does not overwrite the previously stored position',()=>{
   const h=harness();const s=h.sandbox;s.restoreViewMemoryForBoot(4);s.activePage=4;

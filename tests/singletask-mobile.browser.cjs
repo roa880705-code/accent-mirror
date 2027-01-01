@@ -4032,6 +4032,123 @@ test('WebKit manual plan time and native five-minute duration',{skip:process.env
   try{await verifyManualPlanTimes(engine,390);}finally{await engine.close();}
 });
 
+async function verifySelectedPlanViewport(engine,width,height,scheme='light') {
+  const {page,context,errors}=await open(width,height,true,scheme,[],engine);
+  try {
+    const {daily}=await todayInfo(page);
+    const plan={id:'follow-plan',label:'選択中の夕方の予定',startMin:1095,endMin:1125,plannerKind:'task',
+      children:Array.from({length:8},(_,i)=>({id:'follow-child-'+i,parentId:null,label:'子タスク'+i,done:false}))};
+    await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
+    const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    state.items=[{label:plan.label,elapsedMs:0,running:false,startedAt:null,planId:plan.id,completed:false,priority:false},
+      {label:'今日中のタスク',elapsedMs:0,running:false,startedAt:null,planId:null,completed:false,priority:false}];
+    await context.addInitScript(({daily,plan,state})=>{
+      if(localStorage.getItem('plan-visibility-fixture'))return;
+      localStorage.setItem('plan-visibility-fixture','1');
+      const prefix='todoStopwatch:profile:v1:guest:todoStopwatch:';
+      localStorage.setItem(prefix+'v6',JSON.stringify(state));
+      localStorage.setItem(prefix+'plans:v1',JSON.stringify({[daily]:[plan]}));
+      localStorage.setItem(prefix+'calendarHourRange:v1',JSON.stringify({startMin:300,endMin:1380}));
+      localStorage.setItem(prefix+'workHours:v1',JSON.stringify({enabled:true,startMin:480,endMin:1020}));
+      for(const k of ['dailyArrowPlans','weeklyArrowPlans'])localStorage.setItem('todoStopwatch:'+k+':v1','1');
+      localStorage.setItem('todoStopwatch:calendarTaskTrays:v1',JSON.stringify({daily:true,weekly:true,threeDay:true}));
+      localStorage.setItem('todoStopwatch:weeklyWeekendVisible:v1','1');
+    },{daily,plan,state});
+    await page.reload();
+    const assertShown=async prefix=>{
+      // isVisible() alone can be true for a clipped, offscreen block.
+      await page.waitForFunction(prefix=>{
+        const body=document.getElementById(prefix+'WeekBody');
+        const block=document.querySelector('#'+prefix+'WeekGrid .cal-plan-block.selected');
+        if(!block||body.clientHeight<20)return false;
+        const r=body.getBoundingClientRect(),b=block.getBoundingClientRect();
+        const l=block.querySelector('.plan-arrow-label')?.getBoundingClientRect()||b;
+        const top=r.top+body.clientTop,bottom=top+body.clientHeight;
+        return Math.min(b.top,l.top)>=top-1.5&&Math.max(b.bottom,l.bottom)<=bottom+1.5;
+      },prefix);
+    };
+    for(const [tab,prefix] of [['daily','calendar'],['threeday','weekly'],['weekly','weekly']]){
+      await switchTab(page,tab);
+      await page.locator('#'+prefix+'TodayBtn').tap();
+      const body=page.locator('#'+prefix+'WeekBody'),grid=page.locator('#'+prefix+'WeekGrid');
+      const block=grid.locator('.cal-plan-block[title="'+plan.label+'"]');
+      const detail=page.locator('#'+prefix+'Detail');
+      await block.waitFor();
+      // Reproduce the recording: the selected plan is close to the bottom
+      // of the original viewport, where removing trays clamps scrollTop.
+      const original=await body.evaluate((e,gridId)=>{
+        const b=document.querySelector('#'+gridId+' .cal-plan-block').getBoundingClientRect(),r=e.getBoundingClientRect();
+        e.scrollTop+=b.bottom-(r.top+e.clientTop+e.clientHeight)+18;
+        return e.scrollTop;
+      },prefix+'WeekGrid');
+      await block.locator('.plan-arrow-label').tap();
+      await detail.locator('.cal-plan-time-editor').waitFor();
+      await assertShown(prefix);
+      if(process.env.SCREENSHOT_DIR) await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'plan-visibility-'+tab+'-'+width+'.png')});
+      const resize=async delta=>{
+        const handle=detail.locator('.cal-plan-detail-resize-handle');
+        const r=await handle.boundingBox();
+        const x=r.x+r.width/2,y=r.y+r.height/2;
+        await page.mouse.move(x,y);
+        await page.mouse.down();
+        await page.mouse.move(x,y+delta,{steps:5});
+        await page.mouse.up();
+        await assertShown(prefix);
+      };
+      const h1=await detail.evaluate(e=>e.clientHeight);
+      await resize(60);
+      assert((await detail.evaluate(e=>e.clientHeight))<h1-15);
+      await resize(-60);
+      await detail.getByRole('button',{name:'子タスク',exact:true}).tap();
+      await assertShown(prefix);
+      await detail.getByRole('button',{name:'メモ',exact:true}).tap();
+      await assertShown(prefix);
+      await detail.getByRole('button',{name:'OFF',exact:true}).tap();
+      const editor=detail.locator('.cal-plan-time-editor');
+      const setTime=async (start,end)=>{
+        await editor.getByRole('textbox',{name:'開始時刻'}).fill(start);
+        await editor.getByRole('textbox',{name:'終了時刻'}).fill(end);
+        await editor.getByRole('button',{name:'時刻を反映'}).tap();
+        await assertShown(prefix);
+      };
+      await setTime('22:30','22:55');
+      await setTime('06:10','06:40');
+      await setTime('18:15','18:45');
+      // Tap empty timeline space (without Playwright's auto-scroll).
+      const blank=await body.evaluate((e,gridId)=>{
+        const r=e.getBoundingClientRect(), col=document.querySelector('#'+gridId+' .calendar-day-col').getBoundingClientRect();
+        const x=col.left+col.width*.8;
+        for(let y=r.top+10;y<r.bottom-10;y+=10)if(document.elementFromPoint(x,y)?.classList.contains('calendar-day-col'))return {x,y};
+        return null;
+      },prefix+'WeekGrid');
+      assert(blank);
+      await page.touchscreen.tap(blank.x,blank.y);
+      await detail.waitFor({state:'hidden'});
+      assert(Math.abs((await body.evaluate(e=>e.scrollTop))-original)<=1.5,JSON.stringify({tab,original,restored:await body.evaluate(e=>e.scrollTop)}));
+      assert.equal(await grid.locator('.cal-plan-block.selected').count(),0);
+    }
+    // The task-list modal and the three calendar tabs cannot retain a
+    // stale selection / restore ticket from a previous date range.
+    await switchTab(page,'daily');
+    await page.locator('#calendarWeekGrid .cal-plan-block[title="'+plan.label+'"]').locator('.plan-arrow-label').tap();
+    await assertShown('calendar');
+    await page.locator('#calendarPrevBtn').tap();
+    assert.equal(await page.locator('#calendarDetail').isVisible(),false);
+    assert.equal(await page.locator('#calendarWeekBody').evaluate(e=>e.classList.contains('plan-detail-open')),false);
+    await switchTab(page,'threeday');
+    assert.equal(await page.locator('#weeklyDetail').isVisible(),false);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+test('selected plan remains visible when editor opens, resizes, changes time and closes across all three views',async()=>{
+  await verifySelectedPlanViewport(browser,390,710);
+  await verifySelectedPlanViewport(browser,320,650,'dark');
+});
+test('WebKit selected plan remains visible through editor layout and time changes',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();
+  try{await verifySelectedPlanViewport(engine,390,710);}finally{await engine.close();}
+});
+
 async function verifyWorkHours(engine,width,scheme='light') {
   const {page,context,errors}=await open(width,844,true,scheme,[],engine);
   try {

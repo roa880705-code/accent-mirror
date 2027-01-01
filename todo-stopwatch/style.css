@@ -2003,6 +2003,9 @@ body {
   border-top: 1px solid var(--line);
 }
 
+/* The selected-plan viewport is managed explicitly during editor reflow. */
+.calendar-week-body.plan-detail-open { overflow-anchor: none; }
+
 .calendar-scrollbar {
   position: absolute;
   top: 4px;

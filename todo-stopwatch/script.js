@@ -3463,6 +3463,7 @@
   // ものが上に来るよう配列の先頭に足す。ユーザー側で編集する仕組みでは
   // なく、開発側が更新を伝えるための一方向の掲示板。
   const ANNOUNCEMENTS = [
+    { date: "2027-01-01", text: "予定の詳細を開いたり高さを調整したりしても、選択中の予定が時間軸から見切れないよう自動調整します。閉じると元のスクロール位置に戻ります。" },
     { date: "2027-01-01", text: "デイリー・3日・ウィークリーの過ぎた日の青い斜線を日付ヘッダーだけに表示し、時間帯のスケジュール欄を見やすくしました。" },
     { date: "2027-01-01", text: "マンスリーの予定名・日付タイトルをコンパクトな1行表示に統一し、予定が多い日でもより多くの項目を一覧できるようになりました。" },
     { date: "2027-01-01", text: "日付の数字を長押しすると、休日（赤丸）・有給（赤四角）を設定できます。今日の印を下線に変更し、過ぎた日には青い斜線を自動表示します。" },
@@ -4618,6 +4619,9 @@
   let monthAnchor = state.day; // any date string within the displayed month (マンスリーカレンダー)
   let selectedDayDetail = null; // date string whose textual summary is shown below the grid
   let selectedPlanId = null; // plan currently tapped; shows a resize handle on its block
+  let planViewportSession = null; // device-only, scoped to one calendar/date range
+  let planViewportObserver = null;
+  let planViewportFrame = 0;
   let calendarAutoScrollPending = true;
   let viewMemoryReady = false;
   let viewMemoryDay = null;
@@ -4808,6 +4812,8 @@
   }
 
   function shiftCalendarWeek(delta) {
+    selectedPlanId = null;
+    selectedDayDetail = null;
     const start = parseDateStr(weekAnchor);
     start.setDate(start.getDate() + delta * (CAL_DAYS === 7 ? 7 : 1));
     weekAnchor = `${start.getFullYear()}-${pad2(start.getMonth() + 1)}-${pad2(start.getDate())}`;
@@ -5395,8 +5401,135 @@
     return form;
   }
 
+  // Keep an editor's scroll position separate from the ordinary calendar
+  // position: rendering the hidden task trays / empty grid can temporarily
+  // clamp scrollTop well before the detail panel reaches its final height.
+  function currentPlanViewport(session) {
+    return !!session && session.body === calendarWeekBody && session.grid === calendarWeekGrid &&
+      session.anchor === weekAnchor && session.days === CAL_DAYS;
+  }
+
+  function releasePlanViewport() {
+    const session = planViewportSession;
+    planViewportSession = null;
+    planViewportObserver?.disconnect();
+    planViewportObserver = null;
+    if (planViewportFrame) cancelAnimationFrame(planViewportFrame);
+    planViewportFrame = 0;
+    session?.body.classList.remove("plan-detail-open");
+    return session;
+  }
+
+  function beginPlanViewport(dateStr, plan) {
+    if (!currentPlanViewport(planViewportSession)) releasePlanViewport();
+    if (!planViewportSession) {
+      const body = calendarWeekBody;
+      const top = Math.max(0, body.scrollTop);
+      planViewportSession = {
+        body, grid: calendarWeekGrid, detail: calendarDetail, anchor: weekAnchor, days: CAL_DAYS,
+        originalMinute: pxToDayMin(top), top, viewH: body.clientHeight, contentH: body.scrollHeight,
+        restore: true
+      };
+      body.classList.add("plan-detail-open");
+      if (typeof ResizeObserver === "function") {
+        planViewportObserver = new ResizeObserver(schedulePlanViewport);
+        planViewportObserver.observe(body);
+        planViewportObserver.observe(calendarDetail);
+      }
+    }
+    const session = planViewportSession;
+    session.plan = plan;
+    session.date = dateStr;
+    session.id = plan.id;
+    // An old tab-entry scroll request must not override this explicit tap.
+    pendingViewScrolls.delete(CAL_DAYS === 7 ? "weekly" : CAL_DAYS === 3 ? "threeDay" : "daily");
+    return session;
+  }
+
+  function keepSelectedPlanInView() {
+    const session = planViewportSession;
+    if (!currentPlanViewport(session) || selectedPlanId !== session.id ||
+        session.detail.hidden || planDragCtx || planResizeCtx || planDrawCtx || activeDayPress) return;
+    const body = session.body;
+    const height = body.clientHeight;
+    if (height <= 0) return;
+    const block = session.grid.querySelector(".cal-plan-block.selected");
+    if (!block || block.parentElement?.dataset.date !== session.date) return;
+    // Include displaced arrow labels as well as the actual time slot.
+    // Convert client rects to stable scroll-content coordinates, clipped
+    // to the configured calendar hours (no change to hour-range settings).
+    const rect = block.getBoundingClientRect();
+    const origin = body.getBoundingClientRect().top + body.clientTop - body.scrollTop;
+    const total = body.scrollHeight;
+    const labelEl = block.querySelector(".plan-arrow-label");
+    // A short arrow at the last visible hour may have a label taller than
+    // its actual duration. Move only the selected label inside the grid,
+    // not its time arrow or handles.
+    if (labelEl) {
+      labelEl.style.transform = "";
+      const natural = labelEl.getBoundingClientRect();
+      if (rect.bottom > origin && rect.top < origin + total) {
+        const correction = Math.max(origin - natural.top,
+          Math.min(0, origin + total - natural.bottom));
+        if (correction) labelEl.style.transform = `translateY(${correction}px)`;
+      }
+    }
+    const label = labelEl?.getBoundingClientRect() || rect;
+    const limit = Math.max(0, total - height);
+    let first = Math.max(0, Math.min(rect.top, label.top) - origin - 6);
+    let last = Math.min(total, Math.max(rect.bottom, label.bottom) - origin + 6);
+    if (last <= first) return;
+    // Long plans cannot fit in a short viewport; prioritize the name/time.
+    if (last - first > height) {
+      first = Math.max(0, Math.min(total, label.top - origin - 6));
+      last = Math.min(total, first + Math.min(height, Math.max(20, label.height + 12)));
+    }
+    let top = Math.max(0, Math.min(session.top, limit));
+    if (first < top) top = first;
+    else if (last > top + height) top = last - height;
+    top = Math.max(0, Math.min(top, limit));
+    if (Math.abs(body.scrollTop - top) > .5) body.scrollTop = top;
+    session.top = body.scrollTop;
+    session.viewH = body.clientHeight;
+    session.contentH = body.scrollHeight;
+  }
+
+  function schedulePlanViewport() {
+    if (!planViewportSession || planViewportFrame) return;
+    planViewportFrame = requestAnimationFrame(() => {
+      planViewportFrame = 0;
+      keepSelectedPlanInView();
+    });
+  }
+
+  // Deliberate scrolling is still allowed. Do not treat an intermediate
+  // layout clamp as an intentional change of the viewing position.
+  for (const body of [dailyWeekBodyEl, weeklyWeekBodyEl]) {
+    body.addEventListener("scroll", () => {
+      const session = planViewportSession;
+      if (session?.body === body && body.clientHeight === session.viewH &&
+          body.scrollHeight === session.contentH && !session.detail.hidden) {
+        session.top = body.scrollTop;
+      }
+    }, { passive: true });
+  }
+  window.addEventListener("resize", schedulePlanViewport);
+
+  function restorePlanViewport(session) {
+    if (!session?.restore || !currentPlanViewport(session) || planViewportSession ||
+        calendarAutoScrollPending) return;
+    const body = session.body;
+    const limit = Math.max(0, body.scrollHeight - body.clientHeight);
+    body.scrollTop = Math.max(0, Math.min(dayMinToPx(session.originalMinute), limit));
+    const key = CAL_DAYS === 7 ? "weekly" : CAL_DAYS === 3 ? "threeDay" : "daily";
+    rememberScroll(key, body, session.anchor);
+  }
+
   function showPlanDetail(dateStr, plan) {
     const targetEl = planDetailTargetOverride || calendarDetail;
+    const followPlan = targetEl === calendarDetail && selectedPlanId === plan.id &&
+      isCalendarPage(activePage);
+    if (followPlan) beginPlanViewport(dateStr, plan);
     // タスクページのモーダルへ描画する時は、ここで実際に中身ができた
     // タイミングでモーダル自体(外枠)も開く — 呼び出し元(openTasklistPlan
     // DetailやopenTasklistPlanChildEdit)で先に開いてしまうと、選択肢
@@ -5743,6 +5876,10 @@
     header.className = "cal-plan-detail-header";
     header.append(resizeHandle, nameRow, body);
     targetEl.append(header);
+    if (followPlan) {
+      keepSelectedPlanInView();
+      schedulePlanViewport();
+    }
     return nameInput;
   }
 
@@ -5769,6 +5906,8 @@
       const maxHeight = Math.max(120, containerHeight - 160);
       const newHeight = Math.min(maxHeight, Math.max(80, startHeight + dy));
       detailEl.style.maxHeight = `${newHeight}px`;
+      keepSelectedPlanInView();
+      schedulePlanViewport();
     }
     function onUp() {
       document.removeEventListener("pointermove", onMove);
@@ -5795,7 +5934,9 @@
     // pointerdown側でpreventDefault()しているため、ここは本物のclick
     // イベント経由ではない(=document側のclickリスナーには届かない)。
     // 今週中/いつかの展開を畳む処理はここで直接呼ぶ必要がある。
+    beginPlanViewport(dateStr, plan);
     collapseAllDrilldowns();
+    selectedDayDetail = null;
     selectedPlanId = plan.id;
     renderCalendar();
     showPlanDetail(dateStr, plan);
@@ -5926,6 +6067,9 @@
         collapseAllDrilldowns();
       }
       if (selectedPlanId) {
+        // A deliberate grid scroll should not be undone when it dismisses
+        // the editor. A stationary tap restores the pre-edit position.
+        if (scrolling && planViewportSession) planViewportSession.restore = false;
         selectedPlanId = null;
         renderCalendar();
       }
@@ -11802,6 +11946,10 @@
   }
 
   function renderCalendarDetail() {
+    // Keep the existing editor mounted through ordinary redraws. The
+    // individual edit handlers explicitly rebuild its controls when needed.
+    if (currentPlanViewport(planViewportSession) &&
+        selectedPlanId === planViewportSession.id && !calendarDetail.hidden) return;
     if (!selectedDayDetail) {
       calendarDetail.hidden = true;
       calendarDetail.innerHTML = "";
@@ -11965,6 +12113,15 @@
   }
 
   function renderCalendar() {
+    let viewportToRestore = null;
+    const session = planViewportSession;
+    if (session && (!currentPlanViewport(session) || selectedPlanId !== session.id ||
+        !plansForDate(session.date).includes(session.plan))) {
+      // Navigation, deletion or a replaced plan invalidates this editor.
+      if (selectedPlanId === session.id) selectedPlanId = null;
+      viewportToRestore = releasePlanViewport();
+      if (selectedPlanId) viewportToRestore.restore = false;
+    }
     reconcileTaskTimers();
     clearLongPress(); // the grid is about to be torn down and rebuilt
     if (planDrawCtx) onPlanRangeDrawEnd({ type: "pointercancel" });
@@ -12479,6 +12636,11 @@
     renderSomedayList();
     applyCalendarPlanEditingVisibility();
     renderCalendarDetail();
+    if (viewportToRestore) restorePlanViewport(viewportToRestore);
+    if (planViewportSession) {
+      keepSelectedPlanInView();
+      schedulePlanViewport();
+    }
 
     if (calendarAutoScrollPending) {
       calendarAutoScrollPending = false;
@@ -12639,6 +12801,10 @@
       calendarAutoScrollPending = true;
     }
     if (activePage === DAILY_PAGE) {
+      if (weekAnchor !== dateStr) {
+        selectedPlanId = null;
+        selectedDayDetail = null;
+      }
       weekAnchor = dateStr;
       renderCalendar();
       rememberViewNavigation();
@@ -13275,7 +13441,7 @@
 
   function setActiveTab(i, restoring = false) {
     closeCalendarMenus();
-    if (isCalendarPage(activePage) && !isCalendarPage(i) && selectedPlanId) {
+    if (isCalendarPage(activePage) && activePage !== i && selectedPlanId) {
       selectedPlanId = null;
       renderCalendar();
     }
@@ -13437,7 +13603,10 @@
     if (!Number.isFinite(top)) return;
     if (key === "daily" || key === "weekly" || key === "threeDay") {
       // Absolute time-of-day survives display-hour-range adjustments.
-      viewScroll[key] = { anchor, minute: Math.min(1440, Math.max(0, pxToDayMin(top))) };
+      const session = planViewportSession;
+      const minute = session?.body === el && session.anchor === anchor
+        ? session.originalMinute : pxToDayMin(top);
+      viewScroll[key] = { anchor, minute: Math.min(1440, Math.max(0, minute)) };
     } else if (key === "log") {
       viewScroll.log = { anchor, top };
     } else {
