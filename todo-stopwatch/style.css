@@ -6552,53 +6552,95 @@ body:has(#tasklistPlanDetailModal:not([hidden])) #nameModal:not([hidden]) { z-in
   #weeklyWeekGrid .cal-plan-block.task-flow-next:not(.arrow-plan-block) .cal-child-count-badge::before { padding-inline: 1px; font-size: .46rem; line-height: 11px; }
 }
 
-/* Compact task page; calendar chips, dialog buttons and tabs keep their
-   existing touch dimensions. Deep trees scroll instead of crowding out time. */
-.tasklist-unified-list { gap: 6px; }
-.tasklist-unified-list .tasklist-list { gap: 4px; }
+/* Dense task page only: retain separate timer and task targets while using
+   more of the screen for actual tasks. Dialogs and calendar controls retain
+   their ordinary touch dimensions. Long names can still wrap. */
+.tasklist-unified-list { gap: 4px; }
+.tasklist-unified-list .tasklist-list,
+.tasklist-unified-list .tasklist-group { gap: 3px; }
+.tasklist-unified-list .tasklist-group-heading {
+  padding-block: 1px 2px;
+  font-size: .69rem;
+}
+.tasklist-unified-list .tasklist-group-date { font-size: .65rem; }
 .tasklist-unified-list button.cal-unplanned-chip {
-  min-height: 36px;
-  padding: 5px 9px;
-  font-size: .76rem;
-  line-height: 1.28;
-  border-radius: 8px;
+  min-height: 28px;
+  padding: 3px 7px;
+  font-size: .70rem;
+  line-height: 1.25;
+  border-radius: 6px;
 }
 .tasklist-unified-list .calendar-someday-add {
-  min-height: 36px;
-  padding: 5px 9px;
-  font-size: .76rem;
+  min-height: 28px;
+  padding: 3px 7px;
+  font-size: .70rem;
+  border-radius: 6px;
 }
 .tasklist-unified-list .tasklist-family-tree-cell,
-.tasklist-unified-list .tasklist-family-tree-col { gap: 4px; }
+.tasklist-unified-list .tasklist-family-tree-col { gap: 3px; }
+.tasklist-unified-list .cal-child-count-badge {
+  min-width: 12px;
+  height: 12px;
+  top: -3px;
+  right: -4px;
+  z-index: 2;
+}
+.tasklist-unified-list .cal-child-count-badge::before {
+  padding: 0 2px;
+  font-size: .51rem;
+  line-height: 12px;
+}
+.tasklist-unified-list .task-flow-count-badge {
+  padding: 1px 3px;
+  font-size: .53rem;
+}
+.tasklist-unified-list .tasklist-timed-chip > .task-flow-next > .task-flow-counts {
+  top: -3px;
+  right: -4px;
+  z-index: 2;
+}
 .tasklist-timed-chip > button.cal-unplanned-chip {
-  min-height: 36px;
-  padding-right: 75px;
+  min-height: 28px;
+  padding-right: 72px;
 }
 .tasklist-stopwatch {
-  min-width: 64px;
-  min-height: 36px;
+  right: 4px;
+  min-width: 60px;
+  min-height: 28px;
   gap: 3px;
-  padding: 3px 4px;
-  font-size: .65rem;
+  padding: 2px 3px;
+  font-size: .61rem;
 }
-.tasklist-stopwatch-icon { font-size: .66rem; }
+.tasklist-stopwatch-icon { font-size: .62rem; }
+.tasklist-unified-list .tasklist-timed-chip:has(> button.parent, > button.task-flow-next) > .tasklist-stopwatch {
+  padding-top: 5px;
+  padding-bottom: 1px;
+}
+/* The compact badge sits above the timer, not on its digits. A very
+   narrow desktop column stacks the timer below the task name instead. */
 @container (max-width: 145px) {
   .tasklist-timed-chip > button.cal-unplanned-chip {
-    min-height: 64px;
-    padding: 5px 6px 32px;
+    min-height: 52px;
+    padding: 3px 6px 27px;
   }
-  .tasklist-stopwatch { top: auto; bottom: 0; transform: none; min-height: 32px; }
+  .tasklist-stopwatch { top: auto; bottom: 0; transform: none; min-height: 26px; }
 }
+.tasklist-log-shortcut button { min-height: 28px; padding-block: 2px; font-size: .71rem; }
+.tasklist-log-section { margin-top: 8px; padding-top: 5px; gap: 5px; }
+.tasklist-log-heading h2 { font-size: .8rem; }
+.tasklist-log-heading .tab-round-btn { min-width: 34px; min-height: 34px; font-size: .67rem; }
+.tasklist-today-total { padding-block: 5px; font-size: .74rem; }
 @media screen and (max-width: 600px) {
+  .tasklist-family-tree-compact { padding-block: 1px; }
   .tasklist-family-tree-compact li > ul {
-    margin: 4px 0 0 7px;
-    padding-left: 7px;
+    margin: 3px 0 0 6px;
+    padding-left: 6px;
   }
-  .tasklist-family-tree-compact li + li { margin-top: 4px; }
+  .tasklist-family-tree-compact li + li { margin-top: 3px; }
   .tasklist-family-tree-compact li > ul > li::before {
-    left: -7px;
-    top: 18px;
-    width: 7px;
+    left: -6px;
+    top: 14px;
+    width: 6px;
   }
   .tasklist-family-tree-compact li > ul[data-deep] {
     margin-left: 0;

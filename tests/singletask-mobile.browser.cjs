@@ -73,7 +73,18 @@ for (const width of [320, 390, 430]) {
       const labels = await tree.locator('.cal-unplanned-chip-label').allTextContents();
       assert.deepEqual(labels,expected);
       const rects = await tree.locator('button.cal-unplanned-chip').evaluateAll(els => els.map(e => {const r=e.getBoundingClientRect(); return {x:r.x,right:r.right,w:r.width,h:r.height,scroll:e.querySelector('span').scrollWidth,client:e.querySelector('span').clientWidth};}));
-      assert(rects.every(r=>r.x>=0 && r.right<=width && r.h>=36 && r.w>=170 && r.scroll<=r.client+1),JSON.stringify(rects));
+      assert(rects.every(r=>r.x>=0 && r.right<=width && r.h>=28 && r.w>=170 && r.scroll<=r.client+1),JSON.stringify(rects));
+      // Short task names really use the new compact height, not merely
+      // a lower CSS minimum. Timers still have their own non-overlapping targets.
+      assert(rects[1].h<=30 && rects[4].h<=30,JSON.stringify(rects));
+      const timerRects=await tree.locator('.tasklist-timed-chip').evaluateAll(els=>els.map(e=>{
+        const label=e.querySelector('.cal-unplanned-chip-label').getBoundingClientRect();
+        const timer=e.querySelector('.tasklist-stopwatch').getBoundingClientRect();
+        const time=e.querySelector('.tasklist-stopwatch-time').getBoundingClientRect();
+        const badge=e.querySelector('.cal-child-count-badge')?.getBoundingClientRect();
+        return {labelRight:label.right,timerLeft:timer.left,timerHeight:timer.height,timeTop:time.top,badgeBottom:badge?.bottom??0};
+      }));
+      assert(timerRects.every(r=>r.labelRight<=r.timerLeft+1 && r.timerHeight>=28 && r.badgeBottom<=r.timeTop+1),JSON.stringify(timerRects));
       assert(rects[0].x<rects[1].x && rects[1].x<rects[2].x && rects[2].x<rects[3].x && rects[1].x===rects[4].x);
       const tabs=await page.locator('.tab-btn').evaluateAll(els=>els.map(e=>({h:e.getBoundingClientRect().height,w:e.getBoundingClientRect().width})));
       assert(tabs.every(t=>t.h>=44 && t.w>=36));
@@ -5860,7 +5871,7 @@ async function verifyUnlimitedTaskHierarchy(engine, width=390, scheme='light'){
     const deepFamily=list(page).locator('.tasklist-family-tree-compact').filter({hasText:'いつか階層0'});
     assert.equal(await deepFamily.locator('button.cal-unplanned-chip').count(),9);
     const bounds=await deepFamily.locator('button.cal-unplanned-chip').evaluateAll(els=>els.map(e=>{const r=e.getBoundingClientRect();return [r.left,r.right,r.width,r.height];}));
-    assert(bounds.every(([l,r,w,h])=>l>=0&&r<=width&&w>=160&&h>=36),JSON.stringify(bounds));
+    assert(bounds.every(([l,r,w,h])=>l>=0&&r<=width&&w>=160&&h>=28),JSON.stringify(bounds));
     assert(bounds.slice(5).every(b=>b[0]===bounds[4][0]));
     if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'deep-tasklist-'+width+'.png')});
     await choose(chip(page,'いつか階層0'),'Complete');await blocked(8);
