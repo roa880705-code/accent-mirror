@@ -4078,7 +4078,16 @@ async function verifySelectedPlanViewport(engine,width,height,scheme='light') {
         const l=block.querySelector('.plan-arrow-label')?.getBoundingClientRect()||b;
         const top=r.top+body.clientTop,bottom=top+body.clientHeight;
         return Math.min(b.top,l.top)>=top-1.5&&Math.max(b.bottom,l.bottom)<=bottom+1.5;
-      },prefix);
+      },prefix).catch(async error=>{
+        const snapshot=await page.evaluate(prefix=>{
+          const body=document.getElementById(prefix+'WeekBody');
+          const detail=document.getElementById(prefix+'Detail');
+          const block=document.querySelector('#'+prefix+'WeekGrid .cal-plan-block.selected');
+          const rect=e=>e?.getBoundingClientRect().toJSON();
+          return {prefix,scroll:body.scrollTop,clientHeight:body.clientHeight,scrollHeight:body.scrollHeight,body:rect(body),detail:rect(detail),detailMaxHeight:detail.style.maxHeight,block:rect(block),label:rect(block?.querySelector('.plan-arrow-label'))};
+        },prefix);
+        throw new Error(error.message+' '+JSON.stringify(snapshot),{cause:error});
+      });
     };
     for(const [tab,prefix] of [['daily','calendar'],['threeday','weekly'],['weekly','weekly']]){
       await switchTab(page,tab);

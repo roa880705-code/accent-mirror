@@ -5702,15 +5702,21 @@
     // (右側にメモ欄が広く表示されるため)。
     actions.append(...(recoveryBtn ? [recoveryBtn] : []), ...(monthlyBtn ? [monthlyBtn] : []), ...(completeBtn ? [completeBtn] : []), delBtn);
     if (item && !item.completed && (isTaskOriginPlan(plan) || plannerInkForPlan(plan) === "green" || plan.flow)) {
+      // Keep the existing editor's three action rows: adding two full-width
+      // buttons makes the time grid unnecessarily small on mobile.
+      actions.classList.add("cal-plan-actions-flow");
       const workflowBtn = document.createElement("button");
       workflowBtn.type = "button";
       workflowBtn.className = "btn btn-modal-cancel cal-plan-workflow";
-      workflowBtn.textContent = workflowNextTasks(plan).length ? "次タスク (" + workflowNextTasks(plan).length + ")" : "次タスクを追加";
+      const nextCount = workflowNextTasks(plan).length;
+      workflowBtn.textContent = nextCount ? "次タスク " + nextCount : "次タスク";
+      workflowBtn.setAttribute("aria-label", nextCount ? "次タスクを編集" : "次タスクを追加");
       workflowBtn.addEventListener("click", () => applyWorkflowChoice(plan, "workflow", savePlans, () => showPlanDetail(dateStr, plan)));
       const waitingBtn = document.createElement("button");
       waitingBtn.type = "button";
       waitingBtn.className = "btn btn-modal-cancel cal-plan-waiting";
-      waitingBtn.textContent = plan.flow?.waiting ? "待機を解除" : "待機中にする";
+      waitingBtn.textContent = plan.flow?.waiting ? "待機解除" : "待機";
+      waitingBtn.setAttribute("aria-label", plan.flow?.waiting ? "待機を解除" : "待機中にする");
       waitingBtn.addEventListener("click", () => applyWorkflowChoice(plan, "waiting", savePlans, () => showPlanDetail(dateStr, plan)));
       actions.append(workflowBtn, waitingBtn);
     }
@@ -5948,6 +5954,8 @@
       document.removeEventListener("pointermove", onMove);
       document.removeEventListener("pointerup", onUp);
       document.removeEventListener("pointercancel", onUp);
+      keepSelectedPlanInView();
+      schedulePlanViewport();
     }
     document.addEventListener("pointermove", onMove);
     document.addEventListener("pointerup", onUp);

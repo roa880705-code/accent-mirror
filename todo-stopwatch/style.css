@@ -6433,3 +6433,19 @@ body.account-gated #printArea {
 .task-workflow-step-controls .btn { padding: 4px 10px; }
 #taskWorkflowError { color: var(--danger, #a33); margin: 0; font-size: .75rem; }
 body:has(#tasklistPlanDetailModal:not([hidden])) #nameModal:not([hidden]) { z-index: 66; }
+
+
+/* Successor controls use the existing plan editor's vertical space. */
+.cal-plan-actions-flow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.cal-plan-actions-flow :is(.cal-plan-monthly-toggle, .cal-plan-carryover-recover) {
+  grid-column: 1 / -1;
+}
+.cal-plan-actions-flow :is(.cal-plan-complete, .cal-plan-delete, .cal-plan-workflow, .cal-plan-waiting) {
+  font-size: .68rem;
+  padding: 5px 2px;
+  min-width: 0;
+  white-space: nowrap;
+}
