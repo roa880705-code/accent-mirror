@@ -5186,19 +5186,48 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
     await assertElapsed(cell(daily),false);
     if(await cell(yesterday).count()) await assertElapsed(cell(yesterday),true);
     if(await cell(tomorrow).count()) await assertElapsed(cell(tomorrow),false);
-    // A real long pointer press directly on the number opens the editor,
-    // without navigating or selecting an option via the compatibility click.
+    // Show the dialog before release, vibrate when supported, and keep it
+    // open without accepting the original finger as a dialog-option tap.
+    const cdp=engine===browser?await context.newCDPSession(page):null;
+    const vibrates=[];
+    await page.exposeFunction('recordDateMarkVibrate',ms=>vibrates.push(ms));
+    await page.evaluate(()=>Object.defineProperty(navigator,'vibrate',{configurable:true,value:ms=>window.recordDateMarkVibrate(ms)}));
+    const point=async target=>{
+      const r=await target.boundingBox();
+      return {x:r.x+r.width/2,y:r.y+r.height/2};
+    };
+    const down=async p=>{
+      if(cdp) await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[p]});
+      else {await page.mouse.move(p.x,p.y);await page.mouse.down();}
+    };
+    const move=async p=>{
+      if(cdp) await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[p]});
+      else await page.mouse.move(p.x,p.y);
+    };
+    const up=async()=>{
+      if(cdp) await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+      else await page.mouse.up();
+    };
+    const hold=async(target, linger=0)=>{
+      await down(await point(target));
+      await popup.waitFor({timeout:1800});
+      if(linger) await page.waitForTimeout(linger);
+      assert.equal(await popup.isVisible(),true,'visible while finger is held down');
+      await up();
+      await page.waitForTimeout(100);
+      assert.equal(await popup.isVisible(),true,'release must not dismiss or choose');
+    };
     await todayNumeral.scrollIntoViewIfNeeded();
-    const r=await todayNumeral.boundingBox();
-    if (engine === browser) {
-      const cdp = await context.newCDPSession(page);
-      await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:r.x+r.width/2,y:r.y+r.height/2}]});
-      await page.waitForTimeout(550);
-      await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-    } else {
-      await page.mouse.move(r.x+r.width/2,r.y+r.height/2);
-      await page.mouse.down(); await page.waitForTimeout(550); await page.mouse.up();
-    }
+    // Swiping from a date numeral before the hold threshold must cancel it.
+    const start=await point(todayNumeral);
+    await down(start);
+    await move({x:start.x+(start.x>width/2?-95:95),y:start.y});
+    await page.waitForTimeout(600);
+    assert.equal(await popup.isVisible(),false,'moving before hold threshold cancels the editor');
+    await up();
+    await page.locator('#monthlyTodayBtn').tap();
+    await hold(todayNumeral,1000);
+    assert(vibrates.includes(20),'hold triggers short feedback when vibration is supported');
     await choose('holiday');
     assert.equal(await page.locator('.tab-monthly.active').count(),1);
     assert.equal(await todayNumeral.getAttribute('data-day-mark'),'holiday');
@@ -5212,7 +5241,7 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
     const dateButton=page.locator('#calendarWeekLabel .daily-date-number');
     await assertToday(dateButton);
     assert.equal(await dateButton.getAttribute('data-day-mark'),'holiday');
-    await dateButton.tap(); await choose('paidLeave');
+    await hold(dateButton); await choose('paidLeave');
     assert.deepEqual(await saved(),{[daily]:'paidLeave'});
     assert.equal(await dateButton.getAttribute('data-day-mark'),'paidLeave');
     assert.equal(await dateButton.evaluate(e=>getComputedStyle(e).borderTopLeftRadius),'2px');
@@ -5225,6 +5254,8 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
     await page.locator('#weeklyTodayBtn').tap();
     await assertToday(header(daily));
     assert.equal(await header(daily).getAttribute('data-day-mark'),'paidLeave');
+    await hold(header(daily));
+    await popup.locator('#dateMarkCancel').tap();
     await assertElapsed(col('weekly',daily),false);
     if(await col('weekly',yesterday).count()) await assertElapsed(col('weekly',yesterday),true);
     if(process.env.SCREENSHOT_DIR) await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'date-marks-week-'+width+'.png')});
@@ -5232,6 +5263,8 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
     await page.locator('#weeklyTodayBtn').tap();
     await assertToday(header(daily));
     assert.equal(await header(daily).getAttribute('data-day-mark'),'paidLeave');
+    await hold(header(daily));
+    await popup.locator('#dateMarkCancel').tap();
     await assertElapsed(col('weekly',tomorrow),false);
     await page.reload();
     await page.locator('.tab-threeday.active').waitFor();

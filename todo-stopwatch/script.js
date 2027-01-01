@@ -2746,30 +2746,65 @@
     el.title = (dayMarks[dateStr] === "holiday" ? "休日・" :
       dayMarks[dateStr] === "paidLeave" ? "有給・" : "") + "長押しで日付の印を設定";
   }
-  function bindDateMarkPress(el, dateStr) {
+  function bindDateMarkPress(el, dateOrGetter) {
+    const getDate = () => typeof dateOrGetter === "function" ? dateOrGetter() : dateOrGetter;
     let press = null;
     el.addEventListener("pointerdown", e => {
-      if (e.button !== 0 || !e.isPrimary) return;
-      press = { id: e.pointerId, x: e.clientX, y: e.clientY, time: Date.now() };
-    });
-    el.addEventListener("pointermove", e => {
-      if (press?.id === e.pointerId && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8) press = null;
-    });
-    el.addEventListener("pointerleave", () => { press = null; });
-    el.addEventListener("pointercancel", () => { press = null; });
-    el.addEventListener("pointerup", e => {
-      const held = press?.id === e.pointerId && Date.now() - press.time >= 450;
-      press = null;
-      if (!held) return;
-      e.preventDefault();
-      ignoreDateMarkClickUntil = Date.now() + 800;
-      openDateMarkEditor(dateStr, el);
+      if (e.button !== 0 || !e.isPrimary || press || !dateMarkModal.hidden) return;
+      const ctx = { id: e.pointerId, x: e.clientX, y: e.clientY, date: getDate(),
+        opened: false, timer: null };
+      press = ctx;
+
+      function finish() {
+        clearTimeout(ctx.timer);
+        document.removeEventListener("pointermove", onMove, true);
+        document.removeEventListener("pointerup", onEnd, true);
+        document.removeEventListener("pointercancel", onEnd, true);
+        window.removeEventListener("blur", finish);
+        if (press === ctx) press = null;
+        // The finger may remain down far longer than the hold threshold.
+        // Keep the compatibility click suppressed until after it is released.
+        if (ctx.opened) ignoreDateMarkClickUntil = Date.now() + 800;
+      }
+      function onMove(ev) {
+        if (ev.pointerId !== ctx.id) return;
+        if (ctx.opened) {
+          // Do not turn a drag after opening into a background calendar swipe.
+          ev.preventDefault();
+          ev.stopPropagation();
+        } else if (Math.hypot(ev.clientX - ctx.x, ev.clientY - ctx.y) > 8) {
+          finish();
+        }
+      }
+      function onEnd(ev) {
+        if (ev.pointerId !== ctx.id) return;
+        if (ctx.opened) ev.preventDefault();
+        finish();
+      }
+      document.addEventListener("pointermove", onMove, {capture:true, passive:false});
+      document.addEventListener("pointerup", onEnd, true);
+      document.addEventListener("pointercancel", onEnd, true);
+      window.addEventListener("blur", finish);
+      ctx.timer = setTimeout(() => {
+        if (press !== ctx || !el.isConnected || el.closest(".page")?.inert ||
+            getDate() !== ctx.date || !dateMarkModal.hidden) {
+          finish();
+          return;
+        }
+        ctx.opened = true;
+        ignoreDateMarkClickUntil = Infinity;
+        vibrate(20);
+        openDateMarkEditor(ctx.date, el);
+      }, 450);
     });
     el.addEventListener("contextmenu", e => {
       e.preventDefault();
       e.stopPropagation();
-      // Touch context menus may fire before release; wait for pointerup.
-      if (!press && dateMarkModal.hidden) openDateMarkEditor(dateStr, el);
+      // Context menus on touch are handled by the hold timer. Right-click
+      // remains a direct way to edit a date with a mouse.
+      if (!press && dateMarkModal.hidden && e.button === 2 && e.pointerType !== "touch") {
+        openDateMarkEditor(getDate(), el);
+      }
     });
   }
   dateMarkChoices.forEach(btn => btn.addEventListener("click", () => {
@@ -2794,6 +2829,7 @@
       else if (!e.shiftKey && document.activeElement === buttons.at(-1)) { e.preventDefault(); buttons[0].focus(); }
     }
   });
+  bindDateMarkPress(dailyWeekLabelEl, () => dailyWeekAnchor);
   dailyWeekLabelEl.addEventListener("click", () =>
     openDateMarkEditor(dailyWeekAnchor, dailyWeekLabelEl));
   document.getElementById("calendarDateMarkBtn").addEventListener("click", () =>
