@@ -5637,23 +5637,30 @@ async function verifyTaskWorkflow(engine, width=390, scheme='light') {
       await editor.locator('#taskWorkflowSave').tap();
       await editor.waitFor({state:'hidden'});
     };
-    const marked=async(label,waiting,next)=>{
+    const marked=async(label,waiting,next,count=next?1:0)=>{
       const c=chip(page,label);
       await c.waitFor();
       assert.equal(await c.evaluate(el=>el.classList.contains('task-flow-waiting')),waiting,label);
       assert.equal(await c.evaluate(el=>el.classList.contains('task-flow-next')),next,label);
+      const badge=c.locator('.task-flow-count-badge');
+      assert.equal(await badge.count(),next?1:0,label);
+      if(next){
+        assert.equal(await badge.getAttribute('data-count'),String(count),label);
+        assert.equal(await badge.evaluate(e=>getComputedStyle(e,'::before').content),'"→'+count+'"');
+      }
+      assert.equal(await c.locator('.cal-unplanned-chip-label').textContent(),label);
     };
     await choose('見積回答','Workflow');
     await edit([{label:'見積確認'},{label:'稟議作成',waiting:true}],true);
-    await marked('見積回答',true,true);
+    await marked('見積回答',true,true,2);
     assert.equal(await chip(page,'見積確認').count(),0);
     assert.equal(await chip(page,'稟議作成').count(),0);
     if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'workflow-tasklist-'+width+'.png')});
-    await page.reload();await marked('見積回答',true,true);
-    await choose('見積回答','Waiting');await marked('見積回答',false,true);
+    await page.reload();await marked('見積回答',true,true,2);
+    await choose('見積回答','Waiting');await marked('見積回答',false,true,2);
     await choose('見積回答','Complete');await marked('見積確認',false,true);
     assert.equal((await read('someday:v1')).filter(t=>t.label==='見積確認').length,1);
-    await choose('見積回答','Complete');await marked('見積回答',false,true);
+    await choose('見積回答','Complete');await marked('見積回答',false,true,2);
     assert.equal(await chip(page,'見積確認').count(),0);
     await choose('見積回答','Complete');await choose('見積確認','Complete');await marked('稟議作成',true,false);
     assert.equal((await read('someday:v1')).filter(t=>t.label==='稟議作成').length,1);
@@ -5699,11 +5706,13 @@ async function verifyTaskWorkflow(engine, width=390, scheme='light') {
       await block.waitFor();
       const label=block.locator('.plan-arrow-label');
       assert.equal(await label.evaluate(e=>e.classList.contains('task-flow-waiting')&&e.classList.contains('task-flow-next')),true);
+      assert.equal(await label.locator('.task-flow-count-badge').getAttribute('data-count'),'1');
+      assert.equal(await label.evaluate(e=>getComputedStyle(e).boxShadow),'none');
       if(process.env.SCREENSHOT_DIR&&tab==='daily')await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'workflow-daily-'+width+'.png')});
     }
     await switchTab(page,'monthly');await page.locator('.mc-event.task-flow-waiting.task-flow-next').filter({hasText:'時間枠の次'}).waitFor();
     await switchTab(page,'tasklist');await page.reload();
-    await choose('時間枠の元','Complete');await marked('時間枠の元',false,true);
+    await choose('時間枠の元','Complete');await marked('時間枠の元',false,true,2);
     assert.deepEqual((await read('plans:v1'))[daily].map(p=>[p.label,p.startMin,p.endMin]),[['時間枠の元',600,630]]);
     assert.equal(await chip(page,'時間枠の次').count(),0);
     assert.deepEqual(errors,[]);
@@ -5715,3 +5724,82 @@ test('task workflow waiting, dormant steps, completion, exact plan slot and safe
 test('WebKit task workflow waiting, completion and safe undo',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();try{await verifyTaskWorkflow(engine,320,'dark');}finally{await engine.close();}
 });
+
+async function verifyWorkflowCountBadge(engine,width=390,scheme='light'){
+  const {page,context,errors}=await open(width,844,true,scheme,[],engine);
+  try{
+    await page.clock.setFixedTime(new Date('2027-01-01T08:00:00+09:00'));
+    const {daily}=await todayInfo(page);
+    await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
+    const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    state.day=daily;
+    const flow=(id,count,waiting=false)=>({id,waiting,next:Array.from({length:count},(_,i)=>({id:id+'-'+i,label:'次'+i,waiting:false}))});
+    const plans=[
+      {id:'next-only',label:'見積確認',startMin:600,endMin:630,plannerKind:'task',flow:flow('next-only-flow',2)},
+      {id:'both-counts',label:'稟議作成',startMin:630,endMin:660,plannerKind:'task',flow:flow('both-flow',3),children:[{id:'c1',label:'子1',parentId:null,done:false},{id:'c2',label:'子2',parentId:null,done:false}]},
+      {id:'child-only',label:'子だけ',startMin:660,endMin:690,plannerKind:'task',children:[{id:'c3',label:'子3',parentId:null,done:false}]},
+      {id:'waiting-next',label:'回答待ち',startMin:720,endMin:750,plannerKind:'task',flow:flow('wait-flow',1,true)}
+    ];
+    state.items=plans.map(p=>({label:p.label,planId:p.id,completed:false,priority:false,showOnMonthly:true,elapsedMs:0,running:false,startedAt:null}));
+    state.items.push({label:'今日中の次',planId:null,completed:false,priority:false,showOnMonthly:false,elapsedMs:0,running:false,startedAt:null,flow:flow('dayflow',2)});
+    await context.addInitScript(({state,daily,plans})=>{
+      if(localStorage.getItem('flow-count-badge-fixture'))return;
+      localStorage.setItem('flow-count-badge-fixture','1');
+      const prefix='todoStopwatch:profile:v1:guest:todoStopwatch:';
+      localStorage.setItem(prefix+'v6',JSON.stringify(state));
+      localStorage.setItem(prefix+'plans:v1',JSON.stringify({[daily]:plans}));
+      localStorage.setItem(prefix+'calendarHourRange:v1',JSON.stringify({startMin:300,endMin:1380}));
+      for(const k of ['dailyArrowPlans','weeklyArrowPlans','dailySmartPlanTitles','smartPlanTitles'])localStorage.setItem('todoStopwatch:'+k+':v1','1');
+      localStorage.setItem('todoStopwatch:calendarTaskTrays:v1',JSON.stringify({daily:true,weekly:true,threeDay:true}));
+      localStorage.setItem('todoStopwatch:weeklyWeekendVisible:v1','1');
+    },{state,daily,plans});
+    await page.reload();
+    for(const [label,count,children] of [['見積確認',2,0],['稟議作成',3,2],['子だけ',0,1],['今日中の次',2,0]]){
+      const card=chip(page,label);await card.waitFor();
+      const b=card.locator('.task-flow-count-badge');
+      assert.equal(await b.count(),count?1:0,label);
+      if(count)assert.equal(await b.getAttribute('data-count'),String(count),label);
+      assert.equal(await card.locator('.cal-child-count-badge').count(),children?1:0,label);
+      assert.equal(await card.locator('.cal-unplanned-chip-label').textContent(),label);
+    }
+    for(const [tab,prefix] of [['daily','calendar'],['threeday','weekly'],['weekly','weekly']]){
+      await switchTab(page,tab);
+      await page.locator('#'+prefix+'TodayBtn').tap();
+      for(const [label,count,children] of [['見積確認',2,0],['稟議作成',3,2],['子だけ',0,1],['回答待ち',1,0]]){
+        const block=page.locator('#'+prefix+'WeekGrid .cal-plan-block[title="'+label+'"]');
+        await block.waitFor();
+        const b=block.locator('.task-flow-count-badge');
+        assert.equal(await b.count(),count?1:0,label);
+        const child=block.locator('.cal-child-count-badge');
+        assert.equal(await child.count(),children?1:0,label);
+        if(!count)continue;
+        assert.equal(await b.getAttribute('data-count'),String(count),label);
+        const geometry=await block.evaluate(e=>{
+          const host=e.querySelector('.plan-arrow-label'),badge=e.querySelector('.task-flow-count-badge'),child=e.querySelector('.cal-child-count-badge');
+          const rect=el=>el?.getBoundingClientRect().toJSON();
+          return {block:rect(e),label:rect(host),badge:rect(badge),child:rect(child),shadow:getComputedStyle(host).boxShadow,title:rect(host.querySelector('.cal-plan-block-title'))};
+        });
+        const {block:r,label:host,badge,child:cr,title}=geometry;
+        assert.equal(geometry.shadow,'none');
+        // Existing adjacent-plan packing may intentionally displace a label;
+        // the badge must remain within that allocated label and must never
+        // paint beyond the real slot when the label starts at the real time.
+        assert(badge.width>0&&badge.height>0&&badge.left>=host.left-.5&&badge.right<=host.right+.5&&badge.top>=host.top-.5&&badge.bottom<=host.bottom+.5&&badge.bottom<=title.bottom+.5,JSON.stringify({tab,label,geometry}));
+        if(Math.abs(host.top-r.top)<.5)assert(badge.bottom<=r.bottom+.5,JSON.stringify({tab,label,geometry}));
+        if(cr)assert(badge.right<=cr.left+.5||badge.left>=cr.right-.5||badge.top>=cr.bottom-.5||badge.bottom<=cr.top+.5,JSON.stringify({tab,label,geometry}));
+      }
+      if(process.env.SCREENSHOT_DIR){
+        const body=page.locator('#'+prefix+'WeekBody');
+        await body.evaluate(e=>{e.scrollTop=140;});
+        await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'workflow-count-'+tab+'-'+width+'.png')});
+      }
+    }
+    await switchTab(page,'monthly');
+    const row=page.locator('.mc-event').filter({hasText:'稟議作成'});
+    assert.equal(await row.locator('.task-flow-count-badge').getAttribute('data-count'),'3');
+    assert.equal(await row.evaluate(e=>getComputedStyle(e).boxShadow),'none');
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+test('task workflow count badges stay in 30-minute slots and coexist with child counts',async()=>{await verifyWorkflowCountBadge(browser,390);await verifyWorkflowCountBadge(browser,320,'dark');});
+test('WebKit task workflow count badges stay in 30-minute slots and coexist with child counts',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{const engine=await webkit.launch();try{await verifyWorkflowCountBadge(engine,390);await verifyWorkflowCountBadge(engine,320,'dark');}finally{await engine.close();}});

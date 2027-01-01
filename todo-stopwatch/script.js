@@ -8177,9 +8177,27 @@
   function decorateTaskWorkflow(el, task) {
     if (!task?.flow || task.completed || task.done) return el;
     if (task.flow.waiting) el.classList.add("task-flow-waiting");
-    if (workflowNextTasks(task).length) el.classList.add("task-flow-next");
-    // Do not mutate the actual task name: sorting, drag, exports, completion
-    // logs and smart-title fitting continue using the original text.
+    const count = workflowNextTasks(task).length;
+    if (count) {
+      el.classList.add("task-flow-next");
+      // Keep the count inside the existing name line. A separate, painted
+      // frame would imply a longer time slot, especially for 30-minute plans.
+      const label = el.querySelector(".cal-plan-block-title, .cal-unplanned-chip-label") || el;
+      let badge = label.querySelector(":scope > .task-flow-count-badge");
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "task-flow-count-badge";
+        badge.setAttribute("aria-hidden", "true");
+        label.prepend(badge);
+      }
+      badge.dataset.count = String(count);
+      badge.title = `次タスク${count}件`;
+      const accessible = el.closest(".cal-plan-block") || el;
+      const description = (accessible.getAttribute("aria-description") || "").split("、").filter(s => s && !s.startsWith("次タスク"));
+      accessible.setAttribute("aria-description", [...description, badge.title].join("、"));
+    }
+    // CSS-generated content leaves textContent, sorting, drag, export and
+    // original plan names unchanged.
     return el;
   }
 
@@ -9950,7 +9968,8 @@
     badge.className = "cal-child-count-badge";
     badge.dataset.count = String(count);
     badge.setAttribute("aria-hidden", "true");
-    chip.setAttribute("aria-description", `子タスク${count}件`);
+    const description = (chip.getAttribute("aria-description") || "").split("、").filter(s => s && !s.startsWith("子タスク"));
+    chip.setAttribute("aria-description", [...description, `子タスク${count}件`].join("、"));
     chip.appendChild(badge);
   }
 
@@ -12810,7 +12829,6 @@
             block.style.left = blockLeftCss;
             block.style.width = blockWidthCss;
             const labelHost = useArrowPlans ? decorateArrowPlan(block, p, arrowSlots.get(p)) : block;
-            if (!completed) decorateTaskWorkflow(labelHost, p);
             if (useArrowPlans) {
               block.title = p.label;
               block.setAttribute("aria-label", p.label);
@@ -12870,6 +12888,7 @@
               childBadge.dataset.count = String(leafCount);
               labelHost.appendChild(childBadge);
             }
+            if (!completed) decorateTaskWorkflow(labelHost, p);
             block.classList.toggle("cal-plan-completed", completed);
             setElapsedAppointmentElement(block, appointmentEnd);
             block.addEventListener("pointerdown", (e) => startPlanDrag(e, block, dateStr, p));
