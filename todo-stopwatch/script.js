@@ -3463,6 +3463,7 @@
   // ものが上に来るよう配列の先頭に足す。ユーザー側で編集する仕組みでは
   // なく、開発側が更新を伝えるための一方向の掲示板。
   const ANNOUNCEMENTS = [
+    { date: "2027-01-01", text: "デイリー・3日・ウィークリーの過ぎた日の青い斜線を日付ヘッダーだけに表示し、時間帯のスケジュール欄を見やすくしました。" },
     { date: "2027-01-01", text: "マンスリーの予定名・日付タイトルをコンパクトな1行表示に統一し、予定が多い日でもより多くの項目を一覧できるようになりました。" },
     { date: "2027-01-01", text: "日付の数字を長押しすると、休日（赤丸）・有給（赤四角）を設定できます。今日の印を下線に変更し、過ぎた日には青い斜線を自動表示します。" },
     { date: "2027-01-01", text: "タスクをスケジュールに配置した予定は、日・3日・週の予定名の先頭に小さな丸（◦）を表示します。通常の予定には付きません。" },
@@ -11983,6 +11984,7 @@
       applyDateMark(dateEl, weekAnchor);
       calendarWeekLabel.setAttribute("aria-label", formatDateLabel(weekAnchor) + " の印を設定");
       calendarWeekLabel.title = "日付の印を設定";
+      calendarWeekLabel.classList.toggle("date-elapsed", weekAnchor < todayStr());
       calendarWeekLabel.replaceChildren(document.createTextNode(`${start.getMonth() + 1}/`),
         dateEl, document.createTextNode(`(${WEEKDAYS[start.getDay()]})`));
       briefingMemoInput.value = briefingMemos[weekAnchor] || "";
@@ -12092,9 +12094,15 @@
         dateEl.textContent = String(d.getDate());
         applyDateMark(dateEl, dateStr);
         bindDateMarkPress(dateEl, dateStr);
-        header.append(weekdayEl, dateEl);
+        // The past-day mark covers only weekday/date/free-time, never the
+        // schedules below or the independently stacked date titles.
+        const dateSummary = document.createElement("span");
+        dateSummary.className = "cdh-date-summary";
+        dateSummary.classList.toggle("date-elapsed", dateStr < todayStr());
+        dateSummary.append(weekdayEl, dateEl);
         const workFree = buildWorkFreeLabel(dateStr, false);
-        if (workFree) header.appendChild(workFree);
+        if (workFree) dateSummary.appendChild(workFree);
+        header.appendChild(dateSummary);
 
         // Reserve the title lanes inside each date header; the continuous
         // bars themselves are drawn above them in a shared layer.
@@ -12138,7 +12146,6 @@
       const dayCol = document.createElement("div");
       dayCol.className = "calendar-day-col";
       dayCol.dataset.date = dateStr;
-      dayCol.classList.toggle("date-elapsed", dateStr < todayStr());
       const dayStart = new Date(`${dateStr}T00:00:00`).getTime();
 
       let segs = closedSegmentsForDate(dateStr).map((seg) => ({ ...seg, live: false }));

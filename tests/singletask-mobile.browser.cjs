@@ -5225,9 +5225,17 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
     const {daily}=await todayInfo(page);
     const addDays=(date,n)=>{const d=new Date(date+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);};
     const yesterday=addDays(daily,-1), tomorrow=addDays(daily,1);
+    await context.addInitScript(()=>{
+      if(localStorage.getItem('date-mark-work-hours-fixture'))return;
+      localStorage.setItem('date-mark-work-hours-fixture','1');
+      localStorage.setItem('todoStopwatch:profile:v1:guest:todoStopwatch:workHours:v1',JSON.stringify({enabled:true,startMin:480,endMin:1020}));
+      localStorage.setItem('todoStopwatch:weeklyWeekendVisible:v1','1');
+    });
+    await page.reload();
+    await page.locator('.tab-tasklist.active').waitFor();
     const cell=date=>page.locator('#monthlyWeeks .monthly-cell[data-date="'+date+'"]');
     const header=date=>page.locator('#weeklyWeekHeader .calendar-day-header[data-date="'+date+'"] .cdh-date');
-    const col=(prefix,date)=>page.locator('#'+prefix+'WeekGrid .calendar-day-col[data-date="'+date+'"]');
+    const summary=date=>page.locator('#weeklyWeekHeader .calendar-day-header[data-date="'+date+'"] .cdh-date-summary');
     const popup=page.locator('#dateMarkModal');
     const choose=async mark=>{
       await popup.waitFor();
@@ -5237,7 +5245,30 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
     const saved=()=>page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:dayMarks:v1')));
     const assertElapsed=async(el,yes)=>{
       assert.equal(await el.evaluate(e=>e.classList.contains('date-elapsed')),yes);
-      if(yes) assert.equal(await el.evaluate(e=>getComputedStyle(e,'::after').pointerEvents),'none');
+      const slash=await el.evaluate(e=>{
+        const style=getComputedStyle(e,'::after');
+        return {content:style.content,background:style.backgroundImage,pointer:style.pointerEvents};
+      });
+      if(yes) {
+        assert.equal(slash.content,'""');
+        assert.match(slash.background,/linear-gradient/);
+        assert.equal(slash.pointer,'none');
+      } else assert.match(slash.content,/^(none|normal)$/);
+    };
+    const assertCleanTimeline=async prefix=>{
+      const columns=page.locator('#'+prefix+'WeekGrid .calendar-day-col');
+      assert(await columns.count()>0);
+      assert(await columns.evaluateAll(es=>es.every(e=>!e.classList.contains('date-elapsed')&&/^(none|normal)$/.test(getComputedStyle(e,'::after').content))));
+    };
+    const assertSummaryBounds=async date=>{
+      const e=summary(date);
+      assert.equal(await e.locator('.cdh-work-free').count(),1);
+      const bounds=await e.evaluate(el=>{
+        const r=el.getBoundingClientRect(),n=el.nextElementSibling?.getBoundingClientRect();
+        const c=el.lastElementChild?.getBoundingClientRect();
+        return {top:r.top,bottom:r.bottom,last:c?.bottom,next:n?.top};
+      });
+      assert(bounds.last<=bounds.bottom+.5&&bounds.next>=bounds.bottom-.5,JSON.stringify(bounds));
     };
     const assertToday=async el=>{
       assert.equal(await el.evaluate(e=>e.classList.contains('date-is-today')),true);
@@ -5367,18 +5398,26 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
     assert.equal(await dateButton.getAttribute('data-day-mark'),'paidLeave');
     assert.equal(await dateButton.evaluate(e=>getComputedStyle(e).borderTopLeftRadius),'2px');
     await page.locator('#calendarPrevBtn').tap();
-    await assertElapsed(col('calendar',yesterday),true);
+    await assertElapsed(page.locator('#calendarWeekLabel'),true);
+    await assertCleanTimeline('calendar');
     assert.equal(await dateButton.getAttribute('data-day-mark'),'');
+    if(process.env.SCREENSHOT_DIR) await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'header-slash-daily-'+width+'.png')});
     await page.locator('#calendarTodayBtn').tap();
-    await assertElapsed(col('calendar',daily),false);
+    await assertElapsed(page.locator('#calendarWeekLabel'),false);
+    await assertCleanTimeline('calendar');
     await switchTab(page,'weekly');
     await page.locator('#weeklyTodayBtn').tap();
     await assertToday(header(daily));
     assert.equal(await header(daily).getAttribute('data-day-mark'),'paidLeave');
     await hold(header(daily));
     await popup.locator('#dateMarkCancel').tap();
-    await assertElapsed(col('weekly',daily),false);
-    if(await col('weekly',yesterday).count()) await assertElapsed(col('weekly',yesterday),true);
+    await assertElapsed(summary(daily),false);
+    await assertCleanTimeline('weekly');
+    // Check a past date even when today is Monday, or when weekends are off.
+    if(!await summary(yesterday).count()) await page.locator('#weeklyPrevBtn').tap();
+    assert(await summary(yesterday).count());
+    await assertElapsed(summary(yesterday),true);
+    await assertSummaryBounds(yesterday);
     if(process.env.SCREENSHOT_DIR) await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'date-marks-week-'+width+'.png')});
     await switchTab(page,'threeday');
     await page.locator('#weeklyTodayBtn').tap();
@@ -5386,7 +5425,13 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
     assert.equal(await header(daily).getAttribute('data-day-mark'),'paidLeave');
     await hold(header(daily));
     await popup.locator('#dateMarkCancel').tap();
-    await assertElapsed(col('weekly',tomorrow),false);
+    await assertElapsed(summary(tomorrow),false);
+    await assertCleanTimeline('weekly');
+    await page.locator('#weeklyPrevBtn').tap();
+    await assertElapsed(summary(yesterday),true);
+    await assertSummaryBounds(yesterday);
+    await assertCleanTimeline('weekly');
+    await page.locator('#weeklyTodayBtn').tap();
     await page.reload();
     await page.locator('.tab-threeday.active').waitFor();
     assert.equal(await header(daily).getAttribute('data-day-mark'),'paidLeave');

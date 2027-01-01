@@ -6209,7 +6209,7 @@ body.account-gated #printArea {
 .mc-title-span:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
 
 /* Paper-planner date marks: independent holiday/PTO outline, local today
-   underline, and an unobtrusive elapsed-day slash across the full date cell. */
+   underline, and an elapsed-day slash on date surfaces (not the timeline). */
 .planner-date-mark {
   box-sizing: border-box;
   border: 2px solid transparent;
@@ -6224,6 +6224,7 @@ body.account-gated #printArea {
   text-underline-offset: 2px;
 }
 .daily-date-label {
+  position: relative;
   appearance: none;
   font-family: inherit;
   color: inherit;
@@ -6252,7 +6253,17 @@ body.account-gated #printArea {
   color: var(--danger);
 }
 .planner-date-mark.date-is-today:is([data-day-mark="holiday"], [data-day-mark="paidLeave"]) { color: var(--danger); }
-:is(.monthly-cell, .calendar-day-col).date-elapsed::after {
+.cdh-date-summary {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+}
+:is(.monthly-cell, .cdh-date-summary, .daily-date-label).date-elapsed::after {
   content: "";
   position: absolute;
   inset: 0;
