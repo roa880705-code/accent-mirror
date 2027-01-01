@@ -6306,3 +6306,46 @@ body.account-gated #printArea {
 #dateMarkModal.date-mark-hold-active .modal-box * {
   pointer-events: none;
 }
+
+/* Monthly overview: compact, consistent rows, without changing date marks,
+   task chips, planner colors or the larger week/three-day/day headers. */
+.monthly-week-row {
+  --title-track-h: 12px;
+  --title-track-gap: 1px;
+  --monthly-label-size: clamp(7.5px, 1.9vw, 9px);
+  overflow: hidden;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+.monthly-cell .mc-date { flex: none; }
+.monthly-week-row .mc-title-controls { height: 14px; }
+.monthly-week-row .mc-title-track > .mc-day-title,
+.monthly-week-row .mc-title-controls > .mc-day-title,
+.monthly-week-row .mc-title-span-layer > .mc-title-span {
+  font-size: var(--monthly-label-size);
+  line-height: 10px;
+  padding: 0 1px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.monthly-week-row .mc-title-track > .mc-day-title,
+.monthly-week-row .mc-title-controls > .mc-day-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.monthly-week-row .mc-title-track > .mc-day-title {
+  display: block;
+  line-height: 12px;
+}
+.monthly-week-row .mc-title-controls > .mc-day-title.empty {
+  font-size: 9px;
+}
+.monthly-week-row .mc-title-continuation {
+  font-size: 10px;
+}
+.monthly-week-row .mc-event {
+  height: 9px;
+  line-height: 9px;
+  font-size: var(--monthly-label-size);
+}

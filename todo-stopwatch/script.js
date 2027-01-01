@@ -795,7 +795,7 @@
   // Lay out each actual entry, not each name. Inclusive date intervals
   // sharing a date must use different lanes; non-overlapping ones may share
   // a lane. Clip to the currently displayed dates (including 5-day weeks).
-  function layoutDayTitleSpans(entries, dates, maxLanes) {
+  function layoutDayTitleSpans(entries, dates, maxLanes, includeSingles = false) {
     const candidates = entries.map((entry, order) => {
       const from = dates.findIndex(date => entry.start <= date && date <= entry.end);
       if (from < 0) return null;
@@ -803,7 +803,7 @@
       while (to + 1 < dates.length && dates[to + 1] <= entry.end) to++;
       return { entry, order, from, to, continuesStart: entry.start < dates[from], continuesEnd: entry.end > dates[to] };
     }).filter(Boolean);
-    if (!candidates.some(({entry}) => entry.start !== entry.end)) return null;
+    if (!includeSingles && !candidates.some(({entry}) => entry.start !== entry.end)) return null;
     candidates.sort((a,b) => a.from - b.from || a.entry.start.localeCompare(b.entry.start) ||
       b.to - a.to || b.entry.end.localeCompare(a.entry.end) || a.order - b.order);
     const laneEnds = [], slots = dates.map(() => []), hidden = dates.map(() => 0), segments = [];
@@ -896,7 +896,7 @@
   }
 
   function appendDayTitleSpanLayer(container, layout, drag, month = null) {
-    if (!layout) return;
+    if (!layout?.segments.some(({entry}) => entry.start !== entry.end)) return;
     const layer = document.createElement("div");
     layer.className = "mc-title-span-layer";
     layer.style.setProperty("--title-columns", layout.dates.length);
@@ -3463,6 +3463,7 @@
   // ものが上に来るよう配列の先頭に足す。ユーザー側で編集する仕組みでは
   // なく、開発側が更新を伝えるための一方向の掲示板。
   const ANNOUNCEMENTS = [
+    { date: "2027-01-01", text: "マンスリーの予定名・日付タイトルをコンパクトな1行表示に統一し、予定が多い日でもより多くの項目を一覧できるようになりました。" },
     { date: "2027-01-01", text: "日付の数字を長押しすると、休日（赤丸）・有給（赤四角）を設定できます。今日の印を下線に変更し、過ぎた日には青い斜線を自動表示します。" },
     { date: "2027-01-01", text: "タスクをスケジュールに配置した予定は、日・3日・週の予定名の先頭に小さな丸（◦）を表示します。通常の予定には付きません。" },
     { date: "2026-12-31", text: "複数日の日付タイトルをマンスリー・週・3日の画面で日付をまたぐ1本の帯にまとめました。表示範囲をまたぐ端には継続マークを表示します。" },
@@ -12579,28 +12580,30 @@
   let monthlyRowH = 147;
   let monthlyDisplayedMonth = null; // "YYYY-MM" of the month currently shown in the grid
 
-  // A cell's event list has no fixed item cap, but showing every label
-  // unconditionally let a long list squeeze the day title down to nothing
-  // (both shared the same flexible space). These mirror the fixed pixel
-  // values in style.css's .monthly-cell/.mc-day-title/.mc-event rules — kept
-  // in sync by hand — so the number of events that actually fit can be
-  // worked out from monthlyRowH. The day title row is always reserved now
-  // (a real title, or a tappable "+" placeholder when there's none yet —
-  // see refreshMonthlyCellContent), so it's always subtracted.
-  const MC_CELL_PAD_V = 8; // .monthly-cell padding: 4px top + 4px bottom
-  const MC_DATE_H = 22; // .mc-date circle height
-  const MC_BODY_GAP = 2; // gap between mc-date/mc-body, and between title/events inside mc-body
-  const MC_TITLE_H = 19; // .mc-day-title: up to 2 lines at 0.42rem/1.2 + 1px top/bottom padding
-  const MC_EVENT_ROW_H = 11; // .mc-event: 0.5rem/1.3 line-height
-  const MC_EVENT_GAP = 1; // gap between .mc-event rows
+  // Fixed, compact single-line monthly tracks. Keep these metrics in
+  // agreement with the monthly-only CSS; the week/day header is unchanged.
+  // Account for the bottom border as well as the vertical cell padding.
+  const MC_CELL_PAD_V = 9;
+  const MC_DATE_H = 22;
+  const MC_BODY_GAP = 2;
+  const MC_TITLE_H = 12;
+  const MC_TITLE_GAP = 1;
+  const MC_TITLE_CONTROL_H = 14; // keep the separate + add control reachable
+  const MC_EVENT_ROW_H = 9;
+  const MC_EVENT_GAP = 1;
 
-  // titleRowCount: 積み上げて表示しているタイトル行(実タイトル + 末尾の
-  // "+"追加行、または未登録時のプレースホルダー1行)の数。複数タイトルは
-  // その分だけ縦に伸びるので、イベント欄に残る高さもそれに応じて減る。
+  function maxMonthlyTitleLanes() {
+    // Preserve space for one event (or its overflow count) when possible.
+    const room = monthlyRowH - MC_CELL_PAD_V - MC_DATE_H - 2 * MC_BODY_GAP
+      - MC_TITLE_CONTROL_H - MC_EVENT_ROW_H;
+    return Math.max(0, Math.min(6, Math.floor(room / (MC_TITLE_H + MC_TITLE_GAP))));
+  }
+
+  // titleRowCount includes the compact add/overflow row.
   function maxEventsForCell(titleRowCount) {
-    const titleAreaH = titleRowCount * MC_TITLE_H + Math.max(0, titleRowCount - 1) * MC_BODY_GAP;
-    const avail = monthlyRowH - MC_CELL_PAD_V - MC_DATE_H - MC_BODY_GAP - titleAreaH - MC_BODY_GAP;
-    if (avail <= 0) return 0;
+    const tracks = Math.max(0, titleRowCount - 1);
+    const titleAreaH = tracks * (MC_TITLE_H + MC_TITLE_GAP) + MC_TITLE_CONTROL_H;
+    const avail = monthlyRowH - MC_CELL_PAD_V - MC_DATE_H - 2 * MC_BODY_GAP - titleAreaH;
     return Math.max(0, Math.floor((avail + MC_EVENT_GAP) / (MC_EVENT_ROW_H + MC_EVENT_GAP)));
   }
 
@@ -12748,15 +12751,9 @@
     }
     body.innerHTML = "";
 
-    let titleRowCount;
-    if (layout) {
-      titleRowCount = appendDayTitleTracks(body, layout, index, false);
-    } else {
-      const titles = dayTitleEntriesForDate(dateStr);
-      titles.forEach(entry => body.appendChild(createDayTitleElement(entry, false)));
-      body.appendChild(createDayTitleAdd(dateStr, titles.length));
-      titleRowCount = titles.length + 1;
-    }
+    // The same bounded tracks cover both single-day and multi-day titles.
+    // Even many single-day titles cannot push the add control off-screen.
+    const titleRowCount = appendDayTitleTracks(body, layout, index, false);
 
     // shows as many events as actually fit next to the title(s)
     const labels = monthlyEventsForDate(dateStr);
@@ -12764,6 +12761,23 @@
       const list = document.createElement("div");
       list.className = "mc-events";
       const maxEvents = maxEventsForCell(titleRowCount);
+      if (!maxEvents) {
+        // In a very short viewport, report the hidden events in the title
+        // control row rather than rendering a clipped, inaccessible count.
+        const controls = body.querySelector(".mc-title-controls");
+        let more = controls.querySelector(".mc-title-overflow");
+        if (!more) {
+          more = document.createElement("span");
+          more.className = "mc-day-title mc-title-overflow";
+          more.addEventListener("click", e => { e.stopPropagation(); jumpDailyToDate(dateStr); });
+          controls.appendChild(more);
+        }
+        const count = layout.hidden[index] + labels.length;
+        more.textContent = `+${count}`;
+        more.title = `ほか${count}件をデイリーで表示`;
+        more.setAttribute("aria-label", more.title);
+        return;
+      }
       const showCount = labels.length > maxEvents ? Math.max(0, maxEvents - 1) : labels.length;
       labels.slice(0, showCount).forEach(({label, ink, completed, appointmentEnd}) => {
         const row = document.createElement("span");
@@ -12807,10 +12821,10 @@
     // Keep the add control accessible even in a compact six-week grid.
     // When titles are exceptionally dense, show the remainder's count;
     // the date itself still opens the comprehensive daily title stack.
-    const maxLanes = Math.max(1, Math.min(4, Math.floor((monthlyRowH - 8 - 22 - 2 - 15 - 2) / 17)));
-    const layout = layoutDayTitleSpans(dayTitles, dates, maxLanes);
+    const maxLanes = maxMonthlyTitleLanes();
+    const layout = layoutDayTitleSpans(dayTitles, dates, maxLanes, true);
     rowEl.querySelector(":scope > .mc-title-span-layer")?.remove();
-    rowEl.classList.toggle("has-title-spans", !!layout);
+    rowEl.classList.toggle("has-title-spans", layout.segments.some(({entry}) => entry.start !== entry.end));
     cells.forEach((cell, i) => refreshMonthlyCellContent(cell, dates[i], layout, i));
     appendDayTitleSpanLayer(rowEl, layout, false, monthlyDisplayedMonth);
   }

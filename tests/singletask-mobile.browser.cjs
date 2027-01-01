@@ -4962,7 +4962,7 @@ async function verifyMultiDateTitles(engine,width,scheme='light') {
       {id:'travel',label:'家族旅行',start:'2026-12-11',end:'2026-12-15'},
       {id:'meeting',label:'別の予定',start:'2026-12-12',end:'2026-12-13'},
       {id:'new-year',label:'年末年始',start:'2026-12-30',end:'2027-01-02'},
-      ...Array.from({length:6},(_,i)=>({id:'dense-'+i,label:'重複'+i,start:'2026-12-21',end:'2026-12-22'}))
+      ...Array.from({length:9},(_,i)=>({id:'dense-'+i,label:'重複'+i,start:'2026-12-21',end:'2026-12-22'}))
     ];
     await context.addInitScript(({daily,titles})=>{
       if(localStorage.getItem('multi-title-fixture'))return;
@@ -5019,10 +5019,10 @@ async function verifyMultiDateTitles(engine,width,scheme='light') {
     await page.locator('#nameModalCancel').tap();
     // Dense rows show an overflow count and still let the user reach every title.
     const overflow=cell('2026-12-21').locator('.mc-title-overflow');
-    assert.match(await overflow.innerText(),/^\+[2-5]$/);
+    assert.match(await overflow.innerText(),/^\+[3-9]$/);
     await overflow.tap();
     await page.locator('.tab-daily.active').waitFor();
-    assert.equal(await page.locator('#calendarWeekHeader [data-day-title-id^="dense-"]').count(),6);
+    assert.equal(await page.locator('#calendarWeekHeader [data-day-title-id^="dense-"]').count(),9);
     await switchTab(page,'weekly');
     assert.equal(await weekly.locator('.calendar-day-header').count(),7);
     await assertSpan(band(weekly,'travel'),header('2026-12-11'),header('2026-12-13'),false,true);
@@ -5079,6 +5079,71 @@ test('multi-date titles are continuous across month, week and 3-day rows with ed
 });
 test('WebKit multi-date titles are continuous across month, week and 3-day rows',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();try{await verifyMultiDateTitles(engine,390);}finally{await engine.close();}
+});
+
+async function verifyMonthlyDensity(engine,width,height,scheme) {
+  const {page,context,errors}=await open(width,height,true,scheme,[],engine);
+  try {
+    const {daily}=await todayInfo(page);
+    // Select a future six-week month to exercise the tightest row height.
+    const d=new Date(daily+'T12:00:00Z');d.setUTCDate(1);d.setUTCMonth(d.getUTCMonth()+1);
+    while((d.getUTCDay()+6)%7+new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0)).getUTCDate()<=35)d.setUTCMonth(d.getUTCMonth()+1);
+    const month=d.toISOString().slice(0,10), dense=month.slice(0,7)+'-11', events=month.slice(0,7)+'-12';
+    const title=(i,date)=>({id:'compact-title-'+i,label:'長い日付タイトルの例'+i,start:date,end:date});
+    const item=(i,show=true)=>({label:'長い予定名の例'+i,elapsedMs:0,running:false,startedAt:null,planId:null,showOnMonthly:show,priority:false,completed:false});
+    await context.addInitScript(({daily,month,dense,events,titles,items})=>{
+      if(localStorage.getItem('month-density-fixture'))return;
+      localStorage.setItem('month-density-fixture','1');
+      const p='todoStopwatch:profile:v1:guest:todoStopwatch:';
+      localStorage.setItem(p+'dayTitles:v1',JSON.stringify(titles));
+      localStorage.setItem(p+'drafts:v1',JSON.stringify({[dense]:items,[events]:items}));
+      localStorage.setItem('todoStopwatch:viewMemory:v1',JSON.stringify({version:1,day:daily,daily:dense,weekly:dense,threeDay:dense,month,scroll:{}}));
+      localStorage.setItem('todoStopwatch:lastPage:v1','2');
+    },{daily,month,dense,events,titles:Array.from({length:9},(_,i)=>title(i,dense)),items:[...Array.from({length:12},(_,i)=>item(i)),item('非表示',false)]});
+    await page.reload();
+    await page.locator('.tab-monthly.active').waitFor();
+    await page.waitForFunction(()=>{
+      const p=document.querySelector('#pagesTrack > .page:not([inert])').getBoundingClientRect();
+      const v=document.getElementById('pages').getBoundingClientRect();
+      return Math.abs(p.left-v.left)<1&&Math.abs(p.width-v.width)<1;
+    });
+    await page.waitForFunction(()=>document.querySelectorAll('#monthlyWeeks .monthly-week-row').length===6);
+    const cell=date=>page.locator('#monthlyWeeks .monthly-cell[data-date="'+date+'"]');
+    await cell(events).locator('.mc-event-more').waitFor();
+    const inspect=loc=>loc.evaluate(e=>{
+      const r=e.getBoundingClientRect();
+      const nodes=[...e.querySelectorAll('.mc-date,.mc-title-track,.mc-title-controls,.mc-event')];
+      const items=nodes.map(n=>{const b=n.getBoundingClientRect();return {className:n.className,top:b.top-r.top,bottom:b.bottom-r.top,height:b.height,font:parseFloat(getComputedStyle(n).fontSize),wrap:getComputedStyle(n).whiteSpace};});
+      const overflow=sel=>Number(e.querySelector(sel)?.textContent.replace('+','')||0);
+      return {height:r.height,items,events:e.querySelectorAll('.mc-event:not(.mc-event-more)').length,eventMore:overflow('.mc-event-more'),titles:e.querySelectorAll('.mc-title-track [data-day-title-id]').length,titleMore:overflow('.mc-title-overflow')};
+    });
+    const a=await inspect(cell(dense)),b=await inspect(cell(events));
+    for(const result of [a,b]){
+      assert.equal(result.items[0].height,22);
+      assert(result.items.every(i=>i.top>=0&&i.bottom<=result.height+.5),JSON.stringify(result));
+      assert(result.items.every((i,j)=>!j||i.top>=result.items[j-1].bottom-.5),JSON.stringify(result));
+      assert(result.items.filter(i=>i.className.startsWith('mc-event')).every(i=>i.font>=7.5&&i.font<=9&&i.height===9&&i.wrap==='nowrap'),JSON.stringify(result));
+    }
+    assert.equal(a.titles+a.titleMore+a.events+a.eventMore,21,JSON.stringify(a));
+    assert.equal(b.events+b.eventMore,12,JSON.stringify(b));
+    const oldCapacity=Math.floor((b.height-8-22-2-19-2+1)/12);
+    assert(b.events+1>oldCapacity,JSON.stringify({b,oldCapacity}));
+    assert(!await cell(events).getByText('長い予定名の例非表示').count());
+    assert(await cell(dense).locator('.mc-day-title.empty').isVisible());
+    if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'monthly-density-'+width+'.png')});
+    console.log('Monthly density',width,JSON.stringify({rowHeight:b.height,events:b.events,oldCapacity,titleCount:a.titles,eventCount:a.events}));
+    await cell(dense).locator('.mc-title-overflow').tap();
+    await page.locator('.tab-daily.active').waitFor();
+    assert.equal(await page.locator('#calendarWeekHeader [data-day-title-id^="compact-title-"]').count(),9);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+test('monthly density fits compact one-line labels and accessible overflow in six-week grids',async()=>{
+  await verifyMonthlyDensity(browser,390,844,'light');
+  await verifyMonthlyDensity(browser,320,650,'dark');
+});
+test('WebKit monthly density fits compact labels in six-week grids',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();try{await verifyMonthlyDensity(engine,390,844,'light');}finally{await engine.close();}
 });
 
 async function verifyScheduledTaskMarker(engine,width=390,scheme='light') {
