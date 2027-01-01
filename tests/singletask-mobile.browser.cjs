@@ -5222,8 +5222,14 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
       assert.equal(await popup.evaluate(e=>e.classList.contains('date-mark-hold-active')),true);
       assert(await popup.locator('button').evaluateAll(els=>els.every(e=>getComputedStyle(e).pointerEvents==='none')),
         'the visible options cannot receive the original press');
-      assert(await popup.locator('*').evaluateAll(els=>els.every(e=>getComputedStyle(e).userSelect==='none')),
-        'all picker text must be nonselectable');
+      const selectable=await popup.locator('*').evaluateAll(els=>els.flatMap(e=>{
+        const style=getComputedStyle(e);
+        const standard=style.getPropertyValue('user-select');
+        const webkit=style.getPropertyValue('-webkit-user-select');
+        // Safari versions expose the prefixed property in computed style.
+        return standard==='none'||webkit==='none'?[]:[{tag:e.tagName,cls:e.className,standard,webkit}];
+      }));
+      assert.deepEqual(selectable,[],'all picker text must be nonselectable');
       if(linger) await page.waitForTimeout(linger);
       assert.equal(await popup.isVisible(),true,'visible while finger is held down');
       await up();
