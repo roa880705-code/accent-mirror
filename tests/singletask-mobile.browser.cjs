@@ -5761,7 +5761,16 @@ async function verifyWorkflowCountBadge(engine,width=390,scheme='light'){
       const card=chip(page,label);await card.waitFor();
       const b=card.locator('.task-flow-count-badge');
       assert.equal(await b.count(),count?1:0,label);
-      if(count)assert.equal(await b.getAttribute('data-count'),String(count),label);
+      if(count) {
+        assert.equal(await b.getAttribute('data-count'),String(count),label);
+        assert.equal(await card.locator(':scope > .task-flow-counts > .task-flow-count-badge').count(),1,label);
+        const marks=await card.evaluate(e=>{
+          const g=e.querySelector('.task-flow-counts'),c=g.querySelector('.cal-child-count-badge'),b=g.querySelector('.task-flow-count-badge');
+          return {group:g.getBoundingClientRect().toJSON(),badge:b.getBoundingClientRect().toJSON(),child:c?.getBoundingClientRect().toJSON(),card:e.getBoundingClientRect().toJSON()};
+        });
+        assert(marks.badge.right>=marks.card.right-12,JSON.stringify({label,marks}));
+        if(children)assert(marks.child.right<=marks.badge.left,JSON.stringify({label,marks}));
+      }
       assert.equal(await card.locator('.cal-child-count-badge').count(),children?1:0,label);
       assert.equal(await card.locator('.cal-unplanned-chip-label').textContent(),label);
     }
@@ -5780,16 +5789,18 @@ async function verifyWorkflowCountBadge(engine,width=390,scheme='light'){
         const geometry=await block.evaluate(e=>{
           const host=e.querySelector('.plan-arrow-label'),badge=e.querySelector('.task-flow-count-badge'),child=e.querySelector('.cal-child-count-badge');
           const rect=el=>el?.getBoundingClientRect().toJSON();
-          return {block:rect(e),label:rect(host),badge:rect(badge),child:rect(child),shadow:getComputedStyle(host).boxShadow,title:rect(host.querySelector('.cal-plan-block-title'))};
+          return {block:rect(e),label:rect(host),badge:rect(badge),child:rect(child),group:rect(host.querySelector('.task-flow-counts')),shadow:getComputedStyle(host).boxShadow,title:rect(host.querySelector('.cal-plan-block-title')),time:rect(host.querySelector('.cal-plan-time'))};
         });
         const {block:r,label:host,badge,child:cr,title}=geometry;
         assert.equal(geometry.shadow,'none');
         // Existing adjacent-plan packing may intentionally displace a label;
         // the badge must remain within that allocated label and must never
         // paint beyond the real slot when the label starts at the real time.
-        assert(badge.width>0&&badge.height>0&&badge.left>=host.left-.5&&badge.right<=host.right+.5&&badge.top>=host.top-.5&&badge.bottom<=host.bottom+.5&&badge.bottom<=title.bottom+.5,JSON.stringify({tab,label,geometry}));
+        assert(badge.width>0&&badge.height>0&&badge.left>=host.left-.5&&badge.right<=host.right+.5&&badge.top>=host.top-.5&&badge.bottom<=host.bottom+.5,JSON.stringify({tab,label,geometry}));
+        assert(badge.right>=host.right-3,JSON.stringify({tab,label,geometry}));
         if(Math.abs(host.top-r.top)<.5)assert(badge.bottom<=r.bottom+.5,JSON.stringify({tab,label,geometry}));
-        if(cr)assert(badge.right<=cr.left+.5||badge.left>=cr.right-.5||badge.top>=cr.bottom-.5||badge.bottom<=cr.top+.5,JSON.stringify({tab,label,geometry}));
+        if(cr)assert(cr.right<=badge.left+.5&&Math.abs((cr.top+cr.bottom)/2-(badge.top+badge.bottom)/2)<1,JSON.stringify({tab,label,geometry}));
+        assert(title.top>=geometry.group.bottom-.5||title.right<=geometry.group.left+.5,JSON.stringify({tab,label,geometry}));
       }
       if(process.env.SCREENSHOT_DIR){
         const body=page.locator('#'+prefix+'WeekBody');

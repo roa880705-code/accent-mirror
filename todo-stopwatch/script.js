@@ -8180,16 +8180,34 @@
     const count = workflowNextTasks(task).length;
     if (count) {
       el.classList.add("task-flow-next");
-      // Keep the count inside the existing name line. A separate, painted
-      // frame would imply a longer time slot, especially for 30-minute plans.
-      const label = el.querySelector(".cal-plan-block-title, .cal-unplanned-chip-label") || el;
-      let badge = label.querySelector(":scope > .task-flow-count-badge");
+      // Group the two counters on the right, child first and successor second.
+      // Never add a surrounding frame: the original time rectangle is unchanged.
+      let group = el.querySelector(":scope > .task-flow-counts");
+      if (!group) {
+        group = document.createElement("span");
+        group.className = "task-flow-counts";
+        group.setAttribute("aria-hidden", "true");
+        if (el.matches(".cal-plan-block, .plan-arrow-label")) {
+          el.prepend(group);
+        } else {
+          if (el.matches(".mc-event")) {
+            const label = document.createElement("span");
+            label.className = "mc-flow-label";
+            label.textContent = el.textContent;
+            el.replaceChildren(label);
+          }
+          el.appendChild(group);
+        }
+      }
+      let badge = group.querySelector(".task-flow-count-badge");
       if (!badge) {
         badge = document.createElement("span");
         badge.className = "task-flow-count-badge";
         badge.setAttribute("aria-hidden", "true");
-        label.prepend(badge);
+        group.appendChild(badge);
       }
+      const childBadge = el.querySelector(":scope > .cal-child-count-badge");
+      if (childBadge) group.prepend(childBadge);
       badge.dataset.count = String(count);
       badge.title = `次タスク${count}件`;
       const accessible = el.closest(".cal-plan-block") || el;
@@ -9970,7 +9988,9 @@
     badge.setAttribute("aria-hidden", "true");
     const description = (chip.getAttribute("aria-description") || "").split("、").filter(s => s && !s.startsWith("子タスク"));
     chip.setAttribute("aria-description", [...description, `子タスク${count}件`].join("、"));
-    chip.appendChild(badge);
+    const group = chip.querySelector(":scope > .task-flow-counts");
+    if (group) group.prepend(badge);
+    else chip.appendChild(badge);
   }
 
   // 「タスクの一覧+末尾の＋ボタン」1本を作る(旧来のカテゴリ見出しは無い)。

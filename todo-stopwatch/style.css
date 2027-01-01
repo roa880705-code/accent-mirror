@@ -6364,36 +6364,107 @@ body.account-gated #printArea {
   font-size: var(--monthly-label-size);
 }
 
-/* Successors are marked with a blue rectangular arrow-count, not a
-   second outline or shadow around the task. Unlike the existing round
-   child count this badge sits inline, within the original name line. */
+/* Count the successor tasks at the right edge, beside (not on top of)
+   the existing child counter. They share a flex group so multi-digit counts
+   cannot overlap, and no decoration extends the scheduled time rectangle. */
+.task-flow-counts {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  flex: none;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.task-flow-counts > .cal-child-count-badge {
+  position: static;
+  flex: none;
+}
 .task-flow-count-badge {
   display: inline-block;
   box-sizing: border-box;
-  padding: 1px 3px;
+  padding: 2px 3px;
   border-radius: 3px;
-  margin-inline-end: 3px;
   font-size: .59rem;
   font-weight: 700;
   line-height: 1;
   background: #466e91;
   color: #fff;
   white-space: nowrap;
-  vertical-align: baseline;
   pointer-events: none;
   text-decoration: none;
 }
 .task-flow-count-badge::before { content: "→" attr(data-count); }
-/* Limit the marker to the height of the existing compact calendar lettering. */
+:is(.cal-unplanned-chip, .cal-unscheduled-row).task-flow-next {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+:is(.cal-unplanned-chip, .cal-unscheduled-row).task-flow-next > .cal-unplanned-chip-label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+:is(.cal-unplanned-chip, .cal-unscheduled-row).task-flow-next > .task-flow-counts {
+  margin-left: auto;
+  align-self: flex-start;
+}
+.cal-unscheduled-row.task-flow-next.parent { padding-right: 8px; }
+/* In the task page keep the top corner above the separate timer control. */
+.tasklist-timed-chip > .task-flow-next > .task-flow-counts {
+  position: absolute;
+  right: -6px;
+  top: -3px;
+}
+#weeklyUnscheduledRow .cal-unscheduled-row.task-flow-next {
+  max-width: 100%;
+  padding-inline: 2px;
+}
+#weeklyUnscheduledRow .task-flow-next > .cal-unplanned-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#weeklyUnscheduledRow .task-flow-count-badge { font-size: .48rem; padding: 1px 2px; }
+#weeklyUnscheduledRow .task-flow-counts > .cal-child-count-badge { min-width: 12px; height: 12px; }
+#weeklyUnscheduledRow .task-flow-counts > .cal-child-count-badge::before { padding: 0 2px; line-height: 12px; font-size: .48rem; }
+.mc-event.task-flow-next {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+.mc-flow-label { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 :is(.cal-plan-block, .mc-event) .task-flow-count-badge {
   font-size: .42rem;
   line-height: 1;
-  padding: 0 2px;
-  margin-inline-end: 1px;
+  padding: 1px 2px;
   border-radius: 2px;
 }
-.mc-event .task-flow-count-badge { vertical-align: 0; }
-#weeklyUnscheduledRow .task-flow-count-badge { font-size: .48rem; padding: 0 2px; margin-inline-end: 2px; }
+.mc-event .task-flow-count-badge { padding-block: 0; }
+/* Float within the actual label, not the arrow rectangle. The time and count
+   share a first row; the title can use the full width below both counts. */
+:is(.cal-plan-block, .plan-arrow-label).task-flow-next > .task-flow-counts {
+  float: right;
+  margin-left: 1px;
+  max-width: 100%;
+}
+:is(.cal-plan-block, .plan-arrow-label).task-flow-next > .cal-plan-block-title {
+  padding-right: 0 !important;
+}
+.plan-arrow-label.task-flow-next > .cal-plan-time {
+  min-height: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: clip;
+}
+.plan-arrow-label.task-flow-next:has(.task-flow-counts > .cal-child-count-badge) > .cal-plan-time { min-height: 15px; }
+.plan-arrow-label.task-flow-next > .cal-plan-block-title { clear: both; }
+/* The daily compact single-line mode retains its title and separate time;
+   the flexible rightmost group is not permitted to overlap either. */
+#calendarWeekGrid .arrow-plan-block[data-arrow-label-mode="inline"]:not(.armed):not(.dragging) .plan-arrow-label.task-flow-next > .task-flow-counts {
+  float: none;
+  order: 2;
+  margin-left: 0;
+}
+#calendarWeekGrid .arrow-plan-block[data-arrow-label-mode="inline"]:not(.armed):not(.dragging) .plan-arrow-label.task-flow-next > .cal-plan-time { min-height: 0; }
 .task-flow-waiting > .cal-unplanned-chip-label::before,
 :is(.cal-plan-block, .plan-arrow-label).task-flow-waiting .cal-plan-block-title::before,
 .mc-event.task-flow-waiting::before {
@@ -6466,33 +6537,21 @@ body:has(#tasklistPlanDetailModal:not([hidden])) #nameModal:not([hidden]) { z-in
   white-space: nowrap;
 }
 
-/* A seven-column phone grid can have less than 30px of label width.
-   Only when both counts exist, keep the two marks separate in that
-   compact width; ordinary child-only badges retain their original size. */
+/* Small weekly cells keep both badges together at the top right. */
 :is(#calendarWeekGrid, #weeklyWeekGrid) .plan-arrow-label.task-flow-next {
   container-type: inline-size;
   container-name: flow-plan-label;
 }
-@container flow-plan-label (max-width: 36px) {
-  .task-flow-next:has(> .cal-child-count-badge) .task-flow-count-badge {
-    padding-inline: 1px;
-  }
-  .task-flow-next > .cal-child-count-badge {
-    min-width: 11px;
-    height: 11px;
-  }
-  .task-flow-next > .cal-child-count-badge::before {
-    padding-inline: 1px;
-    font-size: .46rem;
-    line-height: 11px;
-  }
-  :is(#calendarWeekGrid, #weeklyWeekGrid) .smart-plan-block.has-children .task-flow-next > .smart-plan-title {
-    padding-right: 11px;
-  }
+@container flow-plan-label (max-width: 48px) {
+  .task-flow-counts { gap: 1px; }
+  .task-flow-counts > .task-flow-count-badge { padding-inline: 1px; }
+  .task-flow-counts > .cal-child-count-badge { min-width: 11px; height: 11px; }
+  .task-flow-counts > .cal-child-count-badge::before { padding-inline: 1px; font-size: .46rem; line-height: 11px; }
 }
-@media screen and (max-width: 360px) {
-  #weeklyWeekGrid .cal-plan-block.task-flow-next:not(.arrow-plan-block).has-children .task-flow-count-badge { padding-inline: 1px; }
-  #weeklyWeekGrid .cal-plan-block.task-flow-next:not(.arrow-plan-block) > .cal-child-count-badge { min-width: 11px; height: 11px; }
-  #weeklyWeekGrid .cal-plan-block.task-flow-next:not(.arrow-plan-block) > .cal-child-count-badge::before { padding-inline: 1px; font-size: .46rem; line-height: 11px; }
-  #weeklyWeekGrid .cal-plan-block.task-flow-next:not(.arrow-plan-block).has-children .smart-plan-title { padding-right: 11px; }
+@media screen and (max-width: 430px) {
+  #weeklyWeekGrid .plan-arrow-label.task-flow-next:has(.task-flow-counts > .cal-child-count-badge) > .cal-plan-time { min-height: 11px; }
+  #weeklyWeekGrid .cal-plan-block.task-flow-next:not(.arrow-plan-block) > .task-flow-counts { gap: 1px; }
+  #weeklyWeekGrid .cal-plan-block.task-flow-next:not(.arrow-plan-block) .task-flow-count-badge { padding-inline: 1px; }
+  #weeklyWeekGrid .cal-plan-block.task-flow-next:not(.arrow-plan-block) .cal-child-count-badge { min-width: 11px; height: 11px; }
+  #weeklyWeekGrid .cal-plan-block.task-flow-next:not(.arrow-plan-block) .cal-child-count-badge::before { padding-inline: 1px; font-size: .46rem; line-height: 11px; }
 }
