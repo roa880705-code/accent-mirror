@@ -1258,6 +1258,12 @@ async function verifyWeeklyChildCreation(engine) {
     await list(page).getByRole('button',{name:'今週中のタスクを追加'}).tap();
     await name(familyName);
     await chip(page,familyName).tap();
+    await modal(page).waitFor();
+    await page.locator('#somedayChoiceWorkflowBtn').tap();
+    await page.locator('#taskWorkflowWaiting').check();
+    await page.locator('#taskWorkflowSteps input[type=text]').fill('家系の次タスク');
+    await page.locator('#taskWorkflowSave').tap();
+    await chip(page,familyName).tap();
     await addChild('新しい子','子タスク名を入力');
     await chip(page,'新しい子').waitFor();
     // Add a second direct child and grandchild while using the alternate daily layout.
@@ -1317,6 +1323,9 @@ async function verifyWeeklyChildCreation(engine) {
     await page.locator('#calendarWeekGrid .cal-plan-block').filter({hasText:familyName}).waitFor();
     const plans=await page.evaluate(date=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:plans:v1'))[date],daily);
     assert.deepEqual(plans.find(p=>p.label===familyName).children,item.children);
+    assert.deepEqual(plans.find(p=>p.label===familyName).flow,item.flow);
+    assert.equal(item.flow.waiting,true);
+    assert.equal(item.flow.next[0].label,'家系の次タスク');
     assert.equal((await saved()).length,0);
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
@@ -3586,8 +3595,8 @@ async function verifyTasklistSelectionGuard(engine, useTouch) {
 
 async function verifyTasklistCrossCategory(engine,useTouch) {
   const tasks=[
-    {id:'sroot',label:'いつかの親',parentId:null,memo:'親メモ'},
-    {id:'sc',label:'いつかの子',parentId:'sroot',memo:'子メモ',taskTimerId:'child-timer'},
+    {id:'sroot',label:'いつかの親',parentId:null,memo:'親メモ',flow:{id:'transfer-parent',waiting:true,next:[{id:'transfer-next',label:'親の次',waiting:false}]}},
+    {id:'sc',label:'いつかの子',parentId:'sroot',memo:'子メモ',taskTimerId:'child-timer',flow:{id:'transfer-child',waiting:false,next:[{id:'transfer-child-next',label:'子の次',waiting:true}]}},
     {id:'leaf',label:'いつかの単独',parentId:null}
   ];
   const {page,context,errors}=await open(390,930,true,'light',tasks,engine);
@@ -3677,6 +3686,8 @@ async function verifyTasklistCrossCategory(engine,useTouch) {
     assert.equal(weeklyItems[0].memo,'親メモ');
     assert.equal(weeklyItems[0].children[0].memo,'子メモ');
     assert.equal(weeklyItems[0].children[0].taskTimerId,'child-timer');
+    assert.deepEqual(weeklyItems[0].flow,tasks[0].flow);
+    assert.deepEqual(weeklyItems[0].children[0].flow,tasks[1].flow);
     assert(!(await getSomeday()).some(t=>t.id==='sroot'||t.id==='sc'));
     p=await start('いつかの親');
     await go(p,someday.locator(':scope > .tasklist-family-block').first(),.2);
@@ -3686,6 +3697,8 @@ async function verifyTasklistCrossCategory(engine,useTouch) {
     const parent=tree.find(t=>t.label==='いつかの親'),child=tree.find(t=>t.label==='いつかの子');
     assert.equal(child.parentId,parent.id);
     assert.equal(child.taskTimerId,'child-timer');
+    assert.deepEqual(parent.flow,tasks[0].flow);
+    assert.deepEqual(child.flow,tasks[1].flow);
     assert.deepEqual((await getWeeks())[weekly].map(t=>t.label),['週タスク']);
     await page.reload();await chip(page,'いつかの親').waitFor();
     assert.deepEqual(await displayed(today),['優先A','今日タスク']);
@@ -5572,4 +5585,124 @@ test('date marks preserve date navigation, cross-view persistence and automatic 
 });
 test('WebKit date marks preserve date navigation and past-day slashes',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();try{await verifyDateMarks(engine);}finally{await engine.close();}
+});
+
+async function verifyTaskWorkflow(engine, width=390, scheme='light') {
+  const {page,context,errors}=await open(width,844,true,scheme,[{id:'workflow-source',parentId:null,label:'見積回答'}],engine);
+  try {
+    await page.clock.setFixedTime(new Date('2027-01-01T08:00:00+09:00'));
+    const {daily,weekly}=await todayInfo(page);
+    await page.waitForFunction(()=>!!window.AppDataStorage.getItem('todoStopwatch:v6'));
+    const state=await page.evaluate(()=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:v6')));
+    state.day=daily;
+    const item=(label,extra={})=>({label,elapsedMs:0,running:false,startedAt:null,planId:null,completed:false,priority:false,showOnMonthly:false,...extra});
+    state.items=[item('時間枠の元',{planId:'workflow-plan',showOnMonthly:true}),item('今日中の元'),item('繰越の元',{priority:true,carryoverFrom:'2026-12-31'})];
+    const plan={id:'workflow-plan',label:'時間枠の元',startMin:600,endMin:630,plannerKind:'task'};
+    const week=[{label:'週の元',children:[{id:'flow-child',label:'週の子',parentId:null,done:false}]}];
+    await context.addInitScript(({daily,weekly,state,plan,week})=>{
+      if(localStorage.getItem('workflow-fixture'))return;
+      localStorage.setItem('workflow-fixture','1');
+      const p='todoStopwatch:profile:v1:guest:todoStopwatch:';
+      localStorage.setItem(p+'v6',JSON.stringify(state));
+      localStorage.setItem(p+'plans:v1',JSON.stringify({[daily]:[plan]}));
+      localStorage.setItem(p+'thisWeekTasks:v1',JSON.stringify({[weekly]:week}));
+      localStorage.setItem(p+'calendarHourRange:v1',JSON.stringify({startMin:300,endMin:1380}));
+      for(const k of ['dailyArrowPlans','weeklyArrowPlans'])localStorage.setItem('todoStopwatch:'+k+':v1','1');
+    },{daily,weekly,state,plan,week});
+    await page.reload();
+    const read=key=>page.evaluate(k=>JSON.parse(window.AppDataStorage.getItem('todoStopwatch:'+k)||'null'),key);
+    const choose=async(label,action)=>{
+      await chip(page,label).tap();
+      await modal(page).waitFor();
+      await page.locator('#somedayChoice'+action+'Btn').tap();
+    };
+    const edit=async(names,waiting=false)=>{
+      const editor=page.locator('#taskWorkflowModal');
+      await editor.waitFor();
+      if(waiting)await editor.locator('#taskWorkflowWaiting').check();
+      for(let i=0;i<names.length;i++){
+        if(i)await editor.locator('#taskWorkflowAdd').tap();
+        await editor.getByRole('textbox',{name:'次タスク '+(i+1),exact:true}).fill(names[i].label);
+        if(names[i].waiting)await editor.locator('.task-workflow-step').nth(i).getByRole('checkbox').check();
+      }
+      await editor.locator('#taskWorkflowSave').tap();
+      await editor.waitFor({state:'hidden'});
+    };
+    const marked=async(label,waiting,next)=>{
+      const c=chip(page,label);
+      await c.waitFor();
+      assert.equal(await c.evaluate(el=>el.classList.contains('task-flow-waiting')),waiting,label);
+      assert.equal(await c.evaluate(el=>el.classList.contains('task-flow-next')),next,label);
+    };
+    await choose('見積回答','Workflow');
+    await edit([{label:'見積確認'},{label:'稟議作成',waiting:true}],true);
+    await marked('見積回答',true,true);
+    assert.equal(await chip(page,'見積確認').count(),0);
+    assert.equal(await chip(page,'稟議作成').count(),0);
+    if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'workflow-tasklist-'+width+'.png')});
+    await page.reload();await marked('見積回答',true,true);
+    await choose('見積回答','Waiting');await marked('見積回答',false,true);
+    await choose('見積回答','Complete');await marked('見積確認',false,true);
+    assert.equal((await read('someday:v1')).filter(t=>t.label==='見積確認').length,1);
+    await choose('見積回答','Complete');await marked('見積回答',false,true);
+    assert.equal(await chip(page,'見積確認').count(),0);
+    await choose('見積回答','Complete');await choose('見積確認','Complete');await marked('稟議作成',true,false);
+    assert.equal((await read('someday:v1')).filter(t=>t.label==='稟議作成').length,1);
+    // The old completion cannot erase a later completed/changed successor.
+    await choose('見積回答','Complete');
+    await page.locator('#nameModal').waitFor();await page.locator('#nameModalOk').tap();
+    await marked('稟議作成',true,false);
+    // A child workflow remains a sibling in the same family and supports undo.
+    await choose('週の子','Workflow');await edit([{label:'週の次の子'}]);
+    await choose('週の子','Complete');await marked('週の次の子',false,false);
+    const weekRows=(await read('thisWeekTasks:v1'))[weekly];
+    assert.equal(weekRows[0].children.find(c=>c.label==='週の次の子').parentId,null);
+    await choose('週の子','Complete');assert.equal(await chip(page,'週の次の子').count(),0);
+    // Weekly and daily completions inherit their category & preserve prior card.
+    await choose('週の子','Complete');
+    await choose('週の次の子','Complete');
+    await choose('週の元','Workflow');await edit([{label:'週の次',waiting:true}]);
+    await choose('週の元','Complete');await marked('週の次',true,false);
+    await choose('週の元','Complete');await marked('週の元',false,true);
+    await choose('今日中の元','Workflow');await edit([{label:'今日中の次'}]);
+    await choose('今日中の元','Complete');await marked('今日中の次',false,false);
+    await choose('今日中の元','Complete');await marked('今日中の元',false,true);
+    await choose('繰越の元','Workflow');await edit([{label:'繰越の次'}]);
+    await choose('繰越の元','Complete');await marked('繰越の次',false,false);
+    assert.equal((await read('v6')).items.find(t=>t.label==='繰越の次').priority,true);
+    // Scheduled task from task page: successor replaces the slot, not a
+    // duplicate block; history and manual completion undo survive reload.
+    await chip(page,'時間枠の元').tap();
+    const detail=page.locator('#tasklistPlanDetailContent');
+    await detail.locator('.cal-plan-workflow').tap();
+    await edit([{label:'時間枠の次',waiting:true},{label:'時間枠の最後'}]);
+    await detail.locator('.cal-plan-complete').tap();
+    await detail.locator('.cal-plan-name-input').waitFor();
+    assert.equal(await detail.locator('.cal-plan-name-input').inputValue(),'時間枠の次');
+    await page.locator('#tasklistPlanDetailCloseBtn').tap();
+    await marked('時間枠の次',true,true);
+    const savedPlans=(await read('plans:v1'))[daily];
+    assert.deepEqual(savedPlans.map(p=>[p.label,p.startMin,p.endMin]),[['時間枠の次',600,630]]);
+    assert.equal((await read('v6')).items.find(t=>t.label==='時間枠の元').completed,true);
+    for(const [tab,prefix] of [['daily','calendar'],['threeday','weekly'],['weekly','weekly']]){
+      await switchTab(page,tab);await page.locator('#'+prefix+'TodayBtn').tap();
+      const block=page.locator('#'+prefix+'WeekGrid .cal-plan-block[title="時間枠の次"]');
+      await block.waitFor();
+      const label=block.locator('.plan-arrow-label');
+      assert.equal(await label.evaluate(e=>e.classList.contains('task-flow-waiting')&&e.classList.contains('task-flow-next')),true);
+      if(process.env.SCREENSHOT_DIR&&tab==='daily')await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'workflow-daily-'+width+'.png')});
+    }
+    await switchTab(page,'monthly');await page.locator('.mc-event.task-flow-waiting.task-flow-next').filter({hasText:'時間枠の次'}).waitFor();
+    await switchTab(page,'tasklist');await page.reload();
+    await choose('時間枠の元','Complete');await marked('時間枠の元',false,true);
+    assert.deepEqual((await read('plans:v1'))[daily].map(p=>[p.label,p.startMin,p.endMin]),[['時間枠の元',600,630]]);
+    assert.equal(await chip(page,'時間枠の次').count(),0);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+}
+test('task workflow waiting, dormant steps, completion, exact plan slot and safe undo across views',async()=>{
+  await verifyTaskWorkflow(browser,390);
+});
+test('WebKit task workflow waiting, completion and safe undo',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();try{await verifyTaskWorkflow(engine,320,'dark');}finally{await engine.close();}
 });

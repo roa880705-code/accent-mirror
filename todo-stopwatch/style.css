@@ -6363,3 +6363,73 @@ body.account-gated #printArea {
   line-height: 9px;
   font-size: var(--monthly-label-size);
 }
+
+/* Waiting and successor marks are independent from existing child counts. */
+.cal-unplanned-chip.task-flow-next, .cal-unscheduled-row.task-flow-next {
+  box-shadow: 2px 2px 0 -1px var(--card-bg), 3px 3px 0 -1px var(--planner-green, #307445),
+              5px 5px 0 -2px var(--card-bg), 6px 6px 0 -2px var(--planner-green, #307445);
+}
+:is(.cal-unplanned-chip, .cal-unscheduled-row).task-flow-next.active-parent {
+  box-shadow: 0 0 0 2px var(--ink) inset, 2px 2px 0 -1px var(--card-bg),
+              3px 3px 0 -1px var(--planner-green, #307445), 5px 5px 0 -2px var(--card-bg),
+              6px 6px 0 -2px var(--planner-green, #307445);
+}
+:is(.cal-plan-block, .plan-arrow-label, .mc-event).task-flow-next {
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px currentColor, 2px 2px 0 -1px var(--card-bg), 3px 3px 0 -1px currentColor;
+}
+.task-flow-waiting > .cal-unplanned-chip-label::before,
+:is(.cal-plan-block, .plan-arrow-label).task-flow-waiting .cal-plan-block-title::before,
+.mc-event.task-flow-waiting::before {
+  content: "待";
+  display: inline-block;
+  color: #fff;
+  background: #99642c;
+  border-radius: 3px;
+  margin-inline-end: 3px;
+  padding: 0 3px;
+  font-size: .78em;
+  line-height: 1.35;
+  vertical-align: 1px;
+  flex: none;
+  text-decoration: none;
+}
+#somedayChoiceModal .modal-box, .task-workflow-dialog {
+  max-height: 86vh;
+  max-height: 86dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#taskWorkflowModal { z-index: 65; }
+.task-workflow-dialog { gap: 9px; }
+.task-workflow-root, .task-workflow-step {
+  border: 1px solid var(--planner-green, #307445);
+  border-radius: 8px;
+  background: var(--card-bg);
+  padding: 8px;
+}
+.task-workflow-root {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.task-workflow-root strong { overflow-wrap: anywhere; }
+.task-workflow-dialog label { display: flex; align-items: center; gap: 4px; font-size: .72rem; }
+.task-workflow-dialog input[type=checkbox] { width: auto; accent-color: var(--planner-green, #307445); }
+.task-workflow-step { position: relative; margin-top: 20px; }
+.task-workflow-step::before {
+  content: "↓";
+  color: var(--planner-green, #307445);
+  position: absolute;
+  top: -20px;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  font-weight: bold;
+}
+.task-workflow-step input[type=text] { box-sizing: border-box; }
+.task-workflow-step-controls { display: flex; align-items: center; justify-content: space-between; margin-top: 5px; }
+.task-workflow-step-controls .btn { padding: 4px 10px; }
+#taskWorkflowError { color: var(--danger, #a33); margin: 0; font-size: .75rem; }
+body:has(#tasklistPlanDetailModal:not([hidden])) #nameModal:not([hidden]) { z-index: 66; }

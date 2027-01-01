@@ -108,3 +108,15 @@ test('known timer identity in other lists blocks legacy recovery; automatic roll
   assert.equal(ctx.status('2026-12-30',another),'handled');
   assert.equal(ctx.recover('2026-12-30',another),false);
 });
+
+test('waiting and dormant successor metadata survive rollover without new active rows',()=>{
+  const {ctx}=harness();
+  const flow={id:'wf',waiting:true,next:[{id:'next',label:'次',waiting:false}]};
+  const plan={id:'scheduled',label:'待ち',plannerKind:'task',flow,children:[{id:'child',label:'子',parentId:null,flow:{id:'child-flow',waiting:true,next:[]}}]};
+  const result=plain(ctx.carry('2026-12-27',[{label:'待ち',planId:'scheduled'}],[plan]));
+  assert.equal(result.length,1);
+  assert.deepEqual(result[0].flow,flow);
+  assert.deepEqual(result[0].children,plan.children);
+  assert.equal(result[0].priority,true);
+  assert.equal(plan.flow.next[0].label,'次');
+});

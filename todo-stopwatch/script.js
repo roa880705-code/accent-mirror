@@ -1049,7 +1049,12 @@
   }
 
   function taskTimerLink(task) {
-    return task?.taskTimerId ? { taskTimerId: task.taskTimerId } : {};
+    // Both are durable task metadata that follow the task when it moves.
+    return { ...(task?.taskTimerId ? { taskTimerId: task.taskTimerId } : {}), ...taskWorkflowLink(task) };
+  }
+
+  function taskWorkflowLink(task) {
+    return task?.flow ? { flow: JSON.parse(JSON.stringify(task.flow)) } : {};
   }
 
   // The timer is kept in v6, with a durable ID that follows the task across
@@ -1321,6 +1326,7 @@
       carryoverFrom: item.carryoverFrom || date,
       elapsedMs: 0, running: false, startedAt: null};
     if (plan?.memo !== undefined) next.memo = plan.memo;
+    if (plan?.flow) Object.assign(next, taskWorkflowLink(plan));
     if (plan?.somedayParentId !== undefined) next.somedayParentId = plan.somedayParentId;
     const children = unfinishedCarryoverChildren(plan || item);
     if (children.length) next.children = children;
@@ -3463,6 +3469,7 @@
   // ものが上に来るよう配列の先頭に足す。ユーザー側で編集する仕組みでは
   // なく、開発側が更新を伝えるための一方向の掲示板。
   const ANNOUNCEMENTS = [
+    { date: "2027-01-01", text: "タスクに「待」の印と次タスクを設定できます。次タスクは完了時に発生し、予定化したタスクは同じ日時を引き継ぎます。" },
     { date: "2027-01-01", text: "予定の詳細を開いたり高さを調整したりしても、選択中の予定が時間軸から見切れないよう自動調整します。閉じると元のスクロール位置に戻ります。" },
     { date: "2027-01-01", text: "デイリー・3日・ウィークリーの過ぎた日の青い斜線を日付ヘッダーだけに表示し、時間帯のスケジュール欄を見やすくしました。" },
     { date: "2027-01-01", text: "マンスリーの予定名・日付タイトルをコンパクトな1行表示に統一し、予定が多い日でもより多くの項目を一覧できるようになりました。" },
@@ -5049,7 +5056,7 @@
       if (parentDepth + 1 + childDepth > SOMEDAY_MAX_DEPTH) targetParentId = null;
     }
     const rootId = `someday_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    someday.push({ id: rootId, label: plan.label, parentId: targetParentId, ...taskTimerLink(linkedItem) });
+    someday.push({ id: rootId, label: plan.label, parentId: targetParentId, ...taskTimerLink(linkedItem), ...taskWorkflowLink(plan), ...(plan.memo !== undefined ? {memo: plan.memo} : {}) });
     if (plan.children && plan.children.length) restorePlanChildrenToSomeday(plan, rootId);
   }
 
@@ -5076,7 +5083,7 @@
   // はいつかと同じく階層を許容するので、子タスクを抱えた予定もそのまま
   // 1チップ(子数バッジ付き)としてまとめて運べる。
   function restorePlanToThisWeek(weekStart, plan, linkedItem = plan) {
-    const item = { label: plan.label, ...taskTimerLink(linkedItem) };
+    const item = { label: plan.label, ...taskTimerLink(linkedItem), ...taskWorkflowLink(plan), ...(plan.memo !== undefined ? {memo: plan.memo} : {}) };
     if (plan.children && plan.children.length) {
       const children = planChildrenSubtreeForThisWeek(plan);
       if (children.length) item.children = children;
@@ -5131,6 +5138,7 @@
       chip.appendChild(badge);
     }
     chip.addEventListener("click", () => promptPlanChildEditOrAddChild(dateStr, plan, child, depth));
+    decorateTaskWorkflow(chip, child);
     return chip;
   }
 
@@ -5238,7 +5246,9 @@
       completeLabel: child.done ? "完了を取り消す" : "完了",
       showMemo: true,
     }).then((choice) => {
-      if (choice === "edit") {
+      if (choice === "workflow" || choice === "waiting") {
+        applyWorkflowChoice(child, choice, savePlans, () => showPlanDetail(dateStr, plan));
+      } else if (choice === "edit") {
         openNameModal(child.label).then((name) => {
           if (name === null) return;
           const label = name.trim();
@@ -5275,7 +5285,7 @@
         });
       } else if (choice === "complete") {
         captureUndoSnapshot();
-        child.done = !child.done;
+        if (!toggleWorkflowChild(plan, child)) return;
         if (child.done) recordTasklistCompletion(child, todayStr(), plan.label);
         else forgetTasklistCompletion(child);
         saveState();
@@ -5586,6 +5596,7 @@
         if (items[idx].elapsedMs > 0 || items[idx].running) {
           // real recorded time exists: keep the item, just unlink it
           items[idx].planId = null;
+          Object.assign(items[idx], taskWorkflowLink(plan));
         } else {
           items.splice(idx, 1);
         }
@@ -5631,7 +5642,18 @@
         // パネルを作り直して
         // ボタンのラベル切り替えを反映する。
         toggleItemCompleted(dateStr, item);
-        showPlanDetail(dateStr, plan);
+        // A successor takes the exact slot; the predecessor survives in history.
+        const successor = item.flowAdvance?.originalPlan && plansForDate(dateStr).find(p => p.flow?.id === item.flowAdvance.id);
+        if (successor) {
+          if (targetEl === calendarDetail) {
+            beginPlanViewport(dateStr, successor);
+            selectedPlanId = successor.id;
+          }
+          renderCalendar();
+          showPlanDetail(dateStr, successor);
+        } else if (plansForDate(dateStr).includes(plan)) {
+          showPlanDetail(dateStr, plan);
+        } else if (planDetailCloseOverride) planDetailCloseOverride();
       });
     }
 
@@ -5679,6 +5701,19 @@
     // ボタン類(マンスリーに表示/完了/削除)は左側にまとめて縦に並べる
     // (右側にメモ欄が広く表示されるため)。
     actions.append(...(recoveryBtn ? [recoveryBtn] : []), ...(monthlyBtn ? [monthlyBtn] : []), ...(completeBtn ? [completeBtn] : []), delBtn);
+    if (item && !item.completed && (isTaskOriginPlan(plan) || plannerInkForPlan(plan) === "green" || plan.flow)) {
+      const workflowBtn = document.createElement("button");
+      workflowBtn.type = "button";
+      workflowBtn.className = "btn btn-modal-cancel cal-plan-workflow";
+      workflowBtn.textContent = workflowNextTasks(plan).length ? "次タスク (" + workflowNextTasks(plan).length + ")" : "次タスクを追加";
+      workflowBtn.addEventListener("click", () => applyWorkflowChoice(plan, "workflow", savePlans, () => showPlanDetail(dateStr, plan)));
+      const waitingBtn = document.createElement("button");
+      waitingBtn.type = "button";
+      waitingBtn.className = "btn btn-modal-cancel cal-plan-waiting";
+      waitingBtn.textContent = plan.flow?.waiting ? "待機を解除" : "待機中にする";
+      waitingBtn.addEventListener("click", () => applyWorkflowChoice(plan, "waiting", savePlans, () => showPlanDetail(dateStr, plan)));
+      actions.append(workflowBtn, waitingBtn);
+    }
 
     // 移動時間バッファ(前後)の設定 — 1行に収まるよう、数字は自由入力
     // ではなく10分刻みのプルダウンにし、欄の横幅も詰めている。
@@ -6645,10 +6680,11 @@
         items[idx].planId = null;
         if (plan.children?.length) items[idx].children = plan.children;
         if (plan.memo) items[idx].memo = plan.memo;
+        Object.assign(items[idx], taskWorkflowLink(plan));
         sortItemsByPlan(dateStr);
         persistItemsForDate(dateStr);
         refreshTimerIfShowing(dateStr);
-      } else if (plan.children?.length) {
+      } else if (plan.children?.length || plan.flow) {
         const item = Object.assign(freshItem(plan.label), taskTimerLink(plan), {children: plan.children});
         if (plan.memo) item.memo = plan.memo;
         ensureItemsArrayForDate(dateStr).push(item);
@@ -6667,6 +6703,7 @@
         const linked = items[idx];
         if (dateStr !== state.day && (linked.elapsedMs > 0 || linked.running)) {
           linked.planId = null;
+          Object.assign(linked, taskWorkflowLink(plan));
           sortItemsByPlan(dateStr);
         } else {
           adoptLegacyTaskTimer(linked);
@@ -6698,6 +6735,7 @@
         const linked = items[idx];
         if (dateStr !== state.day && (linked.elapsedMs > 0 || linked.running)) {
           linked.planId = null;
+          Object.assign(linked, taskWorkflowLink(plan));
           sortItemsByPlan(dateStr);
         } else {
           adoptLegacyTaskTimer(linked);
@@ -7632,6 +7670,7 @@
 
     chip.dataset.somedayId = task.id;
     chip.addEventListener("pointerdown", (e) => startSomedayChipDrag(e, chip, task));
+    decorateTaskWorkflow(chip, task);
     return chip;
   }
 
@@ -7947,6 +7986,266 @@
   // deleting it, or (いつか系のみ、まだ最下層でなければ) turning it into a
   // parent by adding its first subtask ---
 
+  // Workflow metadata is embedded in the existing task/plan documents. A
+  // dormant step is not a task row and never participates in counts or time.
+  function workflowNextTasks(task) {
+    return Array.isArray(task?.flow?.next) ? task.flow.next : [];
+  }
+
+  function workflowNewId() {
+    return "flow_" + Date.now() + "_" + Math.random().toString(36).slice(2, 14);
+  }
+
+  function nextWorkflowTask(task) {
+    const steps = workflowNextTasks(task);
+    if (!steps.length) return null;
+    const [first, ...remaining] = steps;
+    return {
+      label: first.label,
+      ...(first.memo ? {memo: first.memo} : {}),
+      flow: { id: first.id, waiting: !!first.waiting, next: JSON.parse(JSON.stringify(remaining)) },
+    };
+  }
+
+  function workflowCanAdvance(task) {
+    const next = workflowNextTasks(task)[0];
+    if (!next) return true;
+    const children = task.children || [];
+    if (children.some(child => !child.done && !children.some(t => t.parentId === child.id))) {
+      openConfirmModal("未完了の子タスクがあります。子タスクを完了してから次タスクへ進んでください。");
+      return false;
+    }
+    // IDs are unique, independent of labels. Refuse to overwrite or duplicate
+    // an active successor if it already exists (e.g. a partially synced edit).
+    const contains = tasks => tasks.some(t => !t.completed && !t.done && t.flow?.id === next.id ||
+      contains(t.children || []));
+    if (contains(someday) || Object.values(thisWeekTasks).some(contains) ||
+        contains(state.items) || Object.values(drafts).some(contains) ||
+        Object.entries(plans).some(([date, rows]) => date >= state.day && contains(rows))) {
+      openConfirmModal("次タスクがすでに登録されています。重複を防ぐため完了を中止しました。");
+      return false;
+    }
+    return true;
+  }
+
+  function workflowSignature(task, linkedItem = null) {
+    return JSON.stringify([
+      task.label, task.flow, task.memo || "", task.children || [],
+      task.parentId || null, task.startMin ?? null, task.endMin ?? null,
+      !!task.priority, !!(linkedItem || task).showOnMonthly,
+      task.plannerInk || null, task.beforeBufferMin || 0, task.afterBufferMin || 0,
+      task.blockDisplay || null,
+    ]);
+  }
+
+  function workflowAdvanceRecord(task, scope, linkedItem = null) {
+    return { id: task.flow.id, scope, signature: workflowSignature(task, linkedItem) };
+  }
+
+  function workflowUntouched(task, advance, linkedItem = null) {
+    const timers = [task, linkedItem, taskTimerFor(task), linkedItem && taskTimerFor(linkedItem)].filter(Boolean);
+    return !task.completed && !task.done && !linkedItem?.completed &&
+      !timers.some(t => t.running || t.elapsedMs > 0) &&
+      workflowSignature(task, linkedItem) === advance.signature;
+  }
+
+  function advanceDayWorkflow(dateStr, item) {
+    const plan = item.planId && plansForDate(dateStr).find(p => p.id === item.planId);
+    const source = plan || item;
+    const next = nextWorkflowTask(source);
+    if (!next) return;
+    const items = ensureItemsArrayForDate(dateStr);
+    const successor = { ...freshItem(next.label), ...next, priority: !!item.wasPriorityBeforeCompleted,
+      showOnMonthly: !!item.showOnMonthly };
+    if (item.somedayParentId) successor.somedayParentId = item.somedayParentId;
+    if (plan) {
+      // The old slot disappears, but the actual completed item, elapsed
+      // work and exact previous plan are retained for completion history/undo.
+      const successorPlan = {
+        ...next, id: next.flow.id, plannerKind: "task", startMin: plan.startMin, endMin: plan.endMin,
+        ...(plan.somedayParentId ? {somedayParentId: plan.somedayParentId} : {}),
+      };
+      const previous = JSON.parse(JSON.stringify(plan));
+      successor.planId = successorPlan.id;
+      successor.priority = false;
+      delete successor.flow;
+      item.flowAdvance = { ...workflowAdvanceRecord(successorPlan, "plan:" + dateStr, successor),
+        originalPlan: previous, originalMonthly: !!item.showOnMonthly, dateStr };
+      item.planId = null;
+      item.showOnMonthly = false;
+      // Do not leave a second historical plan in the time grid.
+      const dated = plansForDate(dateStr);
+      dated.splice(dated.indexOf(plan), 1, successorPlan);
+      savePlans();
+    } else {
+      item.flowAdvance = workflowAdvanceRecord(successor, "day:" + dateStr);
+      // Keep the completed card in the task page, not the monthly list.
+      item.flowAdvance.originalMonthly = !!item.showOnMonthly;
+      item.showOnMonthly = false;
+    }
+    items.splice(Math.max(0, items.indexOf(item) + 1), 0, successor);
+  }
+
+  // A completion may be reversed only while its generated successor is still
+  // untouched in the same location. Never erase a moved, edited or worked-on
+  // task (or a later completion) to make an old undo appear successful.
+  function workflowUndoBlocked() {
+    openConfirmModal("次タスクが変更・移動・完了されているため、この完了は取り消せません。次タスクの内容を保護しました。");
+    return false;
+  }
+
+  function undoWorkflowSuccessor(item) {
+    const advance = item.flowAdvance;
+    if (!advance) return true;
+    const [kind, key] = advance.scope.split(":");
+    let array, task, linkedItem, persist;
+    if (kind === "someday") {
+      array = someday; persist = saveSomeday;
+    } else if (kind === "weekly") {
+      array = itemsArrayForWeek(key); persist = () => persistItemsForWeek(key);
+    } else if (kind === "day") {
+      array = itemsArrayForDate(key); persist = () => persistItemsForDate(key);
+    } else if (kind === "plan") {
+      array = plansForDate(key); persist = savePlans;
+    }
+    task = array?.find(t => t.flow?.id === advance.id);
+    if (task && kind === "plan") linkedItem = itemsArrayForDate(key).find(t => t.planId === task.id);
+    if (!task || (kind === "plan" && !linkedItem) || !workflowUntouched(task, advance, linkedItem) ||
+        (kind === "someday" && childrenOf(task.id).length)) return workflowUndoBlocked();
+    if (kind === "plan") {
+      const previous = advance.originalPlan;
+      if (!previous || array.some(p => p.id === previous.id)) return workflowUndoBlocked();
+      array.splice(array.indexOf(task), 1, JSON.parse(JSON.stringify(previous)));
+      const items = itemsArrayForDate(key);
+      items.splice(items.indexOf(linkedItem), 1);
+      item.planId = previous.id;
+      // Both changes are persisted together through the normal completion path.
+    } else {
+      array.splice(array.indexOf(task), 1);
+    }
+    if (advance.originalMonthly !== undefined) item.showOnMonthly = advance.originalMonthly;
+    delete item.flowAdvance;
+    persist();
+    return true;
+  }
+
+  function toggleWorkflowChild(root, child) {
+    if (!child.done && !workflowCanAdvance(child)) return false;
+    if (child.done && child.flowAdvance) {
+      const next = root.children?.find(t => t.flow?.id === child.flowAdvance.id);
+      if (!next || !workflowUntouched(next, child.flowAdvance) || planChildrenOf(root, next.id).length) return workflowUndoBlocked();
+      root.children.splice(root.children.indexOf(next), 1);
+      delete child.flowAdvance;
+    } else if (!child.done) {
+      const next = nextWorkflowTask(child);
+      if (next) {
+        const successor = { ...next, id: next.flow.id, parentId: child.parentId || null, done: false };
+        root.children.splice(root.children.indexOf(child) + 1, 0, successor);
+        child.flowAdvance = workflowAdvanceRecord(successor, "child");
+      }
+    }
+    child.done = !child.done;
+    return true;
+  }
+
+  function decorateTaskWorkflow(el, task) {
+    if (!task?.flow || task.completed || task.done) return el;
+    if (task.flow.waiting) el.classList.add("task-flow-waiting");
+    if (workflowNextTasks(task).length) el.classList.add("task-flow-next");
+    // Do not mutate the actual task name: sorting, drag, exports, completion
+    // logs and smart-title fitting continue using the original text.
+    return el;
+  }
+
+  function applyWorkflowChoice(task, choice, persist, after) {
+    const commit = flow => {
+      captureUndoSnapshot();
+      task.flow = flow;
+      persist();
+      renderCalendar();
+      if (after) after();
+    };
+    const current = task.flow ? JSON.parse(JSON.stringify(task.flow)) : { id: workflowNewId(), waiting: false, next: [] };
+    if (choice === "waiting") {
+      current.waiting = !current.waiting;
+      commit(current);
+    } else {
+      openWorkflowEditor(task.label, current, commit);
+    }
+  }
+
+  function openWorkflowEditor(label, draft, commit) {
+    const modal = document.getElementById("taskWorkflowModal");
+    const title = modal.querySelector("h2");
+    const rootLabel = document.getElementById("taskWorkflowRoot");
+    const waiting = document.getElementById("taskWorkflowWaiting");
+    const list = document.getElementById("taskWorkflowSteps");
+    const add = document.getElementById("taskWorkflowAdd");
+    const save = document.getElementById("taskWorkflowSave");
+    const cancel = document.getElementById("taskWorkflowCancel");
+    const error = document.getElementById("taskWorkflowError");
+    title.textContent = "次タスク・待機";
+    rootLabel.textContent = label;
+    waiting.checked = !!draft.waiting;
+    error.hidden = true;
+    modal.hidden = false;
+    // Make a local draft; cancel never mutates synced task data.
+    draft.next = Array.isArray(draft.next) ? draft.next : [];
+    if (!draft.next.length) draft.next.push({id: workflowNewId(), label: "", waiting: false});
+    function renderSteps(focusLast = false) {
+      list.replaceChildren();
+      draft.next.forEach((step, i) => {
+        const row = document.createElement("div");
+        row.className = "task-workflow-step";
+        const input = document.createElement("input");
+        input.type = "text";
+        input.maxLength = 40;
+        input.placeholder = "次タスク名";
+        input.setAttribute("aria-label", "次タスク " + (i + 1));
+        input.value = step.label;
+        input.addEventListener("input", () => { step.label = input.value; error.hidden = true; });
+        const controls = document.createElement("div");
+        controls.className = "task-workflow-step-controls";
+        const waitLabel = document.createElement("label");
+        const waitInput = document.createElement("input");
+        waitInput.type = "checkbox";
+        waitInput.checked = !!step.waiting;
+        waitInput.addEventListener("change", () => { step.waiting = waitInput.checked; });
+        waitLabel.append(waitInput, document.createTextNode("待機"));
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "btn btn-modal-cancel";
+        del.textContent = "削除";
+        del.setAttribute("aria-label", "次タスク " + (i + 1) + " を削除");
+        del.addEventListener("click", () => { draft.next.splice(i, 1); renderSteps(); });
+        controls.append(waitLabel, del);
+        row.append(input, controls);
+        list.appendChild(row);
+      });
+      if (focusLast) list.lastElementChild?.querySelector("input")?.focus();
+    }
+    function close() {
+      modal.hidden = true;
+      add.onclick = save.onclick = cancel.onclick = null;
+      modal.removeEventListener("click", backdrop);
+      document.removeEventListener("keydown", keydown);
+    }
+    function backdrop(e) { if (e.target === modal) close(); }
+    function keydown(e) { if (e.key === "Escape") { e.preventDefault(); close(); } }
+    add.onclick = () => { draft.next.push({id: workflowNewId(), label: "", waiting: false}); renderSteps(true); };
+    save.onclick = () => {
+      if (draft.next.some(step => !step.label.trim())) { error.hidden = false; return; }
+      draft.waiting = waiting.checked;
+      draft.next.forEach(step => { step.label = step.label.trim(); });
+      close();
+      commit(draft);
+    };
+    cancel.onclick = close;
+    modal.addEventListener("click", backdrop);
+    document.addEventListener("keydown", keydown);
+    renderSteps();
+  }
+
   const somedayChoiceModal = document.getElementById("somedayChoiceModal");
   const somedayChoiceTitle = document.getElementById("somedayChoiceTitle");
   const somedayChoiceEditBtn = document.getElementById("somedayChoiceEditBtn");
@@ -7954,6 +8253,8 @@
   const somedayChoiceMonthlyBtn = document.getElementById("somedayChoiceMonthlyBtn");
   const somedayChoiceCompleteBtn = document.getElementById("somedayChoiceCompleteBtn");
   const somedayChoiceMemoBtn = document.getElementById("somedayChoiceMemoBtn");
+  const somedayChoiceWorkflowBtn = document.getElementById("somedayChoiceWorkflowBtn");
+  const somedayChoiceWaitingBtn = document.getElementById("somedayChoiceWaitingBtn");
   const somedayChoiceDeleteBtn = document.getElementById("somedayChoiceDeleteBtn");
   const somedayChoiceCancelBtn = document.getElementById("somedayChoiceCancelBtn");
 
@@ -7962,12 +8263,17 @@
     const showMonthlyToggle = !!(opts && opts.showMonthlyToggle);
     const showComplete = !!(opts && opts.showComplete);
     const showMemo = !!(opts && opts.showMemo);
+    const showWorkflow = !task.completed && !task.done;
     return new Promise((resolve) => {
       somedayChoiceTitle.textContent = `「${task.label}」を編集`;
       somedayChoiceAddChildBtn.hidden = !showAddChild;
       somedayChoiceMonthlyBtn.hidden = !showMonthlyToggle;
       somedayChoiceCompleteBtn.hidden = !showComplete;
       somedayChoiceMemoBtn.hidden = !showMemo;
+      somedayChoiceWorkflowBtn.hidden = !showWorkflow;
+      somedayChoiceWorkflowBtn.textContent = workflowNextTasks(task).length ? "次タスクを編集 (" + workflowNextTasks(task).length + ")" : "次タスクを追加";
+      somedayChoiceWaitingBtn.hidden = !showWorkflow;
+      somedayChoiceWaitingBtn.textContent = task.flow?.waiting ? "待機を解除" : "待機中にする";
       if (showMonthlyToggle) {
         somedayChoiceMonthlyBtn.textContent = opts.monthlyVisible ? "マンスリーでは非表示" : "マンスリーにもタスクとして表示";
       }
@@ -7986,6 +8292,8 @@
         somedayChoiceMonthlyBtn.removeEventListener("click", onMonthlyToggle);
         somedayChoiceCompleteBtn.removeEventListener("click", onComplete);
         somedayChoiceMemoBtn.removeEventListener("click", onMemo);
+        somedayChoiceWorkflowBtn.removeEventListener("click", onWorkflow);
+        somedayChoiceWaitingBtn.removeEventListener("click", onWaiting);
         somedayChoiceDeleteBtn.removeEventListener("click", onDelete);
         somedayChoiceCancelBtn.removeEventListener("click", onCancel);
         somedayChoiceModal.removeEventListener("pointerdown", onBackdrop);
@@ -8020,6 +8328,8 @@
       function onMemo(event) {
         choose(event, "memo");
       }
+      function onWorkflow(event) { choose(event, "workflow"); }
+      function onWaiting(event) { choose(event, "waiting"); }
       function onDelete(event) {
         choose(event, "delete");
       }
@@ -8036,6 +8346,8 @@
       somedayChoiceMonthlyBtn.addEventListener("click", onMonthlyToggle);
       somedayChoiceCompleteBtn.addEventListener("click", onComplete);
       somedayChoiceMemoBtn.addEventListener("click", onMemo);
+      somedayChoiceWorkflowBtn.addEventListener("click", onWorkflow);
+      somedayChoiceWaitingBtn.addEventListener("click", onWaiting);
       somedayChoiceDeleteBtn.addEventListener("click", onDelete);
       somedayChoiceCancelBtn.addEventListener("click", onCancel);
       // Use a new physical press, not the compatibility mousedown generated
@@ -8145,7 +8457,9 @@
     // として完了扱いにはできない — 葉タスクだけ完了を出す。
     const showComplete = !isParentTask(task.id);
     openTaskChoiceModal(task, { showAddChild: depth < SOMEDAY_MAX_DEPTH, showComplete, showMemo: true }).then((choice) => {
-      if (choice === "edit") {
+      if (choice === "workflow" || choice === "waiting") {
+        applyWorkflowChoice(task, choice, saveSomeday, null);
+      } else if (choice === "edit") {
         renameSomedayTask(task);
       } else if (choice === "addChild") {
         openNameModal("", SOMEDAY_CHILD_LABELS[depth]).then((name) => {
@@ -8181,13 +8495,20 @@
   // 外れて今日のitemになる」変換 — ただしplanIdは持たず、completed:trueで
   // 今日のログにだけ実績として残る(今日のロールオーバーで消える)。
   function completeSomedayTask(task) {
+    if (!workflowCanAdvance(task)) return;
     captureUndoSnapshot();
     const sourceIndex = someday.indexOf(task);
     const sourceTask = JSON.parse(JSON.stringify(task));
     const parent = task.parentId && someday.find(t => t.id === task.parentId);
     someday = someday.filter((t) => t.id !== task.id);
-    saveSomeday();
     const item = Object.assign(freshItem(task.label), taskTimerLink(task));
+    const next = nextWorkflowTask(task);
+    if (next) {
+      const successor = { ...next, id: next.flow.id, parentId: task.parentId || null };
+      someday.splice(Math.max(0, sourceIndex), 0, successor);
+      item.flowAdvance = workflowAdvanceRecord(successor, "someday");
+    }
+    saveSomeday();
     item.completed = true;
     item.tasklistSource = { kind: "someday", index: sourceIndex, task: sourceTask };
     recordTasklistCompletion(item, todayStr(), parent?.label || "");
@@ -8211,7 +8532,9 @@
       completeLabel: item.completed ? "完了を取り消す" : "完了",
       showMemo: true,
     }).then((choice) => {
-      if (choice === "edit") {
+      if (choice === "workflow" || choice === "waiting") {
+        applyWorkflowChoice(item, choice, () => persistItemsForDate(dateStr), null);
+      } else if (choice === "edit") {
         openNameModal(item.label).then((name) => {
           if (name === null) return;
           const label = name.trim();
@@ -8267,8 +8590,11 @@
   // のブロックは残り、インクに応じた完了表示になる。既に完了済み
   // なら逆に取り消して現役へ戻す。
   function toggleItemCompleted(dateStr, item) {
+    const sourcePlan = item.planId && plansForDate(dateStr).find(p => p.id === item.planId);
+    if (!item.completed && !workflowCanAdvance(sourcePlan || item)) return;
     captureUndoSnapshot();
     if (item.completed) {
+      if (item.flowAdvance && !undoWorkflowSuccessor(item)) return;
       if (item.tasklistSource) {
         const source = item.tasklistSource;
         const restored = { ...source.task, label: item.label };
@@ -8312,6 +8638,7 @@
       item.priority = false;
       item.completed = true;
       if (greenTaskItem(dateStr, item)) recordTasklistCompletion(item);
+      advanceDayWorkflow(dateStr, item);
     }
     sortItemsByPlan(dateStr);
     persistItemsForDate(dateStr);
@@ -8373,6 +8700,7 @@
       const children = planChildrenOf(item, null).filter(child => !child.done);
       if (children.length) appendTasklistChildCountBadge(chip, children.length);
       chip.addEventListener("pointerdown", e => startTrayItemDrag(e, chip, item, dateStr, "cal-unplanned-chip", "繰越タスク"));
+      decorateTaskWorkflow(chip, item);
       calendarPriorityList.appendChild(chip);
     });
   }
@@ -8526,6 +8854,7 @@
     // 親チップをタップすると掘り下げるのと同じ考え方) — 実際の切り替え
     // 自体はonTrayItemDragEndの"pending"フェーズで行う。
     chip.addEventListener("pointerdown", (e) => startTrayItemDrag(e, chip, item, weekStart, "cal-unplanned-chip", "今週中タスク", "week"));
+    decorateTaskWorkflow(chip, item);
     return chip;
   }
 
@@ -8549,6 +8878,7 @@
       badge.dataset.count = String(kids.length);
       chip.appendChild(badge);
     }
+    decorateTaskWorkflow(chip, child);
     return chip;
   }
 
@@ -8875,6 +9205,7 @@
       chip.appendChild(badge);
     }
     chip.addEventListener("pointerdown", e => startTrayItemDrag(e, chip, item, dateStr, "cal-unscheduled-row", "予定"));
+    decorateTaskWorkflow(chip, item);
     return chip;
   }
 
@@ -9517,6 +9848,7 @@
 
   function attachTasklistStopwatch(chip, task, persist, completed = false) {
     chip.stopwatchBinding = { task, persist, completed };
+    if (!completed) decorateTaskWorkflow(chip, task);
     return chip;
   }
 
@@ -9859,6 +10191,7 @@
         rootChip.dataset.plannerInk = plannerInkForPlan(plan);
         const linkedItem = itemsArrayForDate(dateStr).find(it => it.planId === plan.id);
         rootChip.classList.toggle("planner-completed", !!linkedItem?.completed);
+        if (!linkedItem?.completed) decorateTaskWorkflow(rootChip, plan);
         setElapsedAppointmentElement(rootChip, appointmentEndTimestamp(dateStr, plan));
         if (rootChip.dataset.plannerInk === "green") {
           attachTasklistStopwatch(rootChip, linkedItem || plan,
@@ -10364,12 +10697,18 @@
   // いつかの完了(completeSomedayTask)と同じ扱い: 階層/置き場から外れて
   // 今日のログに完了実績として残る。
   function completeThisWeekTask(weekStart, item) {
+    if (!workflowCanAdvance(item)) return;
     captureUndoSnapshot();
     const items = itemsArrayForWeek(weekStart);
     const idx = items.indexOf(item);
     if (idx >= 0) items.splice(idx, 1);
-    persistItemsForWeek(weekStart);
     const logItem = Object.assign(freshItem(item.label), taskTimerLink(item));
+    const next = nextWorkflowTask(item);
+    if (next) {
+      items.splice(Math.max(0, idx), 0, next);
+      logItem.flowAdvance = workflowAdvanceRecord(next, "weekly:" + weekStart);
+    }
+    persistItemsForWeek(weekStart);
     logItem.completed = true;
     logItem.tasklistSource = { kind: "weekly", weekStart, index: idx, task: JSON.parse(JSON.stringify(item)) };
     recordTasklistCompletion(logItem);
@@ -10390,7 +10729,9 @@
       completeLabel: "完了",
       showMemo: true,
     }).then((choice) => {
-      if (choice === "edit") {
+      if (choice === "workflow" || choice === "waiting") {
+        applyWorkflowChoice(item, choice, () => persistItemsForWeek(weekStart), null);
+      } else if (choice === "edit") {
         openNameModal(item.label).then((name) => {
           if (name === null) return;
           const label = name.trim();
@@ -10454,7 +10795,9 @@
       completeLabel: child.done ? "完了を取り消す" : "完了",
       showMemo: true,
     }).then((choice) => {
-      if (choice === "edit") {
+      if (choice === "workflow" || choice === "waiting") {
+        applyWorkflowChoice(child, choice, persist, null);
+      } else if (choice === "edit") {
         openNameModal(child.label).then((name) => {
           if (name === null) return;
           const label = name.trim();
@@ -10486,7 +10829,7 @@
         });
       } else if (choice === "complete") {
         captureUndoSnapshot();
-        child.done = !child.done;
+        if (!toggleWorkflowChild(item, child)) return;
         if (child.done) recordTasklistCompletion(child, todayStr(), item.label);
         else forgetTasklistCompletion(child);
         saveState();
@@ -10974,7 +11317,7 @@
         const planId = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
         captureUndoSnapshot();
-        const newPlan = { id: planId, label: labelOf(item, fallbackLabel), startMin, endMin, plannerKind: "task" };
+        const newPlan = { id: planId, label: labelOf(item, fallbackLabel), startMin, endMin, plannerKind: "task", ...taskWorkflowLink(item) };
         // 子タスクを抱えていた場合はそのまま予定側の子タスクツリーへ運ぶ
         // (いつかから予定へスケジュールする時と同じ方針)。メモも一緒に
         // 引き継ぐ。
@@ -10982,6 +11325,7 @@
         if (item.memo) newPlan.memo = item.memo;
         addPlan(targetDate, newPlan);
         const newItem = Object.assign(freshItem(labelOf(item, fallbackLabel)), taskTimerLink(item));
+        delete newItem.flow;
         newItem.planId = planId;
         ensureItemsArrayForDate(targetDate).push(newItem);
         sortItemsByPlan(targetDate);
@@ -11043,10 +11387,11 @@
       const id = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
       captureUndoSnapshot();
-      addPlan(dateStr, { id, label: labelOf(item, fallbackLabel), startMin, endMin, plannerKind: "task",
+      addPlan(dateStr, { id, label: labelOf(item, fallbackLabel), startMin, endMin, plannerKind: "task", ...taskWorkflowLink(item),
         ...(item.memo !== undefined ? {memo: item.memo} : {}),
         ...(item.children?.length ? {children: item.children.map(child => ({...child}))} : {}) });
       delete item.children;
+      delete item.flow;
       delete item.carryoverFrom;
       item.planId = id;
       // 最優先とスケジュール済みは互いに排他(最優先は常にplanIdなしで
@@ -11543,7 +11888,7 @@
       const endMin = startMin + PLAN_DEFAULT_MIN;
       const id = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-      const newPlan = { id, label: task.label, startMin, endMin, plannerKind: "task", somedayParentId: task.parentId || null };
+      const newPlan = { id, label: task.label, startMin, endMin, plannerKind: "task", somedayParentId: task.parentId || null, ...taskWorkflowLink(task) };
       // 血縁関係にある子孫ごとスケジュールへ落とした場合、その家系を
       // まるごと予定の子タスクツリーへコピーし、いつか側からは(昇格せず)
       // 家系全体を取り除く — 子タスクが無い普通のタスクはこれまで通り。
@@ -11551,6 +11896,7 @@
       if (taskIsParent) newPlan.children = buildPlanChildrenFromSomedayTask(task);
       addPlan(dateStr, newPlan);
       const item = Object.assign(freshItem(task.label), taskTimerLink(task));
+      delete item.flow;
       item.planId = id;
       item.somedayParentId = task.parentId || null;
       ensureItemsArrayForDate(dateStr).push(item);
@@ -12438,6 +12784,7 @@
             block.style.left = blockLeftCss;
             block.style.width = blockWidthCss;
             const labelHost = useArrowPlans ? decorateArrowPlan(block, p, arrowSlots.get(p)) : block;
+            if (!completed) decorateTaskWorkflow(labelHost, p);
             if (useArrowPlans) {
               block.title = p.label;
               block.setAttribute("aria-label", p.label);
@@ -12860,7 +13207,7 @@
       .map(it => {
         const plan = it.planId && plansForDate(dateStr).find(p => p.id === it.planId);
         return { label: labelOf(it, ""), ink: plan ? plannerInkForPlan(plan) : "green", completed: !!it.completed,
-          appointmentEnd: appointmentEndTimestamp(dateStr, plan) };
+          appointmentEnd: appointmentEndTimestamp(dateStr, plan), flow: it.completed ? null : (plan || it).flow };
       })
       .filter(event => event.label);
   }
@@ -12952,13 +13299,14 @@
         return;
       }
       const showCount = labels.length > maxEvents ? Math.max(0, maxEvents - 1) : labels.length;
-      labels.slice(0, showCount).forEach(({label, ink, completed, appointmentEnd}) => {
+      labels.slice(0, showCount).forEach(({label, ink, completed, appointmentEnd, flow}) => {
         const row = document.createElement("span");
         row.className = "mc-event";
         row.textContent = label;
         row.style.color = colorForLabel(label);
         row.dataset.plannerInk = ink;
         row.classList.toggle("planner-completed", completed);
+        decorateTaskWorkflow(row, {flow});
         setElapsedAppointmentElement(row, appointmentEnd);
         list.appendChild(row);
       });
