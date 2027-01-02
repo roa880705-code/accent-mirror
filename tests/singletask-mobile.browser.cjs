@@ -5428,14 +5428,23 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
       const actual=await el.evaluate(e=>{
         const dateSummary=e.closest('.cdh-date-summary');
         const dailyLabel=e.closest('.daily-date-label');
-        const style=getComputedStyle(dateSummary || dailyLabel || e,dateSummary?'::before':null);
+        const monthCell=e.closest('.monthly-cell');
+        const style=getComputedStyle(dateSummary || dailyLabel || monthCell || e,(dateSummary || monthCell)?'::before':null);
         const probe=document.createElement('span');
         probe.style.backgroundColor='var(--tab-weekly-soft)';
         e.appendChild(probe);
         const expected=getComputedStyle(probe).backgroundColor;
         probe.remove();
+        const monthBand=monthCell?{
+          width:parseFloat(style.width),cellWidth:monthCell.clientWidth,
+          top:parseFloat(style.top),height:parseFloat(style.height),
+          dateTop:e.offsetTop,dateBottom:e.offsetTop+e.offsetHeight,
+          bodyTop:monthCell.querySelector('.mc-body').offsetTop,
+          pointer:style.pointerEvents,content:style.content,
+          numeralBackground:getComputedStyle(e).backgroundColor
+        }:null;
         return {line:getComputedStyle(e).textDecorationLine,background:style.backgroundColor,expected,
-          rows:dateSummary?style.gridRow:null,pointer:dateSummary?style.pointerEvents:null};
+          rows:dateSummary?style.gridRow:null,pointer:dateSummary?style.pointerEvents:null,monthBand};
       });
       assert.equal(actual.line,'none');
       assert.equal(actual.background,actual.expected);
@@ -5444,6 +5453,15 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
         assert.equal(actual.rows,'1 / 3');
         assert.equal(actual.pointer,'none');
       }
+      if(actual.monthBand){
+        const b=actual.monthBand;
+        assert.equal(b.content,'""');
+        assert.equal(b.pointer,'none');
+        assert.equal(b.numeralBackground,'rgba(0, 0, 0, 0)');
+        assert(b.width>=b.cellWidth-4,JSON.stringify(b));
+        assert(b.top<=b.dateTop && b.top+b.height>=b.dateBottom-.5 &&
+          b.top+b.height<=b.bodyTop+.5,JSON.stringify(b));
+      }
     };
     await switchTab(page,'monthly');
     await page.locator('#monthlyTodayBtn').tap();
@@ -5451,7 +5469,10 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
     await assertToday(todayNumeral);
     await assertElapsed(cell(daily),false);
     if(await cell(yesterday).count()) await assertElapsed(cell(yesterday),true);
-    if(await cell(tomorrow).count()) await assertElapsed(cell(tomorrow),false);
+    if(await cell(tomorrow).count()) {
+      await assertElapsed(cell(tomorrow),false);
+      assert.match(await cell(tomorrow).evaluate(e=>getComputedStyle(e,'::before').content),/^(none|normal)$/);
+    }
     // Show the dialog before release, vibrate when supported, and keep it
     // open without accepting the original finger as a dialog-option tap.
     const cdp=engine===browser?await context.newCDPSession(page):null;
