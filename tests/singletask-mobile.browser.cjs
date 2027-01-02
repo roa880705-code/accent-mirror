@@ -5425,8 +5425,25 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
     };
     const assertToday=async el=>{
       assert.equal(await el.evaluate(e=>e.classList.contains('date-is-today')),true);
-      assert.match(await el.evaluate(e=>getComputedStyle(e).textDecorationLine),/underline/);
-      assert.equal(await el.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+      const actual=await el.evaluate(e=>{
+        const dateSummary=e.closest('.cdh-date-summary');
+        const dailyLabel=e.closest('.daily-date-label');
+        const style=getComputedStyle(dateSummary || dailyLabel || e,dateSummary?'::before':null);
+        const probe=document.createElement('span');
+        probe.style.backgroundColor='var(--tab-weekly-soft)';
+        e.appendChild(probe);
+        const expected=getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return {line:getComputedStyle(e).textDecorationLine,background:style.backgroundColor,expected,
+          rows:dateSummary?style.gridRow:null,pointer:dateSummary?style.pointerEvents:null};
+      });
+      assert.equal(actual.line,'none');
+      assert.equal(actual.background,actual.expected);
+      assert.notEqual(actual.background,'rgba(0, 0, 0, 0)');
+      if(actual.rows!==null){
+        assert.equal(actual.rows,'1 / 3');
+        assert.equal(actual.pointer,'none');
+      }
     };
     await switchTab(page,'monthly');
     await page.locator('#monthlyTodayBtn').tap();
@@ -5565,11 +5582,14 @@ async function verifyDateMarks(engine, width=390, scheme='light') {
     await hold(header(daily));
     await popup.locator('#dateMarkCancel').tap();
     await assertElapsed(summary(daily),false);
+    await assertSummaryBounds(daily);
+    assert.equal(await summary(daily).locator('.cdh-work-free').evaluate(e=>getComputedStyle(e).gridRow),'3');
     await assertCleanTimeline('weekly');
     // Check a past date even when today is Monday, or when weekends are off.
     if(!await summary(yesterday).count()) await page.locator('#weeklyPrevBtn').tap();
     assert(await summary(yesterday).count());
     await assertElapsed(summary(yesterday),true);
+    assert.match(await summary(yesterday).evaluate(e=>getComputedStyle(e,'::before').content),/^(none|normal)$/);
     await assertSummaryBounds(yesterday);
     if(process.env.SCREENSHOT_DIR) await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'date-marks-week-'+width+'.png')});
     await switchTab(page,'threeday');
