@@ -2690,16 +2690,24 @@
   // intact, including all data and seven-day navigation/printing.
   const WEEKEND_VISIBILITY_KEY = "todoStopwatch:weeklyWeekendVisible:v1";
   let weeklyWeekendVisible = true;
+  // Today may reveal the weekend in the current week without changing the
+  // device's saved five-day preference.
+  let weeklyWeekendRevealAnchor = null;
   try { weeklyWeekendVisible = localStorage.getItem(WEEKEND_VISIBILITY_KEY) !== "0"; } catch {}
   const weeklyWeekendVisibilityBtn = document.getElementById("weeklyWeekendVisibilityBtn");
+  function weeklyWeekendDisplayed() {
+    return weeklyWeekendVisible || weeklyWeekendRevealAnchor !== null;
+  }
   function updateWeeklyWeekendUI() {
-    weeklyWeekendVisibilityBtn.classList.toggle("active", weeklyWeekendVisible);
-    weeklyWeekendVisibilityBtn.setAttribute("aria-pressed", String(weeklyWeekendVisible));
-    weeklyWeekendVisibilityBtn.textContent = weeklyWeekendVisible ? "土日 ON" : "土日 OFF";
+    const displayed = weeklyWeekendDisplayed();
+    weeklyWeekendVisibilityBtn.classList.toggle("active", displayed);
+    weeklyWeekendVisibilityBtn.setAttribute("aria-pressed", String(displayed));
+    weeklyWeekendVisibilityBtn.textContent = displayed ? "土日 ON" : "土日 OFF";
   }
   weeklyWeekendVisibilityBtn.addEventListener("click", () => {
     if (activePage !== WEEKLY_PAGE) return;
-    weeklyWeekendVisible = !weeklyWeekendVisible;
+    weeklyWeekendVisible = !weeklyWeekendDisplayed();
+    weeklyWeekendRevealAnchor = null;
     try { localStorage.setItem(WEEKEND_VISIBILITY_KEY, weeklyWeekendVisible ? "1" : "0"); } catch {}
     updateWeeklyWeekendUI();
     closeCalendarMenus();
@@ -12574,7 +12582,11 @@
     const start = parseDateStr(weekAnchor);
     // Only the visible date list changes; CAL_DAYS stays at seven for weekly
     // navigation, week tasks, and page identity even with the weekend hidden.
-    const visibleDayCount = CAL_DAYS === 7 && !weeklyWeekendVisible ? 5 : CAL_DAYS;
+    if (CAL_DAYS === 7) {
+      if (weeklyWeekendRevealAnchor !== weekAnchor) weeklyWeekendRevealAnchor = null;
+      updateWeeklyWeekendUI();
+    }
+    const visibleDayCount = CAL_DAYS === 7 && !weeklyWeekendDisplayed() ? 5 : CAL_DAYS;
     const end = new Date(start);
     end.setDate(end.getDate() + visibleDayCount - 1);
     if (CAL_DAYS === 1) {
@@ -13534,6 +13546,8 @@
       selectedDayDetail = null;
       if (page === WEEKLY_PAGE) {
         weekAnchor = weeklyWeekAnchor = mondayOfWeek(today);
+        const day = parseDateStr(today).getDay();
+        weeklyWeekendRevealAnchor = !weeklyWeekendVisible && (day === 0 || day === 6) ? weekAnchor : null;
         viewScroll.weekly = null;
       } else if (page === THREE_DAY_PAGE) {
         weekAnchor = threeDayAnchor = today;
