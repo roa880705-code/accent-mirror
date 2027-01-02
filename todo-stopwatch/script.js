@@ -3471,6 +3471,7 @@
   // ものが上に来るよう配列の先頭に足す。ユーザー側で編集する仕組みでは
   // なく、開発側が更新を伝えるための一方向の掲示板。
   const ANNOUNCEMENTS = [
+    { date: "2027-01-02", text: "タスクページの親子関係の線を見やすくし、最後の子タスクで止まるようにしました。" },
     { date: "2027-01-02", text: "タスクページの行の高さ・文字・余白をさらに縮小し、より多くのタスクを一度に確認できるようにしました。" },
     { date: "2027-01-02", text: "子タスクの階層制限をなくし、未完了の子孫がある親タスクは完了できないようにしました。タスクページもよりコンパクトに表示します。" },
     { date: "2027-01-01", text: "タスクに「待」の印と次タスクを設定できます。次タスクは完了時に発生し、予定化したタスクは同じ日時を引き継ぎます。" },
@@ -10193,7 +10194,12 @@
         if (label) label.dataset.treeDepth = String(depth);
       }
       chip.dataset.somedayId = getId(task);
-      item.appendChild(wrapTasklistStopwatch(chip));
+      // A row-sized anchor keeps the last branch aligned to the card's
+      // actual midpoint, even for wrapped titles and cards without timers.
+      const node = document.createElement("div");
+      node.className = "tasklist-compact-node";
+      node.appendChild(wrapTasklistStopwatch(chip));
+      item.appendChild(node);
       list.appendChild(item);
 
       const children = depth < maxDepth ? getChildren(task) : [];

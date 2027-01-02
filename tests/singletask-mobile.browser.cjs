@@ -95,6 +95,76 @@ for (const width of [320, 390, 430]) {
   });
 }
 
+// Every spine must stop at the last *direct* child, not the bottom of
+// that child's subtree. Check a wrapped title and both color schemes.
+async function verifyCompactTaskBranches(engine, width, scheme){
+  const longTitle='最後の子タスクの名前が長い場合でも中央につなぐことを確認する'.repeat(4);
+  const fixture=[
+    {id:'root',parentId:null,label:'親タスク'},
+    {id:'first',parentId:'root',label:'最初の子'},
+    {id:'first-leaf',parentId:'first',label:'最初の孫'},
+    {id:'last',parentId:'root',label:longTitle},
+    {id:'last-a',parentId:'last',label:'最後の親の子1'},
+    {id:'last-b',parentId:'last',label:'最後の親の子2'},
+    {id:'last-leaf',parentId:'last-b',label:'末端'},
+    {id:'independent',parentId:null,label:'独立タスク'}
+  ];
+  const {page,context,errors}=await open(width,844,true,scheme,fixture,engine);
+  try {
+    const tree=list(page).locator('.tasklist-family-tree-compact').filter({hasText:'親タスク'});
+    const nodes=await tree.locator('li').evaluateAll(els=>els.map(li=>{
+      const row=li.querySelector(':scope > .tasklist-compact-node');
+      const chip=row.querySelector('button.cal-unplanned-chip');
+      const box=chip.getBoundingClientRect(),r=row.getBoundingClientRect(),l=li.getBoundingClientRect();
+      const style=(el,pseudo)=>{const s=getComputedStyle(el,pseudo);return{
+        visible:s.content!=='none'&&s.content!=='normal'&&s.display!=='none',
+        top:parseFloat(s.top),bottom:parseFloat(s.bottom),left:parseFloat(s.left),
+        height:parseFloat(s.height),width:parseFloat(s.width),ink:s.backgroundColor
+      };};
+      const parentList=li.parentElement;
+      return {id:chip.dataset.somedayId,box:box.toJSON(),row:r.toJSON(),li:l.toJSON(),
+        listBorder:parseFloat(getComputedStyle(parentList).borderLeftWidth),
+        stem:style(li,'::before'),end:style(row,'::before'),arm:style(row,'::after')};
+    }));
+    assert.equal(nodes.length,7);
+    const byId=id=>nodes.find(n=>n.id===id);
+    assert(byId('last').box.height>30,'long final sibling wraps');
+    const root=byId('root');
+    assert(!root.stem.visible&&!root.end.visible&&!root.arm.visible);
+    for(const id of ['first','first-leaf','last','last-a','last-b','last-leaf']){
+      const n=byId(id),last=!['first','last-a'].includes(id);
+      assert.equal(n.listBorder,0,JSON.stringify(n));
+      assert.equal(n.stem.visible,!last,JSON.stringify(n));
+      assert.equal(n.end.visible,last,JSON.stringify(n));
+      assert(n.arm.visible&&n.arm.height===2&&n.arm.width>=6,JSON.stringify(n));
+      const center=n.box.top+n.box.height/2;
+      assert(Math.abs(n.row.top+n.arm.top-center)<1,JSON.stringify(n));
+      const v=last?n.end:n.stem;
+      assert.equal(v.width,2,JSON.stringify(n));
+      assert.equal(v.ink,n.arm.ink);
+      assert(v.top<0);
+      if(last)assert(Math.abs(n.row.top+v.top+v.height-center)<1,JSON.stringify(n));
+      else assert(Math.abs(n.li.top+v.top+v.height-n.li.bottom)<1,JSON.stringify(n));
+    }
+    // The last sibling is itself a parent, and its own spine must not
+    // extend down beside the separate grandchildren's spine.
+    const last=byId('last');
+    assert(last.li.bottom>last.row.bottom+28);
+    assert(Math.abs(byId('first').li.bottom-(last.li.top+last.end.top))<1);
+    assert.deepEqual(errors,[]);
+    if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'task-branches-'+scheme+'-'+width+'.png')});
+  }finally{await context.close();}
+}
+test('compact mobile layout branch endpoints follow the real task rows',async()=>{
+  await verifyCompactTaskBranches(browser,390,'light');
+  await verifyCompactTaskBranches(browser,320,'dark');
+});
+test('WebKit compact mobile layout branch endpoints follow real task rows',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();
+  try{await verifyCompactTaskBranches(engine,390,'light');await verifyCompactTaskBranches(engine,320,'dark');}
+  finally{await engine.close();}
+});
+
 test('mobile tap/edit/add/complete/reload retain real tree structure', async()=>{
   const {page,context,errors}=await open(390);
   try {

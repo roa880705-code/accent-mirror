@@ -4222,24 +4222,62 @@ body {
     min-width: 0;
   }
 
+  .tasklist-family-tree-compact {
+    --tasklist-tree-gap: 3px;
+    --tasklist-tree-branch-inset: 7px;
+    --tasklist-tree-branch-ink: color-mix(in srgb, var(--muted) 75%, var(--panel-line));
+    --tasklist-tree-branch-width: 2px;
+  }
+
   .tasklist-family-tree-compact li > ul {
-    margin: 6px 0 0 12px;
-    padding-left: 12px;
-    border-left: 1px solid var(--panel-line);
+    margin: var(--tasklist-tree-gap) 0 0 6px;
+    padding-left: var(--tasklist-tree-branch-inset);
   }
 
   .tasklist-family-tree-compact li + li {
-    margin-top: 6px;
+    margin-top: var(--tasklist-tree-gap);
   }
 
-  .tasklist-family-tree-compact li > ul > li::before {
+  .tasklist-compact-node,
+  .tasklist-compact-node > .tasklist-timed-chip {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .tasklist-compact-node {
+    position: relative;
+    min-width: 0;
+  }
+
+  /* Each sibling group has its own spine. Continue across a subtree only
+     when another sibling follows; stop at the final sibling's card center,
+     even when it has descendants of its own. */
+  .tasklist-family-tree-compact li > ul:not([data-deep]) > li:not(:last-child)::before,
+  .tasklist-family-tree-compact li > ul:not([data-deep]) > li:last-child > .tasklist-compact-node::before,
+  .tasklist-family-tree-compact li > ul:not([data-deep]) > li > .tasklist-compact-node::after {
     content: "";
     position: absolute;
-    left: -12px;
-    top: 22px;
-    width: 12px;
-    border-top: 1px solid var(--panel-line);
+    left: calc(-1 * var(--tasklist-tree-branch-inset));
+    background: var(--tasklist-tree-branch-ink);
     pointer-events: none;
+  }
+
+  .tasklist-family-tree-compact li > ul:not([data-deep]) > li:not(:last-child)::before,
+  .tasklist-family-tree-compact li > ul:not([data-deep]) > li:last-child > .tasklist-compact-node::before {
+    top: calc(-1 * var(--tasklist-tree-gap));
+    bottom: 0;
+    width: var(--tasklist-tree-branch-width);
+  }
+
+  .tasklist-family-tree-compact li > ul:not([data-deep]) > li:last-child > .tasklist-compact-node::before {
+    bottom: 50%;
+  }
+
+  .tasklist-family-tree-compact li > ul:not([data-deep]) > li > .tasklist-compact-node::after {
+    top: 50%;
+    transform: translateY(-50%);
+    width: var(--tasklist-tree-branch-inset);
+    height: var(--tasklist-tree-branch-width);
   }
 
   .tasklist-unified-list button.cal-unplanned-chip {
@@ -6632,22 +6670,11 @@ body:has(#tasklistPlanDetailModal:not([hidden])) #nameModal:not([hidden]) { z-in
 .tasklist-today-total { padding-block: 5px; font-size: .74rem; }
 @media screen and (max-width: 600px) {
   .tasklist-family-tree-compact { padding-block: 1px; }
-  .tasklist-family-tree-compact li > ul {
-    margin: 3px 0 0 6px;
-    padding-left: 6px;
-  }
-  .tasklist-family-tree-compact li + li { margin-top: 3px; }
-  .tasklist-family-tree-compact li > ul > li::before {
-    left: -6px;
-    top: 14px;
-    width: 6px;
-  }
   .tasklist-family-tree-compact li > ul[data-deep] {
     margin-left: 0;
     padding-left: 0;
     border-left: 0;
   }
-  .tasklist-family-tree-compact li > ul[data-deep] > li::before { display: none; }
 }
 .cal-unplanned-chip-label[data-tree-depth]::after {
   content: " · " attr(data-tree-depth) "層";
