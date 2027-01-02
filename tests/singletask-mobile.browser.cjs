@@ -2282,6 +2282,56 @@ test('weekly weekend switch reflows all date columns by 7/5, preserves data, nav
   for(const width of [320,390,430,1280])await verifyWeeklyWeekendVisibility(browser,width,width!==1280);
 });
 
+async function verifyWeeklyTodayWithHiddenWeekend(engine) {
+  const {page,context,errors}=await open(390,844,true,'light',[],engine);
+  try {
+    const toggle=page.locator('#weeklyWeekendVisibilityBtn');
+    const headers=page.locator('#weeklyWeekHeader .calendar-day-header');
+    const cols=page.locator('#weeklyWeekGrid .calendar-day-col');
+    const dates=()=>headers.evaluateAll(es=>es.map(e=>e.dataset.date));
+    const todayBtn=page.locator('#weeklyTodayBtn');
+    const stored=()=>page.evaluate(()=>localStorage.getItem('todoStopwatch:weeklyWeekendVisible:v1'));
+    const fullWeek=['2026-12-28','2026-12-29','2026-12-30','2026-12-31','2027-01-01','2027-01-02','2027-01-03'];
+    await page.clock.setFixedTime(new Date('2027-01-02T00:31:00+09:00'));
+    await switchTab(page,'weekly');
+    if(await toggle.getAttribute('aria-pressed')==='true') await toggle.tap();
+    await page.locator('#weeklyPrevBtn').tap();
+    await todayBtn.tap();
+    assert.deepEqual(await dates(),fullWeek);
+    assert.equal(await cols.count(),7);
+    assert.equal(await headers.locator('.date-is-today').count(),1);
+    assert.equal(await headers.locator('.date-is-today').evaluate(e=>e.closest('.calendar-day-header').dataset.date),'2027-01-02');
+    assert.equal(await toggle.getAttribute('aria-pressed'),'true');
+    assert.equal(await stored(),'0');
+    await page.locator('#weeklyNextBtn').tap();
+    assert.equal(await cols.count(),5);
+    assert.equal(await toggle.getAttribute('aria-pressed'),'false');
+    await page.clock.setFixedTime(new Date('2027-01-03T12:00:00+09:00'));
+    await todayBtn.tap();
+    assert.deepEqual(await dates(),fullWeek);
+    assert.equal(await headers.locator('.date-is-today').evaluate(e=>e.closest('.calendar-day-header').dataset.date),'2027-01-03');
+    await toggle.tap();
+    assert.deepEqual(await dates(),fullWeek.slice(0,5));
+    assert.equal(await stored(),'0');
+    await todayBtn.tap();
+    assert.equal(await cols.count(),7);
+    await page.clock.setFixedTime(new Date('2027-01-04T12:00:00+09:00'));
+    await todayBtn.tap();
+    assert.equal(await cols.count(),5);
+    assert.equal((await dates())[0],'2027-01-04');
+    assert.equal(await toggle.getAttribute('aria-pressed'),'false');
+    assert.equal(await stored(),'0');
+    assert.deepEqual(errors,[]);
+  } finally { await context.close(); }
+}
+test('compact mobile layout: weekly Today reveals hidden Saturday or Sunday without overwriting preference',async()=>{
+  await verifyWeeklyTodayWithHiddenWeekend(browser);
+});
+test('WebKit compact mobile layout: weekly Today reveals hidden Saturday or Sunday',{skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
+  const engine=await webkit.launch();
+  try{await verifyWeeklyTodayWithHiddenWeekend(engine);}finally{await engine.close();}
+});
+
 test('WebKit mobile emulation: five-day weekly header and grid remain aligned', {skip:process.env.SINGLETASK_TEST_WEBKIT!=='1'},async()=>{
   const engine=await webkit.launch();
   try{await verifyWeeklyWeekendVisibility(engine,390,true);}finally{await engine.close();}
